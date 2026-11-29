@@ -30,11 +30,13 @@ uniform float bump_height = 0.16;   // how tall the surface detail is, in world 
 varying vec3 wpos;
 varying vec3 wnrm;
 varying flat float mat_id;
+varying vec4 fam;   // weights of the ground families: forest grass, dry grass, rock, sand (the rest is snow or earth)
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	mat_id = floor(COLOR.a * 32.0 + 0.5);
+	fam = vec4(UV, UV2);
 }
 
 vec3 blend_weights(vec3 n) {
@@ -48,6 +50,177 @@ float tri_grain(vec3 p, vec3 w) {
 
 float tri_cells(vec3 p, vec3 w) {
 	return texture(cells, p.zy).r * w.x + texture(cells, p.xz).r * w.y + texture(cells, p.xy).r * w.z;
+}
+
+// The surface of one kind of earth at this spot: its colour, bump height, shininess and so on.
+void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, float c1, float c2,
+		out vec3 o_albedo, out float o_h, out float o_rough, out float o_spec, out float o_ao, out float o_str) {
+	float k = 1.0;          // brightness variation
+	float h = g2;           // the height of the detail, 0 to 1
+	float rough = 0.9;
+	float spec = 0.15;
+	float ao = 1.0;
+	float strength = 1.0;
+
+	if (id == 3) {
+		// Forest floor: round cushions of moss, patches of dry leaves and scattered twigs on short olive turf,
+		// with some of the local green left in the gaps. Everything is painted from noise, so it
+		// costs almost nothing and never repeats in a way you can spot.
+		float g4 = tri_grain(wp * 0.2, w);
+		float moss_zone = smoothstep(0.38, 0.6, g1 * 0.65 + g4 * 0.35);
+		float mound = smoothstep(0.0, 0.55, c1);   // 0 at the seams between cells, 1 in the middle: a cushion
+		// Short turf under everything: olive green, mottled in big soft patches of lighter yellow-green and
+		// darker green, with a few small blue-grey flecks. No blades, as in a photo of a meadow from above.
+		float patch = smoothstep(0.3, 0.75, g1 * 0.55 + g4 * 0.45);
+		float fine = tri_grain(wp * 6.0, w);
+		vec3 soil = mix(vec3(0.13, 0.19, 0.07), vec3(0.28, 0.35, 0.12), patch) * (0.9 + 0.2 * g2);
+		soil = mix(soil, vec3(0.24, 0.28, 0.34), step(0.94, fine) * 0.6);   // the odd small fleck
+		vec3 moss = mix(vec3(0.13, 0.18, 0.06), vec3(0.27, 0.33, 0.12), mound * (0.45 + 0.55 * g2));
+		float leaf_m = smoothstep(0.54, 0.64, g2 * 0.6 + g3 * 0.4) * 0.6;   // leaf litter in patches, not everywhere
+		vec3 leaf_c = mix(vec3(0.34, 0.20, 0.09), vec3(0.46, 0.33, 0.19), g3);
+		float twig_m = (1.0 - smoothstep(0.0, 0.035, c1)) * step(0.72, g2) * step(0.5, g3);   // rare, thin
+		vec3 col = mix(soil, leaf_c, leaf_m * (1.0 - moss_zone * 0.85));
+		col = mix(col, moss, moss_zone * (0.35 + 0.65 * mound));
+		col = mix(col, vec3(0.40, 0.32, 0.23), twig_m);
+		col = mix(col, base * 0.85, 0.12);   // a little of the biome's own green
+		base = col;
+		k = 0.92 + 0.16 * g4;
+		h = moss_zone * mound * 0.5 + leaf_m * 0.1 + twig_m * 0.2 + g3 * 0.05;
+		ao = 0.93 + 0.07 * smoothstep(0.0, 0.5, c1);   // dark in the seams between moss cushions
+		rough = 0.95;
+		strength = 0.6;
+	} else if (id == 10) {
+		// Savanna ground: sun-baked earth in big drifting patches of ochre, bleached straw and darker soil, with
+		// dry cracks in the baked areas, scattered pale pebbles, dark specks and bits of straw.
+		float g4 = tri_grain(wp * 0.2, w);
+		float tone = smoothstep(0.3, 0.7, g4);
+		vec3 ochre = vec3(1.12, 0.88, 0.62);
+		vec3 straw = vec3(1.08, 1.05, 0.9);
+		vec3 soil_d = vec3(0.74, 0.6, 0.44);
+		base *= mix(soil_d, mix(ochre, straw, smoothstep(0.35, 0.8, g1)), smoothstep(0.1, 0.55, g4 + 0.25 * g1));
+		float crack_zone = smoothstep(0.42, 0.62, g1);
+		float crack = (1.0 - smoothstep(0.03, 0.13, c1 + 0.08 * (g2 - 0.5))) * crack_zone;
+		float pebble = smoothstep(0.35, 0.5, c2) * step(0.72, g2);
+		float fleck = step(0.86, g3) * 0.5 + step(0.93, g2) * 0.3;
+		float dark_spk = step(0.9, 1.0 - g3) * step(0.5, g2) * 0.6;
+		k = 0.88 + 0.22 * g2 + 0.08 * g3 - 0.55 * crack - 0.25 * dark_spk + 0.22 * fleck;
+		base = mix(base, vec3(0.62, 0.56, 0.48) * (0.9 + 0.3 * g3), pebble * 0.85);
+		h = g1 * 0.3 + g2 * 0.3 + pebble * 0.6 - crack * 1.2;
+		ao = 1.0 - crack * 0.5;
+		rough = 0.95;
+		strength = 0.7;
+	} else if (id == 2) {
+		// Stone: cracked strata, dark and recessed in the cracks.
+		float crack = 1.0 - smoothstep(0.02, 0.16, c1);
+		k = 0.8 + 0.4 * g2 - 0.5 * crack;
+		h = g2 * 0.5 - crack * 1.4;
+		ao = 1.0 - crack * 0.6;
+		rough = 0.85;
+		strength = 1.4;
+	} else if (id == 7) {
+		// Gravel: crushed stone, a mix of round pebbles and short rod-shaped chips, with pale dust between them.
+		// Pebbles come from the cell pattern at two sizes. The rods are the same pattern stretched along one
+		// direction (and again along the other), so some stones come out long and thin.
+		float big = smoothstep(0.1, 0.4, c1);
+		float small_p = smoothstep(0.1, 0.4, c2);
+		float rod_a = smoothstep(0.1, 0.4, tri_cells(vec3(wp.x * 0.5, wp.y * 0.5, wp.z * 2.4), w));
+		float rod_b = smoothstep(0.1, 0.4, tri_cells(vec3(wp.x * 2.4, wp.y * 0.5, wp.z * 0.5), w));
+		float rods = mix(rod_a, rod_b, step(0.5, g2));          // some patches run one way, some the other
+		float stones = max(max(big, small_p * 0.9), rods * 0.85);
+		// Each stone gets its own shade, from near-white chalky ones to dark grey ones.
+		float tone = tri_grain(wp * 3.0, w);
+		float lum = dot(base, vec3(0.3, 0.59, 0.11));
+		base = mix(base, vec3(lum) * vec3(0.98, 1.0, 1.02), 0.4);   // greyer, like the photo
+		vec3 dust = base * vec3(1.15, 1.1, 0.95) * 0.85;           // pale sandy dust in the gaps
+		vec3 stone_c = base * (0.7 + 0.6 * tone);
+		base = mix(dust * 0.8, stone_c, stones);
+		k = 0.78 + 0.3 * stones * (0.5 + 0.6 * g3);
+		h = stones * 1.1 + g3 * 0.15;
+		ao = 0.55 + 0.45 * stones;                                  // dark in the gaps between stones
+		rough = 0.88;
+		strength = 1.3;
+	} else if (id == 5) {
+		// Sand: fine grain and the odd glint.
+		// Wide dune swells give the far slopes shape: warm and bright on one side, cooler and darker on the other.
+		float swell = tri_grain(wp * 0.012, w);
+		float swell2 = tri_grain(wp * 0.04 + vec3(3.0, 0.0, 9.0), w);
+		float rip = tri_grain(vec3(wp.x * 0.1 + wp.z * 0.04, wp.y * 0.1, wp.z * 0.45 - wp.x * 0.1), w);   // long wind ripples
+		float rip_line = smoothstep(0.55, 0.9, 1.0 - abs(rip * 2.0 - 1.0));
+		base *= mix(vec3(0.9, 0.86, 0.86), vec3(1.05, 1.0, 0.93), smoothstep(0.25, 0.75, swell * 0.7 + swell2 * 0.3));
+		// Crumbly dry ground: grain at three sizes, tiny pits, and a scatter of small pebbles, like packed dust.
+		float f1 = tri_grain(wp * 5.0, w);
+		float f2 = tri_grain(wp * 13.0, w);
+		float f3 = tri_grain(wp * 29.0, w);
+		float crumb = f1 * 0.4 + f2 * 0.35 + f3 * 0.25;
+		float pit = 1.0 - smoothstep(0.04, 0.2, tri_cells(wp * 2.2, w));
+		float peb = smoothstep(0.3, 0.45, tri_cells(wp * 4.5, w)) * step(0.7, f1);
+		base = mix(base, base * vec3(0.9, 0.86, 0.8), pit * 0.6);                    // pits are darker and a little browner
+		base = mix(base, base * vec3(1.08, 1.05, 1.0) + vec3(0.02), peb * 0.5);   // pebbles are paler
+		k = 0.84 + 0.1 * g3 + 0.25 * (g1 - 0.5) + 0.16 * (swell - 0.5) - 0.05 * rip_line + 0.34 * (crumb - 0.5) - 0.12 * pit;   // faint damp and dry patches
+		h = g2 * 0.2 + crumb * 0.7 - pit * 0.4 + peb * 0.3 + swell * 1.2 + swell2 * 0.5 + rip_line * 0.12;
+		spec = 0.12 + 0.3 * step(0.9, g3);
+		rough = 0.95;
+		strength = 0.85;
+	} else if (id == 6) {
+		// Mud: dark and damp. Only a soft sheen, not a mirror: at a low sun a glossy riverbed lit up like a sheet of metal.
+		k = 0.85 + 0.25 * g1;
+		h = g1 * 0.3 + g3 * 0.1;
+		rough = 0.72;
+		spec = 0.22;
+		strength = 0.6;
+	} else if (id == 9) {
+		// Snow: wide soft drifts, wind-carved ridges that all run the same way, cool bluish hollows, warm lit crests,
+		// and tiny ice crystals that catch the light as sparkles.
+		float drift = tri_grain(wp * 0.03, w);                    // swells tens of units wide
+		float mid = tri_grain(wp * 0.09, w);                      // humps a few units wide, so drifts show even close up
+		float wind_n = tri_grain(vec3(wp.x * 0.07 + wp.z * 0.02, wp.y * 0.1, wp.z * 0.34 - wp.x * 0.1), w);
+		float ridge_zone = smoothstep(0.5, 0.75, tri_grain(wp * 0.02 + vec3(7.0, 0.0, 3.0), w));   // ridges only in some places, not everywhere
+		float ridge = smoothstep(0.7, 0.97, 1.0 - abs(wind_n * 2.0 - 1.0)) * ridge_zone;   // broad, soft ridges across the wind
+		float fine = tri_grain(wp * 7.0, w);
+		float glint = step(0.955, tri_grain(wp * 15.0, w));
+		float lit = smoothstep(0.25, 0.75, drift * 0.35 + mid * 0.4 + g1 * 0.2 + ridge * 0.25);
+		vec3 cool = mix(vec3(0.84, 0.9, 1.0), vec3(1.0, 0.99, 0.96), lit);   // shaded hollows are blue, crests are warm white
+		base *= cool;
+		k = 0.78 + 0.13 * lit + 0.04 * g2 + 0.03 * fine - 0.02 * ridge + 0.18 * glint;   // hollows are visibly darker than crests     // a little under pure white, so it never glows
+		h = drift * 1.6 + mid * 1.4 + ridge * 0.12 + fine * 0.04;
+		spec = mix(0.22, 1.0, glint);
+		rough = mix(0.65, 0.1, glint);
+		strength = 0.85;
+	} else if (id == 8) {
+		// Chalk: pale and powdery.
+		k = 0.9 + 0.12 * g2;
+		h = g2 * 0.35;
+		rough = 0.95;
+		strength = 0.7;
+	} else {
+		// Dirt, clay, mound earth: packed dust. A fine, even grain, a few dark specks, and faint scrape marks
+		// that all run the same way, like ground that has been walked on and dried.
+		float fine = tri_grain(wp * 6.0, w);
+		float streak_n = tri_grain(vec3(wp.x * 0.3 + wp.z * 0.1, wp.y * 0.3, wp.z * 2.6 - wp.x * 0.4), w);
+		float streak = smoothstep(0.55, 0.75, streak_n);
+		float pebble = smoothstep(0.35, 0.65, c2);
+		float lum = dot(base, vec3(0.3, 0.59, 0.11));
+		base = mix(base, vec3(lum) * vec3(1.06, 1.0, 0.92), 0.22);   // a little paler and greyer, like dust
+		k = 0.84 + 0.2 * g3 + 0.12 * fine + 0.07 * streak + 0.06 * pebble;
+		k -= 0.22 * step(0.93, fine);   // the odd dark speck
+		h = fine * 0.45 + g3 * 0.3 + streak * 0.15 + pebble * 0.2;
+		ao = 0.9 + 0.1 * g3;
+		rough = 0.97;
+		strength = 0.55;
+	}
+
+
+	o_albedo = base * k;
+	o_h = h;
+	o_rough = rough;
+	o_spec = spec;
+	o_ao = ao;
+	o_str = strength;
+}
+
+// Which family a flat material id belongs to when it picks a variant inside a family: rock is stone, gravel or chalk.
+bool is_rock(int id) {
+	return id == 2 || id == 7 || id == 8;
 }
 
 void fragment() {
@@ -65,77 +238,57 @@ void fragment() {
 	float c1 = tri_cells(wpos * 0.35, w);   // large cells
 	float c2 = tri_cells(wpos * 1.2, w);    // small cells
 
-	int id = int(mat_id + 0.5);
-	vec3 base = COLOR.rgb;
-	float k = 1.0;          // brightness variation
-	float h = g2;           // the height of the detail, 0 to 1
-	float rough = 0.9;
-	float spec = 0.35;
-	float ao = 1.0;
-	float strength = 1.0;
+	int fid = int(mat_id + 0.5);   // the exact earth of this triangle: picks the variant within a family
+	// Smooth family weights (forest grass, dry grass, rock, sand, snow or earth), interpolated across the triangle. Noise wobbles
+	// them so the border between two kinds of ground wanders like a real edge instead of a stair-step line.
+	float wd = max(0.0, 1.0 - (fam.x + fam.y + fam.z + fam.w));
+	vec4 off = vec4(g2, g3, g1, c2) - 0.5;
+	vec4 wv = clamp(fam + off * 0.45, 0.0, 1.0);
+	float wd2 = clamp(wd + (g1 - 0.5) * 0.45, 0.0, 1.0);
+	float tot = wv.x + wv.y + wv.z + wv.w + wd2;
+	wv /= max(tot, 0.0001);
+	wd2 /= max(tot, 0.0001);
+	float ws[5] = float[5](wv.x, wv.y, wv.z, wv.w, wd2);
+	// Sharpen a little so each kind keeps its own look over most of its area.
+	float stot = 0.0;
+	for (int i = 0; i < 5; i++) {
+		ws[i] = smoothstep(0.12, 0.88, ws[i]);
+		stot += ws[i];
+	}
+	// The last family is snow or earth. Snow is the only very bright ground, so the colour tells them apart.
+	float bright = dot(COLOR.rgb, vec3(0.3, 0.59, 0.11));
+	int rest_id = (bright > 0.72) ? 9 : ((fid == 6) ? 6 : 1);
+	int rock_id = is_rock(fid) ? fid : 2;
+	int dflt[5] = int[5](3, 10, rock_id, 5, rest_id);
 
-	if (id == 3 || id == 10) {
-		// Grass: fine blades, with brighter tips where the blade pattern peaks.
-		k = 0.7 + 0.5 * g2 + 0.3 * (g3 - 0.5);
-		h = g3 * 0.8 + g2 * 0.4;
-		base = mix(base, base * 1.28 + vec3(0.03, 0.04, 0.0), smoothstep(0.55, 0.85, g3) * 0.5);
-		ao = 0.75 + 0.25 * g3;
-		rough = 0.92;
-		strength = 1.2;
-	} else if (id == 2) {
-		// Stone: cracked strata, dark and recessed in the cracks.
-		float crack = 1.0 - smoothstep(0.02, 0.16, c1);
-		k = 0.8 + 0.4 * g2 - 0.5 * crack;
-		h = g2 * 0.5 - crack * 1.4;
-		ao = 1.0 - crack * 0.6;
-		rough = 0.85;
-		strength = 1.4;
-	} else if (id == 7) {
-		// Gravel: chunky stones separated by dark gaps.
-		float stones = smoothstep(0.08, 0.45, c1);
-		k = 0.6 + 0.5 * stones * (0.6 + 0.5 * g2);
-		h = stones * 1.2 + g3 * 0.2;
-		ao = 0.55 + 0.45 * stones;
-		rough = 0.9;
-		strength = 1.5;
-	} else if (id == 5) {
-		// Sand: fine grain and the odd glint.
-		k = 0.88 + 0.22 * g3;
-		h = g2 * 0.25 + g3 * 0.2;
-		spec = 0.3 + 0.5 * step(0.9, g3);
-		rough = 0.95;
-		strength = 0.7;
-	} else if (id == 6) {
-		// Mud: dark, wet and shiny.
-		k = 0.85 + 0.25 * g1;
-		h = g1 * 0.3 + g3 * 0.1;
-		rough = 0.22;
-		spec = 0.7;
-		strength = 0.6;
-	} else if (id == 9) {
-		// Snow: soft drifts, with a glint.
-		k = 0.94 + 0.08 * g2;
-		h = g1 * 0.4 + g2 * 0.15;
-		spec = 0.4 + 0.5 * step(0.92, g3);
-		rough = 0.5;
-		strength = 0.6;
-	} else if (id == 8) {
-		// Chalk: pale and powdery.
-		k = 0.9 + 0.12 * g2;
-		h = g2 * 0.35;
-		rough = 0.95;
-		strength = 0.7;
-	} else {
-		// Dirt, clay, mound earth: crumbly, with pebbles.
-		float pebble = smoothstep(0.35, 0.65, c2);
-		k = 0.78 + 0.35 * g2 + 0.15 * pebble;
-		h = pebble * 0.8 + g2 * 0.3;
-		ao = 0.8 + 0.2 * pebble;
-		rough = 0.95;
-		strength = 1.1;
+	vec3 albedo = vec3(0.0);
+	float h = 0.0;
+	float rough = 0.0;
+	float spec = 0.0;
+	float ao = 0.0;
+	float strength = 0.0;
+	for (int i = 0; i < 5; i++) {
+		float wi = ws[i] / max(stot, 0.0001);
+		if (wi < 0.02) {
+			continue;
+		}
+		int idi = dflt[i];
+		vec3 a_i;
+		float h_i;
+		float r_i;
+		float s_i;
+		float o_i;
+		float t_i;
+		surf(idi, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a_i, h_i, r_i, s_i, o_i, t_i);
+		albedo += a_i * wi;
+		h += h_i * wi;
+		rough += r_i * wi;
+		spec += s_i * wi;
+		ao += o_i * wi;
+		strength += t_i * wi;
 	}
 
-	ALBEDO = base * k;
+	ALBEDO = albedo;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
 	AO = ao;

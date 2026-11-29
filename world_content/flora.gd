@@ -18,9 +18,9 @@ const GLOW := 17   # this kind glows in the dark
 
 # How common each kind is in each biome: forest, desert, highlands, tundra, swamp, savanna, plains.
 const WEIGHTS := [
-	[3.0, 0.0, 3.0, 0.5, 0.5, 1.5, 4.0],   # daisy
+	[3.0, 0.0, 3.0, 0.0, 0.5, 1.5, 4.0],   # daisy
 	[2.0, 0.3, 1.0, 0.0, 0.0, 3.0, 3.0],   # poppy
-	[2.0, 0.0, 3.0, 2.0, 0.0, 0.0, 1.0],   # lupine
+	[2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0],   # lupine
 	[2.0, 0.0, 1.0, 0.0, 1.5, 2.0, 4.0],   # buttercup
 	[1.0, 0.0, 0.5, 0.0, 1.5, 2.0, 2.5],   # pink bloom
 	[0.0, 1.5, 0.0, 0.0, 0.0, 3.0, 0.5],   # red hot poker
@@ -28,24 +28,24 @@ const WEIGHTS := [
 	[0.0, 3.0, 0.0, 0.0, 0.0, 0.3, 0.0],   # barrel cactus
 	[0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # saguaro
 	[0.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0],   # desert bloom
-	[1.5, 0.0, 1.5, 3.0, 2.0, 0.0, 0.0],   # moss
-	[0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0],   # saxifrage
-	[3.0, 0.0, 2.5, 0.5, 0.5, 0.0, 0.0],   # fly agaric
+	[1.5, 0.0, 1.5, 0.5, 2.0, 0.0, 0.0],   # moss
+	[0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0],   # saxifrage
+	[3.0, 0.0, 2.5, 0.0, 0.5, 0.0, 0.0],   # fly agaric
 	[2.5, 0.0, 1.5, 0.0, 1.5, 0.3, 0.0],   # porcini
 	[1.5, 0.0, 1.0, 0.0, 0.0, 1.5, 0.6],   # parasol
 	[2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0],   # mushroom cluster
 	[1.0, 0.0, 1.5, 0.0, 0.0, 0.5, 0.0],   # chanterelle
-	[1.0, 0.0, 0.5, 1.5, 3.0, 0.0, 0.0],   # glow mushroom
-	[3.0, 0.0, 1.5, 0.3, 3.0, 0.0, 0.3],   # fern
+	[1.0, 0.0, 0.5, 0.8, 3.0, 0.0, 0.0],   # glow mushroom
+	[3.0, 0.0, 1.5, 0.0, 3.0, 0.0, 0.3],   # fern
 	[2.0, 0.0, 2.0, 0.0, 1.0, 1.5, 4.0],   # clover
-	[2.0, 0.5, 1.5, 0.6, 1.5, 1.0, 2.0],   # bush
-	[0.0, 2.5, 0.0, 0.0, 0.0, 1.5, 0.0],   # dry shrub
+	[2.0, 0.5, 1.5, 0.3, 1.5, 1.0, 2.0],   # bush
+	[0.0, 2.5, 0.0, 2.0, 0.0, 1.5, 0.0],   # dry shrub
 	[1.5, 0.0, 1.0, 0.0, 0.3, 2.0, 4.0],   # dandelion
 	[4.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.0],   # leaf litter
-	[3.0, 0.5, 2.0, 0.5, 2.0, 1.0, 0.3],   # twigs
+	[3.0, 0.5, 2.0, 1.0, 2.0, 1.0, 0.3],   # twigs
 	[1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],   # acorn
-	[0.0, 0.0, 1.5, 3.0, 0.0, 0.0, 0.0],   # snow tussock
-	[3.0, 0.0, 1.5, 0.3, 1.5, 0.8, 0.8],   # hedge bush
+	[0.0, 0.0, 1.5, 6.0, 0.0, 0.0, 0.0],   # snow tussock
+	[3.0, 0.0, 1.5, 0.0, 1.5, 0.8, 0.8],   # hedge bush
 ]
 
 # Patch size: how many grow together, and how far they spread (units).
@@ -80,6 +80,8 @@ static func get_mesh(id: int) -> ArrayMesh:
 	return meshes[id]
 
 static func make_material(id: int, fade_near: float, fade_far: float) -> Material:
+	if id == 20 or id == 21 or id == 27:
+		return FoliageCards.bush_material(fade_near, fade_far)   # leaf-card bushes
 	if PlantSway.flora_sways(id):
 		return PlantSway.flora_material(id, fade_near, fade_far)   # moves in the wind
 	var m := StandardMaterial3D.new()
@@ -102,6 +104,10 @@ class Builder:
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 	var idx := PackedInt32Array()
+	var uvs := PackedVector2Array()    # only used by foliage cards (see foliage_cards.gd)
+	var uv2s := PackedVector2Array()
+	var has_cards := false
+	var card_kind := "leaf"   # which picture the cards use: "leaf" or "needle"
 
 	func add(prim: PrimitiveMesh, xf: Transform3D, color: Color) -> void:
 		color = Look.mute(color)   # natural, earthy tones (look.gd)
@@ -115,8 +121,35 @@ class Builder:
 			verts.append(xf * v[i])
 			norms.append((nb * n[i]).normalized())
 			cols.append(color)
+			uvs.append(Vector2.ZERO)
+			uv2s.append(Vector2(0.0, 1.0))   # y = 1 marks a solid part (stem, berry), not a leaf card
 		for i in ix:
 			idx.append(base + i)
+
+	# A leaf card: a flat square that the shader turns to face the camera. All four corners sit at `centre`;
+	# the corner's picture position (UV) and the card's size (UV2.x) tell the shader where to push it out.
+	func add_card(centre: Vector3, card_size: float, color: Color, normal: Vector3) -> void:
+		color = Look.mute(color)
+		has_cards = true
+		var base := verts.size()
+		var corners := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+		for k in 4:
+			verts.append(centre)
+			norms.append(normal)
+			cols.append(color)
+			uvs.append(corners[k])
+			uv2s.append(Vector2(card_size, 0.0))
+		idx.append_array([base, base + 1, base + 2, base, base + 2, base + 3])
+
+	# Like add(), but the lighting normals point away from `centre`, as if the whole clump were one soft ball.
+	# Each little leaf then shades with its neighbours instead of on its own, which is what makes a crown look
+	# like a fluffy mass of leaves and not a heap of loose shards. blend: 0 keeps the leaf's own normals, 1 is fully radial.
+	func add_radial(prim: PrimitiveMesh, xf: Transform3D, color: Color, centre: Vector3, blend: float) -> void:
+		var first := verts.size()
+		add(prim, xf, color)
+		for i in range(first, verts.size()):
+			var away := (verts[i] - centre).normalized()
+			norms[i] = norms[i].lerp(away, blend).normalized()
 
 	func build() -> ArrayMesh:
 		var arrays := []
@@ -125,8 +158,21 @@ class Builder:
 		arrays[Mesh.ARRAY_NORMAL] = norms
 		arrays[Mesh.ARRAY_COLOR] = cols
 		arrays[Mesh.ARRAY_INDEX] = idx
+		if has_cards and uvs.size() == verts.size():
+			arrays[Mesh.ARRAY_TEX_UV] = uvs
+			arrays[Mesh.ARRAY_TEX_UV2] = uv2s
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		# Cards sit on one point and are pushed out by the shader, so give the mesh a box that includes their size.
+		if has_cards:
+			var lo := verts[0]
+			var hi := verts[0]
+			var grow_by := 0.0
+			for i in verts.size():
+				lo = lo.min(verts[i])
+				hi = hi.max(verts[i])
+				grow_by = maxf(grow_by, uv2s[i].x)
+			mesh.custom_aabb = AABB(lo, hi - lo).grow(grow_by)
 		return mesh
 
 # A rod standing on `base`, going up `h` (or along `axis`).
@@ -147,161 +193,325 @@ static func ball(b: Builder, r: float, pos: Vector3, scale: Vector3, color: Colo
 	m.rings = rings
 	b.add(m, Transform3D(rot * Basis.from_scale(scale), pos), color)
 
+# A single smooth petal (or leaf): a rounded oval strip from `origin` outward along `dir` (horizontal), cupped
+# across its width and drooping at the tip. Colours run from `c0` at the base to `c1` at the tip. Double-sided
+# (the flower materials draw both faces).
+static func petal(b: Builder, origin: Vector3, dir: Vector3, length: float, width: float, lift: float, droop: float, c0: Color, c1: Color) -> void:
+	var side := Vector3.UP.cross(dir).normalized()
+	var us := [0.0, 0.22, 0.5, 0.76, 0.93, 1.0]
+	var ws := [0.3, 0.8, 1.0, 0.82, 0.48, 0.0]
+	var first := b.verts.size()
+	for r in us.size():
+		var u: float = us[r]
+		var hw: float = width * 0.5 * ws[r]
+		var along := origin + dir * (length * u) + Vector3(0, lift * length * u - droop * length * u * u, 0)
+		var col := Look.mute(c0.lerp(c1, u))
+		var n := (Vector3.UP + dir * (-lift + 2.0 * droop * u) * 0.6).normalized()
+		if r == us.size() - 1:
+			b.verts.append(along)
+			b.norms.append(n)
+			b.cols.append(col)
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+		else:
+			for sgn in [-1.0, 1.0]:
+				b.verts.append(along + side * hw * float(sgn) + Vector3(0, hw * 0.35, 0))   # cupped: the edges curl up
+				b.norms.append((n + side * float(sgn) * -0.35).normalized())
+				b.cols.append(col)
+				b.uvs.append(Vector2.ZERO)
+				b.uv2s.append(Vector2(0.0, 1.0))
+	for r in us.size() - 2:
+		var a := first + r * 2
+		b.idx.append_array([a, a + 1, a + 2, a + 1, a + 3, a + 2])
+	var l := first + (us.size() - 2) * 2
+	b.idx.append_array([l, l + 1, l + 2])
+
+# A ring of petals around a centre point, with an optional second, shorter ring in between.
+static func petal_ring(b: Builder, count: int, centre: Vector3, length: float, width: float, lift: float, droop: float, c0: Color, c1: Color, phase: float = 0.0) -> void:
+	for i in count:
+		var a := phase + TAU * float(i) / float(count)
+		var shade_k := 0.94 + 0.06 * float(i % 2)
+		petal(b, centre, Vector3(cos(a), 0, sin(a)), length, width, lift, droop, c0 * shade_k, c1 * shade_k)
+
+# Two or three slim leaves at the foot of a stem.
+static func stem_leaves(b: Builder, n: int, length: float, seed_v: float) -> void:
+	for i in n:
+		var a := seed_v + TAU * float(i) / float(n)
+		petal(b, Vector3(0, 0.1, 0), Vector3(cos(a), 0, sin(a)), length, length * 0.3, 0.25, 0.45, Color(0.2, 0.46, 0.14), Color(0.34, 0.6, 0.2))
+
+# A flower centre: a domed disc ringed with tiny seeds.
+static func flower_disc(b: Builder, pos: Vector3, r: float, col: Color, ring_col: Color) -> void:
+	ball(b, r, pos, Vector3(1, 0.55, 1), col, 9, 4)
+	for i in 8:
+		var a := TAU * float(i) / 8.0
+		ball(b, r * 0.2, pos + Vector3(cos(a) * r * 0.62, r * 0.18, sin(a) * r * 0.62), Vector3.ONE, ring_col, 4, 2)
+
+# A curved leaf frond with pairs of small leaflets along it (ferns).
+static func frond(b: Builder, origin: Vector3, dir: Vector3, length: float, lift: float, droop: float, c0: Color, c1: Color, pairs: int) -> void:
+	petal(b, origin, dir, length, 0.07, lift, droop, c0, c1)
+	var side := Vector3.UP.cross(dir).normalized()
+	for i in pairs:
+		var u := 0.18 + 0.78 * float(i) / float(pairs)
+		var p := origin + dir * (length * u) + Vector3(0, lift * length * u - droop * length * u * u, 0)
+		var ll := length * 0.3 * (1.0 - 0.65 * u)
+		for sgn in [-1.0, 1.0]:
+			var ld := (dir * 0.55 + side * float(sgn) * 0.85).normalized()
+			petal(b, p, ld, ll, ll * 0.4, 0.05, 0.2, c0.lerp(c1, u), c1)
+
+
 static func petals(b: Builder, count: int, ring: float, y: float, r: float, scale: Vector3, color: Color) -> void:
 	for i in count:
 		var a := float(i) * TAU / float(count)
 		ball(b, r, Vector3(cos(a) * ring, y, sin(a) * ring), scale, color, 5, 3, Basis(Vector3.UP, -a))
 
-static func mushroom(b: Builder, pos: Vector3, h: float, cap_r: float, stem_color: Color, cap_color: Color, flat: float = 0.55) -> void:
-	rod(b, cap_r * 0.28, cap_r * 0.36, h, pos, stem_color, 6)
-	ball(b, cap_r, pos + Vector3(0, h - cap_r * 0.1, 0), Vector3(1, flat, 1), cap_color, 8, 5)
+# A smooth surface of revolution around the up axis, drawn ring by ring from a profile. Each profile point is
+# [radius, height, colour] (add a fourth value `true` to give that ring a gill pattern). Normals follow the
+# profile, so caps and stems shade smoothly instead of in flat facets.
+static func lathe(b: Builder, pos: Vector3, pts: Array, seg: int = 20) -> void:
+	var n := pts.size()
+	var first := b.verts.size()
+	for i in n:
+		var p: Array = pts[i]
+		var pa: Array = pts[maxi(i - 1, 0)]
+		var pb: Array = pts[mini(i + 1, n - 1)]
+		var dr: float = float(pb[0]) - float(pa[0])
+		var dy: float = float(pb[1]) - float(pa[1])
+		var nr := dy
+		var ny := -dr
+		if absf(nr) + absf(ny) < 0.00001:
+			nr = 1.0
+			ny = 0.0
+		var col: Color = p[2]
+		var gills: bool = p.size() > 3 and bool(p[3])
+		for j in seg:
+			var a := TAU * float(j) / float(seg)
+			var ca := cos(a)
+			var sa := sin(a)
+			var k := (0.82 + 0.18 * float(j % 2)) if gills else 1.0
+			b.verts.append(pos + Vector3(ca * float(p[0]), float(p[1]), sa * float(p[0])))
+			b.norms.append(Vector3(ca * nr, ny, sa * nr).normalized())
+			b.cols.append(Look.mute(Color(col.r * k, col.g * k, col.b * k)))
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+	for i in n - 1:
+		for j in seg:
+			var a0 := first + i * seg + j
+			var b0 := first + i * seg + (j + 1) % seg
+			var c0 := a0 + seg
+			var d0 := b0 + seg
+			b.idx.append_array([a0, c0, b0, b0, c0, d0])
+
+# A mushroom: a stem that swells at the foot and narrows under the cap, and a smooth domed cap with a darker
+# gilled underside and a lighter top. `flat` is how squat the cap is; `stem_r` the stem's thickness.
+static func mushroom(b: Builder, pos: Vector3, h: float, cap_r: float, stem_color: Color, cap_color: Color, flat: float = 0.55, stem_r: float = -1.0) -> void:
+	var sr := stem_r if stem_r > 0.0 else cap_r * 0.24
+	var ch := cap_r * flat * 1.25
+	var foot := stem_color.darkened(0.2)
+	lathe(b, pos, [
+		[sr * 1.35, 0.0, foot],
+		[sr * 1.1, h * 0.12, stem_color.darkened(0.1)],
+		[sr * 0.85, h * 0.5, stem_color],
+		[sr * 0.9, h * 0.9, stem_color.lightened(0.05)],
+		[sr * 1.0, h, stem_color.lightened(0.05)],
+	], 10)
+	var gill := cap_color.lerp(Color(0.85, 0.75, 0.6), 0.55).darkened(0.25)
+	lathe(b, pos, [
+		[sr * 1.0, h + ch * 0.04, gill, true],
+		[cap_r * 0.45, h + ch * 0.02, gill, true],
+		[cap_r * 0.9, h - ch * 0.08, gill, true],
+		[cap_r * 1.0, h + ch * 0.08, cap_color.darkened(0.12)],
+		[cap_r * 0.97, h + ch * 0.32, cap_color],
+		[cap_r * 0.85, h + ch * 0.62, cap_color.lightened(0.04)],
+		[cap_r * 0.62, h + ch * 0.86, cap_color.lightened(0.08)],
+		[cap_r * 0.3, h + ch * 1.0, cap_color.lightened(0.12)],
+		[0.0, h + ch * 1.03, cap_color.lightened(0.12)],
+	], 20)
 
 static func build(id: int) -> ArrayMesh:
 	var b := Builder.new()
 	var green := Color(0.25, 0.5, 0.18)
 	var dark_green := Color(0.2, 0.42, 0.16)
 	match id:
-		0:   # daisy
-			rod(b, 0.03, 0.04, 1.3, Vector3.ZERO, green, 5)
-			ball(b, 0.13, Vector3(0, 1.32, 0), Vector3(1, 0.6, 1), Color(0.95, 0.75, 0.1), 7, 4)
-			petals(b, 9, 0.27, 1.32, 0.14, Vector3(1.0, 0.18, 0.45), Color(0.97, 0.97, 0.94))
-			ball(b, 0.16, Vector3(0.35, 0.18, 0), Vector3(1, 0.4, 0.5), dark_green, 5, 3)
-		1:   # poppy
-			rod(b, 0.03, 0.04, 1.3, Vector3.ZERO, green, 5)
-			ball(b, 0.27, Vector3(0, 1.4, 0), Vector3(1, 0.75, 1), Color(0.88, 0.1, 0.08), 8, 5)
-			petals(b, 4, 0.2, 1.5, 0.2, Vector3(0.9, 0.7, 0.5), Color(0.8, 0.07, 0.07))
-			ball(b, 0.07, Vector3(0, 1.58, 0), Vector3.ONE, Color(0.08, 0.05, 0.05), 5, 3)
-		2:   # lupine: a spike of blue-purple blooms
-			rod(b, 0.03, 0.05, 1.9, Vector3.ZERO, green, 5)
-			for i in 9:
-				var y := 0.95 + float(i) * 0.11
-				var a := float(i) * 2.4
-				var c := Color(0.45, 0.3, 0.85) if i % 2 == 0 else Color(0.62, 0.42, 0.92)
-				ball(b, 0.1 * (1.0 - float(i) * 0.05), Vector3(cos(a) * 0.1, y, sin(a) * 0.1), Vector3(1, 0.9, 1), c, 5, 3)
-			ball(b, 0.07, Vector3(0, 1.98, 0), Vector3.ONE, Color(0.6, 0.4, 0.9), 5, 3)
-		3:   # buttercup
-			rod(b, 0.03, 0.04, 1.0, Vector3.ZERO, green, 5)
-			ball(b, 0.24, Vector3(0, 1.05, 0), Vector3(1, 0.45, 1), Color(1.0, 0.85, 0.1), 8, 4)
-			ball(b, 0.09, Vector3(0, 1.12, 0), Vector3(1, 0.6, 1), Color(1.0, 0.95, 0.5), 5, 3)
-		4:   # pink bloom
-			rod(b, 0.03, 0.045, 1.9, Vector3.ZERO, green, 5)
-			petals(b, 6, 0.24, 1.9, 0.2, Vector3(1.0, 0.22, 0.6), Color(0.95, 0.45, 0.7))
-			ball(b, 0.1, Vector3(0, 1.93, 0), Vector3(1, 0.7, 1), Color(0.98, 0.8, 0.2), 6, 3)
-		5:   # red hot poker
-			rod(b, 0.03, 0.05, 1.5, Vector3.ZERO, green, 5)
-			rod(b, 0.15, 0.13, 0.4, Vector3(0, 1.25, 0), Color(0.98, 0.75, 0.15), 7)
-			rod(b, 0.09, 0.15, 0.5, Vector3(0, 1.62, 0), Color(0.95, 0.35, 0.1), 7)
-			ball(b, 0.09, Vector3(0, 2.12, 0), Vector3(1, 1.2, 1), Color(0.95, 0.3, 0.08), 6, 3)
-		6:   # cattail
-			rod(b, 0.04, 0.05, 2.7, Vector3.ZERO, Color(0.35, 0.5, 0.2), 5)
-			rod(b, 0.09, 0.09, 0.65, Vector3(0, 2.0, 0), Color(0.36, 0.2, 0.1), 7)
-			ball(b, 0.07, Vector3(0, 2.68, 0), Vector3(0.7, 1.5, 0.7), Color(0.3, 0.18, 0.1), 5, 3)
-			rod(b, 0.0, 0.06, 2.2, Vector3(0.1, 0, 0), Color(0.3, 0.55, 0.2), 4, Basis(Vector3(0, 0, 1), -0.18))
-			rod(b, 0.0, 0.06, 1.8, Vector3(-0.1, 0, 0), Color(0.28, 0.5, 0.18), 4, Basis(Vector3(0, 0, 1), 0.22))
-		7:   # barrel cactus with a flower
-			ball(b, 0.55, Vector3(0, 0.45, 0), Vector3(1, 0.95, 1), Color(0.25, 0.55, 0.3), 10, 6)
-			for i in 6:
-				var a := float(i) * TAU / 6.0
-				ball(b, 0.1, Vector3(cos(a) * 0.42, 0.5, sin(a) * 0.42), Vector3(0.5, 3.2, 0.5), Color(0.18, 0.45, 0.24), 4, 3)
-			ball(b, 0.17, Vector3(0, 0.98, 0), Vector3(1, 0.6, 1), Color(0.95, 0.4, 0.6), 6, 3)
-		8:   # small saguaro
-			var cg := Color(0.22, 0.5, 0.28)
-			rod(b, 0.2, 0.24, 2.4, Vector3.ZERO, cg, 8)
-			ball(b, 0.2, Vector3(0, 2.4, 0), Vector3.ONE, cg, 8, 4)
-			rod(b, 0.14, 0.14, 0.7, Vector3(-0.15, 1.2, 0), cg, 7, Basis(Vector3(0, 0, 1), PI / 2.0))
-			rod(b, 0.13, 0.13, 0.8, Vector3(-0.85, 1.2, 0), cg, 7)
-			ball(b, 0.13, Vector3(-0.85, 2.0, 0), Vector3.ONE, cg, 6, 3)
-			rod(b, 0.12, 0.12, 0.5, Vector3(0.15, 0.9, 0), cg, 7, Basis(Vector3(0, 0, 1), -PI / 2.0))
-			rod(b, 0.11, 0.11, 0.6, Vector3(0.65, 0.9, 0), cg, 7)
-			ball(b, 0.11, Vector3(0.65, 1.5, 0), Vector3.ONE, cg, 6, 3)
-		9:   # desert bloom: a low grey-green bush with yellow flowers on stems
-			ball(b, 0.38, Vector3(0, 0.2, 0), Vector3(1, 0.55, 1), Color(0.45, 0.55, 0.36), 7, 4)
+		0:   # daisy: two rings of rounded white petals around a seeded yellow disc, on a stout stem with leaves
+			rod(b, 0.035, 0.05, 1.3, Vector3.ZERO, Color(0.24, 0.5, 0.16), 6)
+			stem_leaves(b, 3, 0.7, 0.4)
+			var c := Vector3(0, 1.3, 0)
+			petal_ring(b, 12, c + Vector3(0, -0.02, 0), 0.42, 0.17, 0.06, 0.16, Color(0.9, 0.88, 0.7), Color(1.0, 1.0, 0.98), 0.13)
+			petal_ring(b, 12, c, 0.4, 0.16, 0.12, 0.12, Color(0.92, 0.9, 0.72), Color(1.0, 1.0, 1.0))
+			flower_disc(b, c + Vector3(0, 0.02, 0), 0.15, Color(0.95, 0.74, 0.12), Color(0.8, 0.55, 0.08))
+		1:   # poppy: four big cupped red petals around a dark centre
+			rod(b, 0.03, 0.045, 1.3, Vector3.ZERO, Color(0.24, 0.48, 0.16), 6)
+			stem_leaves(b, 2, 0.6, 1.0)
+			var pc := Vector3(0, 1.38, 0)
+			petal_ring(b, 4, pc, 0.42, 0.46, 0.55, 0.1, Color(0.6, 0.04, 0.05), Color(0.92, 0.12, 0.08), 0.4)
+			petal_ring(b, 4, pc + Vector3(0, 0.04, 0), 0.36, 0.4, 0.5, 0.1, Color(0.65, 0.05, 0.05), Color(0.97, 0.18, 0.1), 1.2)
+			ball(b, 0.09, pc + Vector3(0, 0.08, 0), Vector3(1, 0.8, 1), Color(0.1, 0.06, 0.06), 6, 3)
+		2:   # lupine: a tall spike of pea-shaped florets in whorls, smaller toward the tip, over fans of slim leaves
+			rod(b, 0.03, 0.055, 2.0, Vector3.ZERO, Color(0.22, 0.46, 0.15), 6)
+			# Palmate leaves at the foot: a fan of slim leaflets on each of two leaf stalks.
+			for lf in 3:
+				var la := 0.5 + float(lf) * 2.1
+				var ld := Vector3(cos(la), 0.0, sin(la))
+				var lbase := ld * 0.35 + Vector3(0, 0.3, 0)
+				rod(b, 0.012, 0.02, 0.4, Vector3.ZERO, Color(0.26, 0.5, 0.17), 4, Basis(Quaternion(Vector3.UP, (ld + Vector3.UP * 0.9).normalized())))
+				for k in 7:
+					var fa := la + (float(k) - 3.0) * 0.32
+					petal(b, lbase, Vector3(cos(fa), 0, sin(fa)), 0.55, 0.11, 0.18, 0.4, Color(0.18, 0.4, 0.12), Color(0.3, 0.55, 0.2))
+			var levels := 14
+			for lv in levels:
+				var f01 := float(lv) / float(levels - 1)
+				var y := 0.85 + f01 * 1.15
+				var sz := 1.0 - 0.55 * f01
+				for fl in 3:
+					var a1 := float(lv) * 2.4 + float(fl) * TAU / 3.0
+					var d1 := Vector3(cos(a1), 0, sin(a1))
+					var tone := 0.5 + 0.5 * sin(float(lv * 3 + fl) * 1.7)
+					var c0 := Color(0.32, 0.22, 0.7).lerp(Color(0.62, 0.3, 0.7), tone * 0.5)
+					var c1 := Color(0.55, 0.42, 0.95).lerp(Color(0.85, 0.6, 0.95), tone * 0.5)
+					var o := Vector3(0, y + 0.02 * float(fl), 0) + d1 * 0.05
+					# Two wings spreading and a standard petal standing up, like a tiny pea flower.
+					for w in [-0.45, 0.45]:
+						var wd := Vector3(cos(a1 + float(w)), 0, sin(a1 + float(w)))
+						petal(b, o, wd, 0.17 * sz, 0.1 * sz, 0.35, 0.1, c0, c1)
+					petal(b, o + Vector3(0, 0.02, 0), d1, 0.15 * sz, 0.11 * sz, 0.9, 0.0, c0.lightened(0.1), c1.lightened(0.15))
+			for bud in 3:   # unopened buds at the very tip
+				var ba := float(bud) * 2.1
+				ball(b, 0.05, Vector3(cos(ba) * 0.04, 2.05 + 0.03 * float(bud), sin(ba) * 0.04), Vector3(1, 1.3, 1), Color(0.5, 0.4, 0.8), 5, 3)
+		3:   # buttercup: five glossy round yellow petals in a shallow cup
+			rod(b, 0.03, 0.04, 1.0, Vector3.ZERO, Color(0.24, 0.5, 0.16), 6)
+			stem_leaves(b, 2, 0.5, 2.0)
+			petal_ring(b, 5, Vector3(0, 1.02, 0), 0.3, 0.3, 0.35, 0.08, Color(0.9, 0.7, 0.05), Color(1.0, 0.88, 0.12), 0.2)
+			ball(b, 0.07, Vector3(0, 1.06, 0), Vector3(1, 0.7, 1), Color(0.95, 0.8, 0.3), 6, 3)
+		4:   # pink bloom: two rings of soft pink petals, a gold centre
+			rod(b, 0.03, 0.045, 1.9, Vector3.ZERO, Color(0.24, 0.48, 0.16), 6)
+			stem_leaves(b, 3, 0.8, 0.7)
+			var bc := Vector3(0, 1.9, 0)
+			petal_ring(b, 8, bc, 0.4, 0.22, 0.15, 0.14, Color(0.85, 0.3, 0.55), Color(1.0, 0.65, 0.82), 0.2)
+			petal_ring(b, 8, bc + Vector3(0, 0.03, 0), 0.3, 0.2, 0.35, 0.08, Color(0.9, 0.4, 0.62), Color(1.0, 0.78, 0.88), 0.6)
+			ball(b, 0.09, bc + Vector3(0, 0.05, 0), Vector3(1, 0.7, 1), Color(0.98, 0.78, 0.2), 6, 3)
+		5:   # red hot poker: a dense torch of drooping tubular florets, orange-red on top fading to yellow below
+			rod(b, 0.03, 0.05, 1.5, Vector3.ZERO, Color(0.24, 0.48, 0.16), 6)
+			for lf in 5:
+				var la := float(lf) * 1.3
+				petal(b, Vector3(0, 0.05, 0), Vector3(cos(la), 0, sin(la)), 1.3, 0.1, 0.65, 0.6, Color(0.2, 0.42, 0.13), Color(0.32, 0.55, 0.2))
+			var lv_n := 20
+			for lv in lv_n:
+				var t := float(lv) / float(lv_n - 1)
+				var y := 1.0 + t * 1.2
+				var col := Color(0.98, 0.78, 0.15).lerp(Color(0.95, 0.25, 0.07), smoothstep(0.25, 0.95, t))
+				var rr := 0.1 * (1.0 - 0.45 * t)
+				for k in 5:
+					var a1 := float(lv) * 0.9 + TAU * float(k) / 5.0
+					petal(b, Vector3(cos(a1) * 0.04, y, sin(a1) * 0.04), Vector3(cos(a1), 0, sin(a1)), 0.2 * (1.0 - 0.4 * t), rr, -0.55, 0.0, col.darkened(0.08), col.lightened(0.06))
+			ball(b, 0.06, Vector3(0, 2.22, 0), Vector3(1, 1.4, 1), Color(0.95, 0.25, 0.07), 5, 3)
+		6:   # cattail: tall blade leaves and a velvet brown seed head on a stalk
+			rod(b, 0.035, 0.05, 2.4, Vector3.ZERO, Color(0.35, 0.5, 0.2), 6)
+			lathe(b, Vector3.ZERO, [[0.0, 1.85, Color(0.3, 0.17, 0.09)], [0.07, 1.9, Color(0.34, 0.2, 0.1)], [0.11, 2.1, Color(0.4, 0.23, 0.11)], [0.11, 2.45, Color(0.36, 0.2, 0.1)], [0.07, 2.6, Color(0.3, 0.17, 0.09)], [0.0, 2.63, Color(0.28, 0.16, 0.08)]], 10)
+			rod(b, 0.012, 0.02, 0.4, Vector3(0, 2.6, 0), Color(0.6, 0.5, 0.3), 4)
+			for lf in 4:
+				var la := float(lf) * 1.6 + 0.3
+				petal(b, Vector3(0, 0.1, 0), Vector3(cos(la), 0, sin(la)), 2.0 - 0.2 * float(lf), 0.14, 0.9, 0.5, Color(0.22, 0.45, 0.14), Color(0.36, 0.58, 0.22))
+		7:   # barrel cactus: ribbed, with thorns and a flower (cactus_maker.gd)
+			CactusMaker.fill_small(b, 0)
+		8:   # small saguaro: ribbed, two arms, thorns
+			CactusMaker.fill_small(b, 1)
+		9:   # desert bloom: a rosette of grey-green leaves with yellow daisy-like flowers on slim stems
+			for k in 9:
+				var a9 := float(k) * 0.7
+				petal(b, Vector3(0, 0.08, 0), Vector3(cos(a9), 0, sin(a9)), 0.55, 0.2, 0.3, 0.5, Color(0.36, 0.44, 0.28), Color(0.55, 0.63, 0.42))
 			var stems := [Vector3(0.12, 0.0, 0.05), Vector3(-0.15, 0.0, 0.0), Vector3(0.0, 0.0, -0.14)]
 			var hs := [1.3, 1.0, 1.15]
 			for i in 3:
 				var s: Vector3 = stems[i]
-				rod(b, 0.02, 0.03, float(hs[i]), s, Color(0.4, 0.5, 0.3), 4)
-				ball(b, 0.14, s + Vector3(0, float(hs[i]) + 0.02, 0), Vector3(1, 0.5, 1), Color(0.98, 0.8, 0.12), 6, 3)
+				rod(b, 0.018, 0.03, float(hs[i]), s, Color(0.4, 0.5, 0.28), 4)
+				var fc := s + Vector3(0, float(hs[i]) + 0.02, 0)
+				petal_ring(b, 8, fc, 0.17, 0.08, 0.25, 0.1, Color(0.95, 0.7, 0.1), Color(1.0, 0.88, 0.25), float(i))
+				ball(b, 0.06, fc + Vector3(0, 0.02, 0), Vector3(1, 0.6, 1), Color(0.75, 0.45, 0.08), 6, 3)
 		10:  # moss cushion
 			ball(b, 0.7, Vector3(0, 0.05, 0), Vector3(1, 0.3, 1), Color(0.22, 0.45, 0.2), 9, 4)
 			for i in 5:
 				var a := float(i) * 1.9
 				ball(b, 0.22, Vector3(cos(a) * 0.35, 0.16, sin(a) * 0.35), Vector3(1, 0.5, 1), Color(0.34, 0.6, 0.26), 6, 3)
-		11:  # purple saxifrage: a green cushion covered in tiny flowers
-			ball(b, 0.45, Vector3(0, 0.04, 0), Vector3(1, 0.35, 1), Color(0.3, 0.42, 0.3), 8, 4)
-			for i in 9:
-				var a := float(i) * 2.4
-				var rr := 0.05 + 0.3 * fmod(float(i) * 0.37, 1.0)
-				ball(b, 0.08, Vector3(cos(a) * rr, 0.17, sin(a) * rr), Vector3(1, 0.6, 1), Color(0.7, 0.35, 0.85), 5, 3)
+		11:  # purple saxifrage: a tight cushion of tiny rosettes dotted with five-petal flowers
+			ball(b, 0.45, Vector3(0, 0.04, 0), Vector3(1, 0.4, 1), Color(0.26, 0.4, 0.24), 9, 4)
+			for k in 12:
+				var a11 := float(k) * 2.4
+				var r11 := 0.08 + 0.3 * fmod(float(k) * 0.37, 1.0)
+				var fp := Vector3(cos(a11) * r11, 0.17 * (1.0 - r11), sin(a11) * r11)
+				petal_ring(b, 5, fp + Vector3(0, 0.08, 0), 0.1, 0.07, 0.15, 0.05, Color(0.5, 0.22, 0.7), Color(0.8, 0.5, 0.95), float(k))
 		12:  # fly agaric: red with white spots
-			rod(b, 0.13, 0.17, 0.9, Vector3.ZERO, Color(0.95, 0.93, 0.85), 7)
-			ball(b, 0.55, Vector3(0, 0.88, 0), Vector3(1, 0.65, 1), Color(0.85, 0.1, 0.08), 10, 6)
-			for i in 8:
-				var a := float(i) * 2.4
-				var t := 0.3 + float(i % 3) * 0.28
-				ball(b, 0.075, Vector3(0.55 * sin(t) * cos(a), 0.88 + 0.36 * cos(t), 0.55 * sin(t) * sin(a)), Vector3(1, 0.6, 1), Color(0.97, 0.96, 0.9), 5, 3)
-		13:  # porcini: fat pale stem and a brown cap
-			rod(b, 0.17, 0.24, 0.7, Vector3.ZERO, Color(0.9, 0.82, 0.65), 7)
-			ball(b, 0.5, Vector3(0, 0.68, 0), Vector3(1, 0.55, 1), Color(0.5, 0.3, 0.15), 9, 5)
-			ball(b, 0.46, Vector3(0, 0.6, 0), Vector3(1, 0.3, 1), Color(0.9, 0.85, 0.7), 8, 3)
-		14:  # parasol: tall and thin with a pale cone cap
-			rod(b, 0.05, 0.08, 1.7, Vector3.ZERO, Color(0.9, 0.85, 0.75), 6)
-			rod(b, 0.04, 0.55, 0.45, Vector3(0, 1.45, 0), Color(0.85, 0.78, 0.65), 9)
-			ball(b, 0.1, Vector3(0, 1.93, 0), Vector3(1, 0.8, 1), Color(0.5, 0.35, 0.25), 6, 3)
+			mushroom(b, Vector3.ZERO, 0.9, 0.55, Color(0.95, 0.93, 0.85), Color(0.85, 0.1, 0.08), 0.7, 0.14)
+			var ch12 := 0.55 * 0.7 * 1.25
+			for i in 9:
+				var a2 := float(i) * 2.4
+				var fr := 0.25 + 0.5 * fmod(float(i) * 0.37, 1.0)
+				var sy := 0.9 + ch12 * (1.0 - fr * fr) * 0.95 + 0.02
+				ball(b, 0.07, Vector3(cos(a2) * 0.55 * fr, sy, sin(a2) * 0.55 * fr), Vector3(1, 0.5, 1), Color(0.97, 0.96, 0.9), 6, 3)
+		13:  # porcini: a fat pale stem and a big brown cap
+			mushroom(b, Vector3.ZERO, 0.7, 0.5, Color(0.9, 0.82, 0.65), Color(0.5, 0.3, 0.15), 0.6, 0.2)
+		14:  # parasol: tall and thin with a wide pale cap and a brown boss
+			mushroom(b, Vector3.ZERO, 1.7, 0.6, Color(0.9, 0.85, 0.75), Color(0.85, 0.78, 0.65), 0.45, 0.06)
+			ball(b, 0.1, Vector3(0, 1.7 + 0.6 * 0.45 * 1.25 + 0.02, 0), Vector3(1, 0.6, 1), Color(0.5, 0.35, 0.25), 6, 3)
 		15:  # a cluster of small brown mushrooms
 			var data := [[0.0, 0.0, 0.9, 0.38], [0.45, 0.15, 0.6, 0.28], [-0.4, 0.25, 0.5, 0.24], [0.1, -0.45, 0.7, 0.3]]
 			for i in data.size():
 				var d: Array = data[i]
 				var cap := Color(0.55, 0.35, 0.2) if i % 2 == 0 else Color(0.62, 0.42, 0.26)
 				mushroom(b, Vector3(float(d[0]), 0.0, float(d[1])), float(d[2]), float(d[3]), Color(0.9, 0.85, 0.72), cap)
-		16:  # chanterelle: orange funnels
-			for p in [[0.0, 0.0, 1.0], [0.4, 0.2, 0.7]]:
+		16:  # chanterelle: wavy golden funnels that run from stem to cap
+			for p in [[0.0, 0.0, 1.0], [0.4, 0.2, 0.7], [-0.3, 0.3, 0.55]]:
 				var s: float = p[2]
-				var base := Vector3(float(p[0]), 0.0, float(p[1]))
-				rod(b, 0.07 * s, 0.14 * s, 0.5 * s, base, Color(0.95, 0.6, 0.15), 6)
-				rod(b, 0.5 * s, 0.1 * s, 0.35 * s, base + Vector3(0, 0.45 * s, 0), Color(0.98, 0.66, 0.12), 8)
+				var cb := Color(0.95, 0.62, 0.14)
+				lathe(b, Vector3(float(p[0]), 0.0, float(p[1])), [
+					[0.1 * s, 0.0, cb.darkened(0.25)], [0.09 * s, 0.22 * s, cb.darkened(0.1)], [0.16 * s, 0.42 * s, cb], [0.3 * s, 0.56 * s, cb.lightened(0.05)],
+					[0.31 * s, 0.6 * s, cb.lightened(0.1)], [0.24 * s, 0.58 * s, cb.lightened(0.15)], [0.1 * s, 0.5 * s, cb.darkened(0.1)], [0.0, 0.47 * s, cb.darkened(0.2)],
+				], 12)
 		17:  # glow mushrooms
 			var gdata := [[0.0, 0.0, 0.7, 0.34], [0.38, 0.1, 0.45, 0.22], [-0.3, 0.25, 0.35, 0.18]]
 			for i in gdata.size():
 				var d: Array = gdata[i]
 				mushroom(b, Vector3(float(d[0]), 0.0, float(d[1])), float(d[2]), float(d[3]), Color(0.55, 0.9, 0.9), Color(0.2, 0.9, 0.82), 0.6)
-		18:  # fern: a spray of long fronds
-			for i in 9:
-				var a := float(i) * TAU / 9.0 + 0.3
-				var flen := 0.9 + 0.2 * float(i % 2)
-				var c := Color(0.16, 0.5, 0.2) if i % 2 == 0 else Color(0.22, 0.58, 0.24)
-				ball(b, 0.5, Vector3(cos(a) * flen * 0.45, 0.35 + 0.1 * float(i % 3), sin(a) * flen * 0.45), Vector3(flen, 0.07, 0.3), c, 6, 3, Basis(Vector3.UP, -a) * Basis(Vector3(0, 0, 1), 0.5))
-		19:  # clover: low leaves with small flower heads
+		18:  # fern: a spray of arching fronds, each with rows of small leaflets
+			for i in 7:
+				var a18 := float(i) * TAU / 7.0 + 0.3
+				var flen := 1.0 + 0.2 * float(i % 2)
+				var c18 := Color(0.14, 0.44, 0.17) if i % 2 == 0 else Color(0.2, 0.52, 0.22)
+				frond(b, Vector3(0, 0.05, 0), Vector3(cos(a18), 0, sin(a18)), flen, 0.85, 0.9, c18, c18.lightened(0.18), 6)
+		19:  # clover: low trefoil leaves with round fluffy flower heads
 			for i in 6:
-				var a := float(i) * 1.1
+				var a19 := float(i) * 1.1
 				var rr := 0.12 + 0.22 * float(i % 3)
-				ball(b, 0.2, Vector3(cos(a) * rr, 0.08, sin(a) * rr), Vector3(1, 0.18, 1), Color(0.2, 0.55, 0.2), 6, 3)
+				var lc := Vector3(cos(a19) * rr, 0.06, sin(a19) * rr)
+				petal_ring(b, 3, lc, 0.14, 0.13, 0.15, 0.08, Color(0.16, 0.42, 0.14), Color(0.3, 0.58, 0.2), float(i))
 			for i in 3:
-				var a := float(i) * 2.1 + 0.4
-				rod(b, 0.012, 0.015, 0.4, Vector3(cos(a) * 0.3, 0.0, sin(a) * 0.3), Color(0.25, 0.5, 0.2), 4)
-				ball(b, 0.09, Vector3(cos(a) * 0.3, 0.42, sin(a) * 0.3), Vector3.ONE, Color(0.97, 0.9, 0.95) if i % 2 == 0 else Color(0.9, 0.55, 0.7), 5, 3)
-		20:  # bush: a clump of leafy lobes with a few berries
-			var lobes := [[0.0, 0.0, 0.8, 0.9], [0.65, 0.2, 0.55, 0.7], [-0.6, 0.15, 0.6, 0.75], [0.1, -0.6, 0.55, 0.65], [0.0, 0.1, 1.15, 0.6]]
-			for i in lobes.size():
-				var l: Array = lobes[i]
-				var c := Color(0.14, 0.42, 0.16) if i % 2 == 0 else Color(0.2, 0.5, 0.2)
-				ball(b, float(l[3]), Vector3(float(l[0]), float(l[2]) * 0.7, float(l[1])), Vector3(1, 0.85, 1), c, 8, 4)
+				var a2 := float(i) * 2.1 + 0.4
+				var sp := Vector3(cos(a2) * 0.3, 0.0, sin(a2) * 0.3)
+				rod(b, 0.012, 0.016, 0.4, sp, Color(0.25, 0.5, 0.2), 4)
+				var hc := Color(0.97, 0.9, 0.95) if i % 2 == 0 else Color(0.9, 0.5, 0.7)
+				var hp := sp + Vector3(0, 0.44, 0)
+				ball(b, 0.08, hp, Vector3.ONE, hc, 7, 4)
+				petal_ring(b, 7, hp + Vector3(0, -0.03, 0), 0.11, 0.05, 0.35, 0.15, hc.darkened(0.1), hc)
+		20:  # bush: a dome of leaf cards with a few berries
+			leafy_cards(b, 0.95, 1.05, 20, Color(0.06, 0.18, 0.07), Color(0.24, 0.46, 0.12), 20)
 			for i in 7:
 				var a := float(i) * 2.4
-				ball(b, 0.07, Vector3(cos(a) * 0.9, 0.5 + 0.12 * float(i % 3), sin(a) * 0.9), Vector3.ONE, Color(0.75, 0.1, 0.15) if i % 2 == 0 else Color(0.35, 0.1, 0.45), 5, 3)
-		21:  # dry shrub: a low, grey-green sage bush
-			for i in 6:
-				var a := float(i) * 1.05
-				var rr := 0.1 + 0.35 * float(i % 3) / 2.0
-				ball(b, 0.38, Vector3(cos(a) * rr, 0.3 + 0.08 * float(i % 2), sin(a) * rr), Vector3(1, 0.8, 1), Color(0.46, 0.52, 0.36) if i % 2 == 0 else Color(0.55, 0.58, 0.4), 7, 3)
-			for i in 4:
-				var a := float(i) * 1.6
-				rod(b, 0.012, 0.02, 0.5, Vector3(cos(a) * 0.3, 0.45, sin(a) * 0.3), Color(0.5, 0.4, 0.3), 4)
-		22:  # dandelion puff
-			rod(b, 0.025, 0.035, 1.4, Vector3.ZERO, green, 5)
-			ball(b, 0.3, Vector3(0, 1.5, 0), Vector3.ONE, Color(0.96, 0.96, 0.92), 8, 5)
-			ball(b, 0.14, Vector3(0, 1.5, 0), Vector3.ONE, Color(0.8, 0.8, 0.72), 5, 3)
-			ball(b, 0.14, Vector3(0.3, 0.1, 0), Vector3(1, 0.3, 0.5), dark_green, 5, 3)
+				ball(b, 0.07, Vector3(cos(a) * 0.85, 0.45 + 0.14 * float(i % 3), sin(a) * 0.85), Vector3.ONE, Color(0.75, 0.1, 0.15) if i % 2 == 0 else Color(0.35, 0.1, 0.45), 5, 3)
+		21:  # dry shrub: a low sage bush of grey-green leaf cards
+			leafy_cards(b, 0.8, 0.7, 16, Color(0.2, 0.25, 0.14), Color(0.56, 0.62, 0.4), 21)
+		22:  # dandelion puff: a ball of fine seed spokes, each tipped with a pale tuft, over a rosette of toothed leaves
+			rod(b, 0.025, 0.035, 1.4, Vector3.ZERO, Color(0.3, 0.5, 0.2), 5)
+			for k in 7:
+				var a22 := float(k) * 0.9
+				frond(b, Vector3(0, 0.05, 0), Vector3(cos(a22), 0, sin(a22)), 0.75, 0.3, 0.5, Color(0.2, 0.44, 0.14), Color(0.34, 0.58, 0.2), 3)
+			var pc := Vector3(0, 1.5, 0)
+			ball(b, 0.06, pc, Vector3.ONE, Color(0.7, 0.7, 0.55), 5, 3)
+			var golden := 2.39996
+			for k in 24:
+				var yy := 1.0 - 2.0 * (float(k) + 0.5) / 24.0
+				var rr := sqrt(1.0 - yy * yy)
+				var dir := Vector3(cos(golden * float(k)) * rr, yy, sin(golden * float(k)) * rr)
+				rod(b, 0.004, 0.01, 0.24, pc, Color(0.9, 0.9, 0.84), 3, Basis(Quaternion(Vector3.UP, dir)))
+				ball(b, 0.045, pc + dir * 0.27, Vector3.ONE, Color(0.97, 0.97, 0.95), 5, 3)
 		23:  # fallen leaves lying flat
 			var leaf_colors := [Color(0.72, 0.42, 0.12), Color(0.55, 0.3, 0.1), Color(0.8, 0.65, 0.15), Color(0.62, 0.2, 0.1), Color(0.45, 0.4, 0.12)]
 			for i in 6:
@@ -313,7 +523,7 @@ static func build(id: int) -> ArrayMesh:
 				var a := float(i) * 0.9 + 0.2
 				var tw := Basis(Vector3.UP, a) * Basis(Vector3(0, 0, 1), PI / 2.0)
 				var tlen := 0.9 + 0.4 * float(i % 3)
-				rod(b, 0.035, 0.045, tlen, Vector3(cos(a) * 0.1, 0.05, sin(a) * 0.1) + tw.y * tlen * -0.5, Color(0.36, 0.24, 0.14) if i % 2 == 0 else Color(0.3, 0.2, 0.12), 4, tw)
+				rod(b, 0.02, 0.028, tlen, Vector3(cos(a) * 0.1, 0.03, sin(a) * 0.1) + tw.y * tlen * -0.5, Color(0.42, 0.32, 0.22) if i % 2 == 0 else Color(0.36, 0.28, 0.2), 4, tw)
 		25:  # acorn with its cap
 			ball(b, 0.2, Vector3(0, 0.18, 0), Vector3(0.9, 1.2, 0.9), Color(0.62, 0.42, 0.2), 7, 4)
 			ball(b, 0.2, Vector3(0, 0.36, 0), Vector3(1.05, 0.6, 1.05), Color(0.36, 0.22, 0.12), 7, 3)
@@ -324,16 +534,146 @@ static func build(id: int) -> ArrayMesh:
 				var rr := 0.12 + 0.08 * float(i % 3)
 				var tilt := Basis(Vector3.UP, a) * Basis(Vector3(0, 0, 1), -0.35 - 0.1 * float(i % 4))
 				rod(b, 0.0, 0.05, 1.0 + 0.2 * float(i % 3), Vector3(cos(a) * rr, 0, sin(a) * rr), Color(0.72, 0.7, 0.42) if i % 2 == 0 else Color(0.82, 0.8, 0.55), 4, tilt)
-		27:  # hedge bush: a big, dense, dark green shrub with lighter new growth
-			var hl := [[0.0, 0.0, 1.0, 1.3], [0.95, 0.3, 0.8, 1.05], [-0.95, 0.2, 0.85, 1.1], [0.2, -0.95, 0.8, 1.0], [0.3, 0.9, 0.85, 1.0], [-0.5, -0.7, 0.75, 0.9], [0.1, 0.1, 1.55, 0.95]]
-			for i in hl.size():
-				var l: Array = hl[i]
-				var c := Color(0.1, 0.34, 0.14) if i % 3 == 0 else (Color(0.14, 0.42, 0.17) if i % 3 == 1 else Color(0.18, 0.48, 0.2))
-				ball(b, float(l[3]), Vector3(float(l[0]), float(l[2]), float(l[1])), Vector3(1, 0.8, 1), c, 8, 4)
-			for i in 8:
-				var a := float(i) * 2.2
-				ball(b, 0.2, Vector3(cos(a) * 1.0, 1.6 + 0.15 * float(i % 3), sin(a) * 1.0), Vector3(1, 0.7, 1), Color(0.36, 0.62, 0.22), 5, 3)
+		27:  # hedge bush: a dense dome of leaf cards, dark inside and sunlit on top
+			leafy_cards(b, 1.7, 1.9, 38, Color(0.05, 0.16, 0.06), Color(0.24, 0.44, 0.11), 27)
 	return b.build()
+
+# A bush built the same way as an oak crown: cards that face the camera, each painted with a cluster of leaves
+# (see foliage_cards.gd), lit as one soft dome. A few stems show low down. Positions come from a fixed seed, so
+# every bush of a kind is the same mesh.
+static func leafy_cards(b: Builder, rx: float, h: float, count: int, dark: Color, light: Color, seed_v: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v * 7919
+	for i in 6:
+		var a := rng.randf() * TAU
+		var d := rng.randf_range(0.1, rx * 0.45)
+		Trees.rod(b, Vector3(cos(a) * d * 0.3, 0.0, sin(a) * d * 0.3), Vector3(cos(a) * d, h * 0.4, sin(a) * d), 0.05, 0.03, Color(0.2, 0.13, 0.08), 4)
+	var centre := Vector3(0, h * 0.35, 0)
+	for i in 3:   # dark cards deep inside, so no light shows through
+		var cp := Vector3(rng.randf_range(-0.3, 0.3) * rx, h * rng.randf_range(0.3, 0.55), rng.randf_range(-0.3, 0.3) * rx)
+		b.add_card(cp, rx * 1.3, dark.darkened(0.2), Vector3.UP)
+	for i in count:
+		var yaw := rng.randf() * TAU
+		var lat := acos(rng.randf_range(0.05, 1.0))   # 0 at the top, PI/2 at the rim
+		var dir := Vector3(sin(lat) * cos(yaw), cos(lat), sin(lat) * sin(yaw))
+		var shell := rng.randf_range(0.6, 1.0)
+		var pos := Vector3(dir.x * rx * shell, maxf(0.2, dir.y * h * shell), dir.z * rx * shell)
+		var tint := clampf(pos.y / h * 0.9 + rng.randf_range(-0.2, 0.25), 0.0, 1.0)
+		var col := dark.lerp(light, tint * tint + 0.1)
+		if rng.randf() < 0.08:
+			col = Color(0.45, 0.5, 0.12)
+		var nrm := ((pos - centre).normalized() + Vector3.UP * 0.25).normalized()
+		b.add_card(pos, rx * rng.randf_range(0.7, 1.0), col, nrm)
+
+
+# ---------- Bark ----------
+
+static func hash1(x: float) -> float:
+	return fposmod(sin(x * 12.9898 + 78.233) * 43758.5453, 1.0)
+
+# A tree trunk or log from `start` along the unit vector `axis`. The surface is ridged like real bark: long ridges
+# run along it, with grooves between, and cross-cracks every so often. Ridges are painted lighter and grooves darker,
+# and the upward-facing side picks up patches of moss. Normals are smooth, so it reads as one rounded piece of wood.
+static func bark_trunk(b: Builder, start: Vector3, axis: Vector3, length: float, r0: float, r1: float, base: Color, seed_v: float, seg: int = 24, rows: int = 16, moss: float = 0.5) -> void:
+	axis = axis.normalized()
+	var ref := Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT
+	var u := axis.cross(ref).normalized()
+	var v := axis.cross(u).normalized()
+	var first := b.verts.size()
+	var moss_col := Color(0.24, 0.42, 0.16)
+	for i in rows + 1:
+		var t := float(i) / float(rows)
+		for j in seg:
+			var ang := TAU * float(j) / float(seg)
+			var radial := u * cos(ang) + v * sin(ang)
+			# Long ridges (whole turns of the circle), a finer set, and cracks across the trunk.
+			var ridge := 0.055 * sin(ang * 7.0 + seed_v + t * 2.5) + 0.035 * sin(ang * 13.0 + seed_v * 2.3 - t * 4.0)
+			var crack := 0.03 * sin(t * length * 2.2 + ang * 3.0 + seed_v * 1.7) * maxf(0.0, sin(ang * 5.0 + seed_v))
+			var r := lerpf(r0, r1, t) * (1.0 + ridge - crack)
+			var shade := clampf(0.86 + ridge * 4.5 - crack * 5.0 + 0.1 * (hash1(float(i * 31 + j) + seed_v) - 0.5), 0.5, 1.2)
+			var col := Color(base.r * shade, base.g * shade, base.b * shade)
+			var up_facing := radial.y
+			if moss > 0.0 and up_facing > 0.25:
+				var patch := hash1(floorf(t * length * 0.7) * 7.0 + floorf(ang * 1.2) + seed_v)
+				if patch < moss * up_facing * 1.6:
+					col = col.lerp(moss_col, 0.75)
+			b.verts.append(start + axis * (length * t) + radial * r)
+			b.norms.append(radial)
+			b.cols.append(Look.mute(col))
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+	# Wind the faces so they point outward.
+	var p0: Vector3 = b.verts[first]
+	var p_up: Vector3 = b.verts[first + seg]
+	var p_next: Vector3 = b.verts[first + 1]
+	var geo := (p_up - p0).cross(p_next - p0)
+	var flip := geo.dot(b.norms[first]) > 0.0
+	for i in rows:
+		for j in seg:
+			var a0 := first + i * seg + j
+			var b0 := first + i * seg + (j + 1) % seg
+			var c0 := a0 + seg
+			var d0 := b0 + seg
+			if flip:
+				b.idx.append_array([a0, b0, c0, b0, d0, c0])
+			else:
+				b.idx.append_array([a0, c0, b0, b0, c0, d0])
+
+# A flat cut end with growth rings: pale wood and darker rings, and a dark centre if `hollow` is more than 0.
+static func wood_disc(b: Builder, centre: Vector3, normal: Vector3, radius: float, pale: Color, dark: Color, hollow: float = 0.0, seg: int = 24) -> void:
+	normal = normal.normalized()
+	var ref := Vector3.UP if absf(normal.y) < 0.9 else Vector3.RIGHT
+	var u := normal.cross(ref).normalized()
+	var v := normal.cross(u).normalized()
+	var rings := 7
+	var first := b.verts.size()
+	b.verts.append(centre)
+	b.norms.append(normal)
+	b.cols.append(Look.mute(Color(0.18, 0.12, 0.08) if hollow > 0.0 else dark))
+	b.uvs.append(Vector2.ZERO)
+	b.uv2s.append(Vector2(0.0, 1.0))
+	for k in range(1, rings + 1):
+		var f := float(k) / float(rings)
+		var col := pale if k % 2 == 0 else pale.lerp(dark, 0.55)
+		if k == rings:
+			col = dark   # the bark edge
+		if hollow > 0.0 and f < hollow:
+			col = Color(0.14, 0.09, 0.06)
+		for j in seg:
+			var ang := TAU * float(j) / float(seg)
+			var wob := 1.0 + 0.03 * sin(ang * 5.0 + float(k))
+			b.verts.append(centre + (u * cos(ang) + v * sin(ang)) * radius * f * wob)
+			b.norms.append(normal)
+			b.cols.append(Look.mute(col))
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+	var p0: Vector3 = b.verts[first]
+	var p1: Vector3 = b.verts[first + 1]
+	var p2: Vector3 = b.verts[first + 2]
+	var flip := (p1 - p0).cross(p2 - p0).dot(normal) > 0.0
+	for j in seg:
+		var j2 := (j + 1) % seg
+		if flip:
+			b.idx.append_array([first, first + 1 + j2, first + 1 + j])
+		else:
+			b.idx.append_array([first, first + 1 + j, first + 1 + j2])
+	for k in range(1, rings):
+		for j in seg:
+			var j2 := (j + 1) % seg
+			var a0 := first + 1 + (k - 1) * seg + j
+			var b0 := first + 1 + (k - 1) * seg + j2
+			var c0 := first + 1 + k * seg + j
+			var d0 := first + 1 + k * seg + j2
+			if flip:
+				b.idx.append_array([a0, b0, c0, b0, d0, c0])
+			else:
+				b.idx.append_array([a0, c0, b0, b0, c0, d0])
+
+# A shelf of bracket fungus stuck to the side of a log or stump.
+static func bracket_fungus(b: Builder, pos: Vector3, out: Vector3, size: float, col: Color) -> void:
+	for k in 3:
+		var f := 1.0 - float(k) * 0.25
+		ball(b, size * f, pos + Vector3.UP * float(k) * size * 0.45 + out * float(k) * size * 0.08, Vector3(1.0, 0.18, 0.8), col.lerp(Color(0.95, 0.9, 0.8), float(k) * 0.15), 8, 3, Basis(Vector3.UP, atan2(out.x, out.z)))
 
 # ---------- Landmarks ----------
 # Bigger, solid things to find and steer by. kind: 0 fallen log, 1 hollow stump, 2 bottle cap, 3 giant acorn.
@@ -375,26 +715,29 @@ static func build_landmark(kind: int, variant: int) -> ArrayMesh:
 	var b := Builder.new()
 	match kind:
 		0:   # fallen log, lying along X, about 7 long
-			var bark := Color(0.4, 0.27, 0.17) if variant == 0 else Color(0.5, 0.4, 0.3)
-			var lay := Basis(Vector3(0, 0, 1), PI / 2.0)
-			rod(b, 0.85, 0.95, 7.0, Vector3(3.5, 0.9, 0), bark, 10, lay)
-			rod(b, 0.82, 0.82, 0.08, Vector3(3.5, 0.9, 0), Color(0.72, 0.55, 0.34), 10, lay)
-			rod(b, 0.4, 0.4, 0.1, Vector3(3.5, 0.9, 0), Color(0.58, 0.42, 0.25), 10, lay)
-			rod(b, 0.9, 0.9, 0.05, Vector3(-3.5, 0.9, 0), bark.darkened(0.2), 10, lay)
-			ball(b, 0.35, Vector3(0.5, 1.7, 0.1), Vector3(2.2, 0.35, 1.0), Color(0.24, 0.5, 0.2), 8, 4)
-			ball(b, 0.3, Vector3(-1.8, 1.65, -0.1), Vector3(1.6, 0.35, 1.0), Color(0.3, 0.55, 0.22), 8, 4)
-			ball(b, 0.3, Vector3(1.8, 0.95, 0.85), Vector3(0.9, 0.7, 0.45), Color(0.95, 0.6, 0.2), 6, 3, Basis(Vector3(0, 1, 0), 0.3))
-			ball(b, 0.26, Vector3(-0.8, 0.9, -0.88), Vector3(0.9, 0.6, 0.45), Color(0.9, 0.5, 0.18), 6, 3, Basis(Vector3(0, 1, 0), 2.9))
-			rod(b, 0.12, 0.2, 0.9, Vector3(-1.2, 1.3, 0), bark, 6, Basis(Vector3(1, 0, 0), 0.9))
+			var bark := Color(0.36, 0.24, 0.15) if variant == 0 else Color(0.5, 0.43, 0.34)
+			var pale := Color(0.74, 0.58, 0.38)
+			bark_trunk(b, Vector3(-3.5, 0.9, 0), Vector3.RIGHT, 7.0, 0.95, 0.85, bark, 1.7 + float(variant), 26, 18, 0.5)
+			wood_disc(b, Vector3(3.5, 0.9, 0), Vector3.RIGHT, 0.83, pale, bark.darkened(0.3))
+			wood_disc(b, Vector3(-3.5, 0.9, 0), Vector3.LEFT, 0.93, pale.darkened(0.15), bark.darkened(0.35), 0.18)
+			# Moss clumps, a broken branch stub, bracket fungi and the odd fallen leaf.
+			ball(b, 0.35, Vector3(0.5, 1.75, 0.1), Vector3(2.2, 0.35, 1.0), Color(0.24, 0.5, 0.2), 8, 4)
+			ball(b, 0.3, Vector3(-1.8, 1.7, -0.1), Vector3(1.6, 0.35, 1.0), Color(0.3, 0.55, 0.22), 8, 4)
+			ball(b, 0.22, Vector3(2.4, 1.72, 0.2), Vector3(1.4, 0.4, 1.0), Color(0.2, 0.44, 0.17), 7, 3)
+			bark_trunk(b, Vector3(-1.2, 1.4, 0.2), Vector3(0.1, 0.7, 0.55).normalized(), 0.9, 0.2, 0.14, bark, 4.2, 10, 3, 0.0)
+			wood_disc(b, Vector3(-1.2, 1.4, 0.2) + Vector3(0.1, 0.7, 0.55).normalized() * 0.9, Vector3(0.1, 0.7, 0.55), 0.14, pale, bark.darkened(0.3), 0.0, 10)
+			bracket_fungus(b, Vector3(1.8, 1.0, 0.82), Vector3(0.0, 0.2, 1.0), 0.32, Color(0.95, 0.6, 0.2))
+			bracket_fungus(b, Vector3(-0.8, 0.85, -0.86), Vector3(0.0, 0.2, -1.0), 0.27, Color(0.9, 0.5, 0.18))
+			ball(b, 0.2, Vector3(1.0, 1.55, -0.55), Vector3(1.0, 0.35, 0.8), Color(0.12, 0.08, 0.06), 6, 3)   # a knot hole
 		1:   # hollow stump
-			var wood := Color(0.4, 0.27, 0.17) if variant == 0 else Color(0.5, 0.4, 0.3)
-			rod(b, 0.95, 1.15, 1.7, Vector3.ZERO, wood, 10)
-			rod(b, 0.9, 0.9, 0.06, Vector3(0, 1.7, 0), Color(0.75, 0.58, 0.36), 10)
-			rod(b, 0.55, 0.55, 0.07, Vector3(0, 1.72, 0), Color(0.18, 0.12, 0.08), 10)
+			var wood := Color(0.36, 0.24, 0.15) if variant == 0 else Color(0.5, 0.43, 0.34)
+			bark_trunk(b, Vector3.ZERO, Vector3.UP, 1.7, 1.15, 0.95, wood, 2.9 + float(variant), 24, 8, 0.4)
+			wood_disc(b, Vector3(0, 1.7, 0), Vector3.UP, 0.93, Color(0.74, 0.58, 0.38), wood.darkened(0.3), 0.55)
 			for i in 4:
 				var a := float(i) * 1.6 + 0.3
-				ball(b, 0.4, Vector3(cos(a) * 1.05, 0.2, sin(a) * 1.05), Vector3(1.6, 0.6, 0.7), wood.darkened(0.1), 6, 3, Basis(Vector3.UP, -a))
+				ball(b, 0.4, Vector3(cos(a) * 1.08, 0.2, sin(a) * 1.08), Vector3(1.6, 0.6, 0.7), wood.darkened(0.1), 6, 3, Basis(Vector3.UP, -a))
 			ball(b, 0.3, Vector3(0.5, 1.75, 0.6), Vector3(1.3, 0.4, 1.0), Color(0.24, 0.5, 0.2), 6, 3)
+			bracket_fungus(b, Vector3(0.0, 0.9, 1.08), Vector3(0.0, 0.2, 1.0), 0.3, Color(0.95, 0.6, 0.2))
 			mushroom(b, Vector3(-0.9, 1.2, 0.5), 0.35, 0.2, Color(0.9, 0.85, 0.7), Color(0.85, 0.2, 0.12))
 		2:   # bottle cap, half buried
 			var cols := [Color(0.78, 0.12, 0.1), Color(0.12, 0.35, 0.75), Color(0.15, 0.6, 0.25)]

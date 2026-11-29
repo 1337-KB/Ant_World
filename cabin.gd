@@ -73,10 +73,12 @@ float height_of(vec3 p, float kind) {
 		float crack = smoothstep(0.02, 0.0, abs(fbm(p * 2.2) - 0.5) - 0.012);
 		return lump * 0.7 + speck * 0.2 - crack * 0.5;
 	}
-	// Slate: layered flaking and thin scratches.
-	float flake = fbm(vec3(p.x * 1.2, p.y * 1.2, p.z * 1.2));
-	float scratch = vnoise(vec3(p.x * 14.0, p.y * 2.0, p.z * 14.0));
-	return flake * 0.7 + scratch * 0.2;
+	// Slate: broad uneven plates with soft darker joins. Everything here is bigger than a pixel at normal viewing distance,
+	// so it stays smooth and never turns to noise.
+	float flake = vnoise(p * 0.7) * 0.6 + vnoise(p * 1.6) * 0.4;
+	float plate = vnoise(p * vec3(2.2, 2.2, 2.2));
+	float seam = smoothstep(0.0, 0.12, abs(plate - 0.5));
+	return flake * 0.65 + plate * 0.2 + seam * 0.15;
 }
 
 void vertex() {
@@ -95,7 +97,7 @@ void fragment() {
 	if (base.g > base.r * 1.05 && base.g > base.b * 1.3) kind = 3.0;   // already green: moss, leave it
 
 	float h = height_of(op, kind);
-	float e = 0.06;
+	float e = kind > 1.5 ? 0.2 : 0.06;
 	float hx = height_of(op + vec3(e, 0.0, 0.0), kind) - h;
 	float hy = height_of(op + vec3(0.0, e, 0.0), kind) - h;
 	float hz = height_of(op + vec3(0.0, 0.0, e), kind) - h;
@@ -103,6 +105,7 @@ void fragment() {
 	float bump = kind < 0.5 ? 0.35 : (kind < 1.5 ? 0.55 : 0.4);
 	if (kind > 2.5) bump = 0.15;
 	vec3 view_grad = (VIEW_MATRIX * MODEL_MATRIX * vec4(grad, 0.0)).xyz;
+	bump *= 1.0 - smoothstep(14.0, 45.0, length(VERTEX));   // far away the bump only shimmers, so fade it out
 	NORMAL = normalize(NORMAL - view_grad * bump);
 
 	vec3 col = base;
@@ -128,6 +131,16 @@ void fragment() {
 	float moss_n = fbm(op * vec3(1.6, 2.4, 1.6));
 	float moss = clamp((low * 0.9 + up * 0.18) * smoothstep(0.38, 0.72, moss_n + low * 0.25), 0.0, 1.0);
 	if (kind > 2.5) moss = 0.0;
+	if (kind < 0.5) moss *= 0.3;   // wood stays brown; moss belongs on the stone and the ground
+	if (kind < 0.5 && on.y > 0.9) {
+		// A floor or porch: separate boards with dark seams between them and a slightly different tone each,
+		// instead of one long smear of grain.
+		float bu = op.z / 1.1;
+		float fu = fract(bu);
+		float seam = smoothstep(0.0, 0.05, fu) * smoothstep(1.0, 0.95, fu);
+		float tone = 0.86 + 0.26 * hash(vec3(floor(bu), 3.0, 7.0));
+		col *= mix(0.4, 1.0, seam) * tone;
+	}
 	col = mix(col, vec3(0.2, 0.3, 0.1) * (0.7 + moss_n * 0.7), moss * 0.75);
 	rough = mix(rough, 1.0, moss);
 
@@ -482,8 +495,12 @@ static func build(c: Content, site: Dictionary) -> void:
 	var room := OmniLight3D.new()
 	room.light_color = Color(1.0, 0.68, 0.38)
 	room.light_energy = 2.2
-	room.omni_range = 26.0
+	room.omni_range = 22.0
 	room.position = Vector3(0, 6.0, 1.0)
+	# The walls must block this light. Without shadows it shines straight through them and tints the outside walls and chimney orange.
+	room.shadow_enabled = true
+	room.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID
+	room.shadow_normal_bias = 2.0
 	body.add_child(room)
 	var porch_light := OmniLight3D.new()
 	porch_light.light_color = Color(1.0, 0.72, 0.4)
@@ -507,8 +524,11 @@ static func build(c: Content, site: Dictionary) -> void:
 	var hearth_light := OmniLight3D.new()
 	hearth_light.light_color = Color(1.0, 0.5, 0.2)
 	hearth_light.light_energy = 2.0
-	hearth_light.omni_range = 14.0
+	hearth_light.omni_range = 11.0
 	hearth_light.position = Vector3(W * 0.5 - 3.5, 1.8, -4.0)
+	hearth_light.shadow_enabled = true   # keeps the fire's light inside, off the outside of the chimney and walls
+	hearth_light.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID
+	hearth_light.shadow_normal_bias = 2.0
 	body.add_child(hearth_light)
 	var flicker := hearth_light.create_tween().set_loops()
 	flicker.tween_property(hearth_light, "light_energy", 2.7, 0.32).set_trans(Tween.TRANS_SINE)

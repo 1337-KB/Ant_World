@@ -177,6 +177,11 @@ func spawn_ready_things() -> void:
 			p.health = float(t.get("health", p.health))
 			p.uses_left = int(t.get("uses", p.uses_left))
 			p.defense_uses = int(t.get("duses", p.defense_uses))
+			if p.type == "garden_bed":
+				p.crop = str(t.get("crop", ""))
+				p.growth = float(t.get("growth", 0.0))
+				p.farm_water = float(t.get("fwater", 0.0))
+				Farm.refresh_visual(p)
 			if p.has_method("update_health_label"):
 				p.update_health_label()
 
@@ -197,6 +202,7 @@ func capture() -> Dictionary:
 		things.append({
 			"kind": "placeable", "type": p.type, "xf": p.global_transform,
 			"stock": p.stock.duplicate(), "health": p.health, "uses": p.uses_left, "duses": p.defense_uses,
+			"crop": p.crop, "growth": p.growth, "fwater": p.farm_water,
 		})
 	for p in Registry.of("pieces"):
 		if not is_instance_valid(p) or p.is_queued_for_deletion():

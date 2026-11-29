@@ -15,6 +15,7 @@ render_mode cull_disabled;
 global uniform vec3 ant_pos;
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform bool use_vertex_color = false;
+uniform bool radial_normals = false;   // leaves lit as one soft ball: the same normal on both faces
 uniform float base_y = 0.0;        // the lowest point of the mesh, which never moves
 uniform float mesh_height = 2.0;   // how tall the mesh is, in its own units
 uniform float amp = 0.3;           // how far the top moves in a strong gust, in world units
@@ -71,6 +72,9 @@ void vertex() {
 void fragment() {
 	if (fade_far > 0.0 && hash21(FRAGCOORD.xy) > 1.0 - smoothstep(fade_near, fade_far, dist)) {
 		discard;
+	}
+	if (radial_normals && !FRONT_FACING) {
+		NORMAL = -NORMAL;   // undo the automatic back-face flip, so both sides of a leaf shade alike
 	}
 	ALBEDO = use_vertex_color ? vcol : albedo_color.rgb;
 	ROUGHNESS = roughness_v;

@@ -38,6 +38,7 @@ var job: Dictionary = {}
 var indices := PackedInt32Array()
 var colors_cache := {}
 var trees_node: MultiMeshInstance3D
+var bare_node: MultiMeshInstance3D
 var mounds_node: MultiMeshInstance3D
 
 
@@ -61,6 +62,11 @@ func _ready() -> void:
 	trees_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	trees_node.extra_cull_margin = 2000.0
 	add_child(trees_node)
+	bare_node = MultiMeshInstance3D.new()
+	bare_node.material_override = tree_mat
+	bare_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bare_node.extra_cull_margin = 2000.0
+	add_child(bare_node)
 	var mound_mat := StandardMaterial3D.new()
 	mound_mat.albedo_color = Color(0.5, 0.35, 0.24)
 	mound_mat.roughness = 1.0
@@ -108,6 +114,10 @@ func tree_mesh() -> ArrayMesh:
 	# Three stacked skirts on a short trunk, about 1 unit wide and 1 unit tall, scaled per tree.
 	return lathe([Vector2(0.05, 0.0), Vector2(0.05, 0.12), Vector2(0.5, 0.12), Vector2(0.14, 0.45), Vector2(0.4, 0.4), Vector2(0.1, 0.72), Vector2(0.28, 0.66), Vector2(0.0, 1.0)], 7)
 
+func bare_tree_mesh() -> ArrayMesh:
+	# A thin trunk with a faint, sparse spray of branches, no leaves.
+	return lathe([Vector2(0.045, 0.0), Vector2(0.03, 0.5), Vector2(0.0, 1.0), Vector2(0.0, 0.5), Vector2(0.3, 0.74), Vector2(0.0, 0.62), Vector2(0.2, 0.9), Vector2(0.0, 0.8)], 4)
+
 func mound_mesh() -> ArrayMesh:
 	var pts := []
 	for i in 9:
@@ -123,7 +133,8 @@ func tree_color(biome: int, h: int) -> Color:
 		2:
 			return Look.mute(Color(0.08 * g, 0.28 * g, 0.14 * g))
 		3:
-			return Look.mute(Color(0.6 * g, 0.76 * g, 0.74 * g))
+			# Bare winter trees: dark grey-brown. Alpha 0.5 marks them as bare (alpha is otherwise unused here).
+			return Look.mute(Color(0.26 * g, 0.24 * g, 0.24 * g, 0.5))
 	return Color(0, 0, 0, 0)
 
 func color_of(kind: int) -> Color:
@@ -217,19 +228,33 @@ func finish(cen: Vector2, hs: PackedFloat32Array, cs: PackedColorArray, ws: Pack
 	build_props(cen, job["trees"])
 	job = {}
 
-# Trees and termite mounds standing on the far ground, so forests and mounds show out to the horizon.
-func build_props(cen: Vector2, trees: Array) -> void:
+func make_trees(list: Array, mesh: ArrayMesh) -> MultiMesh:
 	var tm := MultiMesh.new()
 	tm.transform_format = MultiMesh.TRANSFORM_3D
 	tm.use_colors = true
-	tm.mesh = tree_mesh()
-	tm.instance_count = trees.size()
-	for i in trees.size():
-		var t: Array = trees[i]
+	tm.mesh = mesh
+	tm.instance_count = list.size()
+	for i in list.size():
+		var t: Array = list[i]
 		var sc: float = t[3]
 		tm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(7.0 * sc, 40.0 * sc, 7.0 * sc)), Vector3(t[0], t[1], t[2])))
-		tm.set_instance_color(i, t[4])
-	trees_node.multimesh = tm
+		var c: Color = t[4]
+		c.a = 1.0
+		tm.set_instance_color(i, c)
+	return tm
+
+# Trees and termite mounds standing on the far ground, so forests and mounds show out to the horizon.
+func build_props(cen: Vector2, trees: Array) -> void:
+	var leafy := []
+	var bare := []
+	for t in trees:
+		var tc: Color = t[4]
+		if tc.a < 0.9:
+			bare.append(t)
+		else:
+			leafy.append(t)
+	trees_node.multimesh = make_trees(leafy, tree_mesh())
+	bare_node.multimesh = make_trees(bare, bare_tree_mesh())
 
 	var ms := []
 	if mounds_fn.is_valid() and draw_mounds:

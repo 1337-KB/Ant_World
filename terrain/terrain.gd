@@ -214,13 +214,8 @@ func surface_kind(x: float, z: float) -> int:
 			return Blocks.CLAY if patch_noise2.get_noise_2d(x, z) > 0.45 else Blocks.DRY_GRASS
 		Main.PLAINS:
 			return Blocks.GRASS   # fresh, green and unbroken
-	var n := patch_noise.get_noise_2d(x, z)
-	if n > 0.32:
-		return Blocks.SAND
-	if n < -0.38:
-		return Blocks.CLAY
-	if patch_noise2.get_noise_2d(x, z) > 0.55:
-		return Blocks.GRAVEL
+	# Forest ground is all grass. Loose sand, clay and gravel patches used to dot it, but their stepped square edges
+	# stood out against the soft green turf, so they were removed. Sand stays at lakes, rivers and in the desert.
 	return Blocks.GRASS
 
 # Ground height and surface kind for every spot in one column, worked out once.
@@ -858,6 +853,10 @@ func mound_floor(chm: Dictionary) -> Vector3:
 func soil_at(x: float, y: float, z: float, depth: float, kind: int, under: int) -> int:
 	if depth < 1.5:
 		return kind
+	# The first few units below the surface are plain soil. Pockets of clay, gravel and sand start deeper, so
+	# they cannot poke through slopes and hollows as grey-brown patches in the grass.
+	if depth < 4.0:
+		return under
 
 	var a := soil_noise.get_noise_3d(x, y, z)    # big patches
 	var b := soil_noise2.get_noise_3d(x, y, z)   # smaller patches
@@ -956,6 +955,74 @@ func cabin_local(site: Dictionary, x: float, z: float) -> Vector2:
 	var dx := x - float(site["x"])
 	var dz := z - float(site["z"])
 	return Vector2(dx * cos(yaw) - dz * sin(yaw), dx * sin(yaw) + dz * cos(yaw))
+
+# ---------- Corn fields ----------
+# A big square corn field now and then on the plains, with a scarecrow in the middle (see corn_field.gd).
+# Each is found from its own square of the map, so it is the same every time.
+const FARM_CELL := 720
+const FARM_HALF := 50.0
+var farm_sites := {}
+
+func farm_site(cell: Vector2i) -> Dictionary:
+	if farm_sites.has(cell):
+		return farm_sites[cell]
+	var site := {}
+	var rng := cell_rng(cell, 9191)
+	var near_start := absi(cell.x) <= 1 and absi(cell.y) <= 1
+	if near_start or rng.randf() < 0.85:
+		var origin := Vector2(cell) * float(FARM_CELL)
+		# Two passes: first only real plains. Near the start, if no plains fit, a clearing in the forest will do,
+		# so there is always a field to find without a long trek.
+		for pass_i in 2:
+			if pass_i == 1 and (not near_start or not site.is_empty()):
+				break
+			for attempt in 40:
+				var x := origin.x + rng.randf_range(120.0, float(FARM_CELL) - 120.0)
+				var z := origin.y + rng.randf_range(120.0, float(FARM_CELL) - 120.0)
+				if edge_dist(x, z) < 200.0 or Vector2(x, z).distance_to(Main.STORAGE_XZ) < 150.0:
+					continue
+				var cb := biome_at(x, z)
+				if cb != Main.PLAINS and not (pass_i == 1 and cb == Main.FOREST):
+					continue
+				if farm_fits(x, z, pass_i == 1):
+					site = {"x": x, "z": z, "half": FARM_HALF}
+					break
+			if not site.is_empty():
+				break
+	farm_sites[cell] = site
+	return site
+
+# Is there room for a whole field here: no water, meadow, mound or cabin under it, flat enough, and on friendly ground?
+func farm_fits(x: float, z: float, loose: bool) -> bool:
+	var lo := INF
+	var hi := -INF
+	for ox in [-1.0, 0.0, 1.0]:
+		for oz in [-1.0, 0.0, 1.0]:
+			var px: float = x + ox * FARM_HALF
+			var pz: float = z + oz * FARM_HALF
+			var b := biome_at(px, pz)
+			if b != Main.PLAINS and b != Main.FOREST:
+				return false
+			if near_pool(px, pz, 1.9) or glade_at(px, pz) > 0.0 or near_mound(px, pz, 25.0) or cabin_near(px, pz, 10.0):
+				return false
+			var gh := ground_height(px, pz)
+			lo = minf(lo, gh)
+			hi = maxf(hi, gh)
+	return hi - lo < (12.0 if loose else 9.0)
+
+# Is this spot inside a corn field (with a margin around it)? Trees, shrubs and flowers keep out.
+func farm_near(x: float, z: float, margin: float = 0.0) -> bool:
+	var cx := floori(x / float(FARM_CELL))
+	var cz := floori(z / float(FARM_CELL))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var s := farm_site(Vector2i(cx + dx, cz + dz))
+			if s.is_empty():
+				continue
+			var h: float = s["half"] + margin
+			if absf(x - float(s["x"])) < h and absf(z - float(s["z"])) < h:
+				return true
+	return false
 
 func cell_rng(cell: Vector2i, salt: int) -> RandomNumberGenerator:
 	var rng := RandomNumberGenerator.new()

@@ -25,6 +25,9 @@ func build_spots() -> void:
 	var other_glade := nearest_glade()
 	if other_glade != Vector2.ZERO:
 		spots.append({"name": "Nearest other glade", "xz": other_glade})
+	var farm := nearest_farm()
+	if farm != Vector2.ZERO:
+		spots.append({"name": "Nearest corn field (scarecrow)", "xz": farm + Vector2(CornField.CLEAR - 3.0, 0.0)})
 	var mound := nearest_mound()
 	if not mound.is_empty():
 		spots.append({"name": "Nearest termite mound", "xz": Vector2(float(mound["x"]), float(mound["z"])) + Vector2(float(mound["R"]) + 8.0, 0.0)})
@@ -50,6 +53,21 @@ func build_spots() -> void:
 		spots.append({"name": "Nearest " + String(Main.BIOME_NAMES[b]), "xz": nearest[b]})
 	spots.append({"name": "River edge", "xz": Vector2(float(Main.HALF - Main.RIVER_WIDTH - 6), 0.0)})
 	spots.append({"name": "Chunk corner far away", "xz": Vector2(640.0, 640.0)})
+
+# The closest corn field, found by checking the map squares around the start.
+func nearest_farm() -> Vector2:
+	var best := Vector2.ZERO
+	var best_d := INF
+	for cx in range(-8, 9):
+		for cz in range(-8, 9):
+			var s: Dictionary = m.terrain.farm_site(Vector2i(cx, cz))
+			if s.is_empty():
+				continue
+			var p := Vector2(float(s["x"]), float(s["z"]))
+			if p.length() < best_d:
+				best_d = p.length()
+				best = p
+	return best
 
 # The closest glade (other than the one by the start), found by checking the map squares around the start.
 func nearest_glade() -> Vector2:
@@ -110,7 +128,7 @@ func force_worm() -> void:
 	var spot := m.ant.global_position - cam.global_transform.basis.z * 5.0 + m.ant.basis.y * 0.8
 	m.pop.spawn_worm(spot)
 
-# Comma key: a boss bursts out in front of you, cycling spider, beetle, centipede, worm. For testing.
+# Slash key: a boss bursts out in front of you, cycling spider, beetle, centipede, worm. For testing.
 var boss_index := 0
 func force_boss() -> void:
 	var cam := m.ant.camera
@@ -146,6 +164,19 @@ func print_nearest_mounds() -> void:
 	found.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.length() < b.length())
 	print("Nearest termite mounds (x, z):")
 	for i in mini(6, found.size()):
+		print("  ", found[i].round(), "  distance ", int(found[i].length()))
+
+# Prints the closest corn fields to the start in the Output panel, so you can walk straight to one.
+func print_nearest_farms() -> void:
+	var found := []
+	for cx in range(-8, 9):
+		for cz in range(-8, 9):
+			var s: Dictionary = m.terrain.farm_site(Vector2i(cx, cz))
+			if not s.is_empty():
+				found.append(Vector2(float(s["x"]), float(s["z"])))
+	found.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.length() < b.length())
+	print("Corn fields found: %d. Nearest (x, z):" % found.size())
+	for i in mini(5, found.size()):
 		print("  ", found[i].round(), "  distance ", int(found[i].length()))
 
 func print_nearest_lakes() -> void:

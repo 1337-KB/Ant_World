@@ -281,6 +281,12 @@ func push_apart(delta: float) -> void:
 		var share := 1.0 if oc is TermiteQueen else 0.5
 		global_position += dir * (need - d) * share
 
+# Eases the surface normal toward a new one without the error Godot's slerp throws when the two are almost the same
+# or exactly opposite (its axis then fails to normalise).
+static func safe_up(cur: Vector3, target: Vector3, t: float) -> Vector3:
+	var r := cur.lerp(target.normalized(), t)
+	return r.normalized() if r.length() > 0.001 else target.normalized()
+
 # Takes the direction a creature wants to walk (along the ground, length 1) and returns the one
 # it should use. dist_left is how far the goal is, speed is how fast it is moving.
 func spread(dir: Vector3, dist_left: float, speed: float, delta: float) -> Vector3:
@@ -354,6 +360,10 @@ func nearest_fire() -> Fire:
 			best = fire
 	return best
 
+# True while the ant is hiding in a bush and this creature is too far away to find it (see hiding.gd).
+func ant_hidden() -> bool:
+	return ant != null and ant.hidden and global_position.distance_to(ant.global_position) > Hiding.REVEAL_DIST
+
 # Returns true while it is running from a fire (its normal thinking is skipped that frame).
 func fire_react(delta: float) -> bool:
 	scorch = maxf(0.0, scorch - delta)
@@ -385,6 +395,42 @@ func apply_pain() -> void:
 # Beetles, spiders and termites can climb trunks when they are hunting you and you are up high.
 # Centipedes and worms cannot (they set can_climb to false). While climbing, "up" points away from
 # the trunk, so walking "forward along the ground" becomes walking up or down the bark.
+
+var water_slow := 1.0           # 1 on dry ground, less when wading or swimming
+var floating := false           # on the water surface, paddling
+
+# Water. Wading slows a creature down. Where the water is deeper than its body it floats on the surface,
+# bobbing and paddling along, instead of walking on the lake bed. Returns true while it floats.
+func water_float(delta: float) -> bool:
+	water_slow = 1.0
+	if ant == null or not ant.water_surface.is_valid():
+		floating = false
+		return false
+	var surf: float = ant.water_surface.call(global_position + Vector3.UP * 0.05)
+	if surf < -1.0e8:
+		floating = false
+		return false
+	var body := 0.5 * maxf(size, 1.0)
+	var depth := surf - global_position.y
+	water_slow = 0.6
+	if depth < body and not floating:
+		return false   # only wading: it still walks on the ground
+	floating = true
+	water_slow = 0.45
+	fall_speed = 0.0
+	var bob := sin(Time.get_ticks_msec() * 0.003 + global_position.x) * 0.04
+	var target := surf - 0.3 * body + bob
+	global_position.y = lerpf(global_position.y, target, minf(1.0, 6.0 * delta))
+	up = Creature.safe_up(up, Vector3.UP, minf(1.0, 4.0 * delta))
+	var f := forward - up * forward.dot(up)
+	if f.length() < 0.01:
+		f = Vector3.FORWARD
+	global_transform.basis = Basis.looking_at(f.normalized(), up)
+	# Back on its feet once the ground comes up to meet it.
+	var g: float = ground_at.call(global_position.x, global_position.z) if ground_at.is_valid() else -INF
+	if g > surf - body * 0.8:
+		floating = false
+	return true
 
 var up := Vector3.UP
 var forward := Vector3.FORWARD
@@ -446,7 +492,7 @@ func climb_stick(delta: float) -> void:
 		return
 	var n: Vector3 = hit["normal"]
 	fall_speed = 0.0
-	up = up.slerp(n, minf(1.0, 10.0 * delta)).normalized()
+	up = Creature.safe_up(up, n, minf(1.0, 10.0 * delta))
 	global_position = global_position.lerp(hit["position"], minf(1.0, 18.0 * delta))
 	if n.y > 0.8:
 		climbing = false   # back on flat ground (or the top): the normal ground logic takes over

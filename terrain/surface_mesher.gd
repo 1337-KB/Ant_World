@@ -108,6 +108,19 @@ static func _pidx(x: int, y: int, z: int) -> int:
 static func _cidx(c: Vector3i) -> int:
 	return (c.x + 1) + (c.z + 1) * CS + (c.y + 1) * CS * CS
 
+# Which family of ground a material belongs to, so neighbouring families can be blended in the shader:
+# 0 grass, 1 dry grass, 2 rock (stone, gravel, chalk), 3 sand, 4 everything else (snow, dirt, clay, mud, mounds).
+static func family_of(mat: int) -> int:
+	if mat == Blocks.GRASS:
+		return 0
+	if mat == Blocks.DRY_GRASS:
+		return 1
+	if mat == Blocks.STONE or mat == Blocks.GRAVEL or mat == Blocks.CHALK:
+		return 2
+	if mat == Blocks.SAND:
+		return 3
+	return 4
+
 # The 27 chunks around one (itself in the middle), looked up once. The meshing works from this
 # list alone, so it can run on a worker thread without touching the world while the game edits it.
 static func neighbors_of(world: World, cpos: Vector3i) -> Array:
@@ -178,6 +191,8 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
+	var fam_a := PackedVector2Array()   # family weights: grass and dry grass (UV), rock and sand (UV2); the rest is snow or earth
+	var fam_b := PackedVector2Array()
 	var indices := PackedInt32Array()
 
 	# 2. One vertex for every cell that the surface passes through.
@@ -250,8 +265,48 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 				normals.append(normal)
 				var wp := Vector3(origin) + pos
 				var vc := vertex_color(mat, wp, normal, vein_noise, speck_noise, blotch_noise)
+				# Where two kinds of earth meet (grass and sand, say), blend their colours by how much of each
+				# is around this point. Without this the colour flips from one to the other along the edges of
+				# the triangles, which shows up as a hard zigzag line.
+				var mix_mats: Array = []
+				var mix_wts: Array = []
+				for k in 8:
+					if cd[k] <= 0.0:
+						continue
+					var mk: int = mats[b + int(offs[k])]
+					var at := mix_mats.find(mk)
+					if at < 0:
+						mix_mats.append(mk)
+						mix_wts.append(cd[k])
+					else:
+						mix_wts[at] = float(mix_wts[at]) + cd[k]
+				if mix_mats.size() > 1:
+					var total := 0.0
+					for wt in mix_wts:
+						total += float(wt)
+					var blended := Color(0, 0, 0, 1)
+					for q in mix_mats.size():
+						var cq := vc if int(mix_mats[q]) == mat else vertex_color(int(mix_mats[q]), wp, normal, vein_noise, speck_noise, blotch_noise)
+						var wq := float(mix_wts[q]) / maxf(total, 0.0001)
+						blended.r += cq.r * wq
+						blended.g += cq.g * wq
+						blended.b += cq.b * wq
+					vc = blended
 				vc.a = float(mat) / 32.0   # the ground shader reads which earth this is from the alpha
 				colors.append(vc)
+				# How much of each family of ground is around this vertex, so the shader can blend their looks smoothly.
+				var fw := [0.0, 0.0, 0.0, 0.0, 0.0]
+				var ftot := 0.0
+				for k in 8:
+					if cd[k] > 0.0:
+						var fi := family_of(mats[b + int(offs[k])])
+						fw[fi] = float(fw[fi]) + cd[k]
+						ftot += cd[k]
+				if ftot <= 0.0:
+					fw[family_of(mat)] = 1.0
+					ftot = 1.0
+				fam_a.append(Vector2(float(fw[0]) / ftot, float(fw[1]) / ftot))
+				fam_b.append(Vector2(float(fw[2]) / ftot, float(fw[3]) / ftot))
 
 	# 3. Connect vertices: each edge where density changes sign becomes one quad
 	#    made from the 4 cells that share that edge.
@@ -286,6 +341,8 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = fam_a
+	arrays[Mesh.ARRAY_TEX_UV2] = fam_b
 	arrays[Mesh.ARRAY_INDEX] = indices
 
 	var mesh := ArrayMesh.new()

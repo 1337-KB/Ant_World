@@ -158,7 +158,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				else:
 					walk_toward(q.global_position, CHASE_SPEED * 0.7, delta)
 		State.CHASE:
-			if dist > LOSE_RANGE:
+			if dist > LOSE_RANGE or ant_hidden():
 				state = State.WANDER
 				pick_target()
 			elif dist < BITE_RANGE * size:

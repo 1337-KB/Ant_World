@@ -5,7 +5,8 @@ extends Creature
 # above, then hovers and marks you with a red disc (your cue) before it dives straight at that
 # spot. Step out of the disc and it misses and swoops back up. If it hits a tree or rock on the
 # way down it crashes and lies stunned, taking extra damage. It is fragile, so acid spray and
-# thrown rocks bring it down quickly. It only hunts you. Killing one drops leaf fiber.
+# thrown rocks bring it down quickly. It leaves you alone until you hurt it, then it hunts you
+# until it loses you. Killing one drops leaf fiber.
 
 enum State { PATROL, STALK, TELL, DIVE, RECOVER, CRASHED }
 
@@ -35,6 +36,7 @@ var circle_dir := 1.0 if randf() < 0.5 else -1.0
 var dive_to := Vector3.ZERO
 var dive_dir := Vector3.FORWARD
 var hit_done := false
+var provoked := false          # becomes true when you attack it; it ignores you until then
 var recover_goal := Vector3.ZERO
 var wings: Array = []          # each: {"node": Node3D, "side": float}
 
@@ -46,6 +48,9 @@ func _ready() -> void:
 	bar_scale = 1.2
 	super()
 	diurnal = true
+	# Regions far from you are switched off to save work (streaming.gd), but a dragonfly is up in the sky where you can
+	# see it from far away. This keeps it flying while its region is switched off, so none hang frozen in the air.
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	build_model()
 	pick_target()
 
@@ -59,6 +64,7 @@ func take_damage(amount: float) -> void:
 	super(amount)
 
 func on_hurt() -> void:
+	provoked = true
 	if state == State.PATROL:
 		state = State.STALK
 		cd = 2.0
@@ -162,7 +168,7 @@ func _physics_process(delta: float) -> void:
 
 	match state:
 		State.PATROL:
-			if dist < SIGHT_RANGE and ant_exposed():
+			if provoked and dist < SIGHT_RANGE and ant_exposed():
 				state = State.STALK
 				cd = randf_range(3.0, 5.0)
 			else:
@@ -172,6 +178,7 @@ func _physics_process(delta: float) -> void:
 		State.STALK:
 			if dist > LOSE_RANGE or not ant_exposed():
 				state = State.PATROL
+				provoked = false   # it lost you, so it calms down
 				pick_target()
 			else:
 				circle += delta * 0.8 * circle_dir

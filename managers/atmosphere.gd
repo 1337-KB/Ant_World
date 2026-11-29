@@ -65,6 +65,7 @@ func update_cover(delta: float) -> void:
 const VOLUMETRIC_MIST := true
 const MIST_BY_BIOME := [0.8, 0.1, 0.7, 0.5, 1.0, 0.35, 0.6]   # forest, desert, highlands, tundra, swamp, savanna, plains
 var mist_now := 0.0
+var snow_blue := 0.0   # 0 to 1: how much the sky light is tinted blue over snow (tundra)
 
 const MOON_ENERGY := 0.6   # how bright the moon is. Raise for brighter nights.
 
@@ -103,19 +104,25 @@ func update_daynight(delta: float) -> void:
 	env.fog_light_color = horizon * biome_tint
 	m.sky_life.moon_dir = moon.global_transform.basis.z
 	m.sky_life.update(delta, m.ant.camera.global_position, horizon * biome_tint, day, warm, current_biome, openness)
-	env.ambient_light_energy = lerpf(0.34, 0.75, day)
+	env.ambient_light_energy = lerpf(0.34, 0.6, day)
 	env.ambient_light_color = Color(0.3, 0.4, 0.7).lerp(Color(0.82, 0.82, 0.78), day)   # neutral by day, so shade stays grey, not blue
+	# Over snow the shade is blue, as the white ground bounces the sky's light back. It eases in and out as you cross the biome edge.
+	snow_blue = move_toward(snow_blue, 1.0 if current_biome == 3 else 0.0, delta * 0.4)
+	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.55, 0.7, 1.0), 0.5 * snow_blue * day)
 
-	sun.rotation_degrees = Vector3(-rad_to_deg(phase), -30.0, 0.0)
-	sun.light_energy = 1.3 * smoothstep(-0.04, 0.15, h)   # the sun is already strong a little after sunrise
+	# The sun rises in the east (+X), passes a little to the south of overhead and sets in the west (-X), so shadows
+	# swing from the west in the morning to the east in the evening. The moon is always opposite the sun.
+	var sun_pos := Vector3(cos(phase), sin(phase), 0.3 * sin(phase)).normalized()
+	sun.basis = Basis.looking_at(-sun_pos, Vector3.UP)
+	sun.light_energy = 1.15 * smoothstep(-0.04, 0.15, h)   # the sun is already strong a little after sunrise
 	update_mist(delta, h, phase)
 	sun.light_color = Color(1.0, 0.95, 0.85).lerp(Color(1.0, 0.6, 0.3), warm) * biome_tint
 	sun.shadow_enabled = h > 0.02
-	moon.rotation_degrees = Vector3(-rad_to_deg(phase) + 180.0, -30.0, 0.0)
+	moon.basis = Basis.looking_at(sun_pos, Vector3.UP)
 	moon.light_energy = MOON_ENERGY * smoothstep(0.0, 0.3, -h)
 	moon.shadow_enabled = h < -0.05   # moonlight casts shadows too, so the night has shape
 	env.glow_intensity = lerpf(1.0, 0.6, day)                 # emissive things (glow mushrooms, fireflies) bloom more at night
-	env.glow_hdr_threshold = lerpf(0.7, 1.0, day)
+	env.glow_hdr_threshold = lerpf(0.7, 1.5, day)
 
 	# Underground it is dark: the sky's light only reaches you in proportion to how open the sky is above you.
 	var lit := lerpf(MIN_DARK, 1.0, openness * openness)   # squared, so even a little cover darkens quickly

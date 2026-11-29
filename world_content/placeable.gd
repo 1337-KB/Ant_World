@@ -25,6 +25,14 @@ const TRAP_HOLD_SECONDS := 4.0
 var uses_left := TRAP_USES
 var web: Node3D
 
+# Garden bed (see farm.gd): what is planted, how grown it is (0 to 1) and how much water the soil holds.
+var crop := ""
+var growth := 0.0
+var farm_water := 0.0
+var crop_node: Node3D
+var farm_label: Label3D
+var farm_soil_mat: StandardMaterial3D
+
 # Defense traps (resin, pit, acid, collapse). Unlike the silk trap, these watch for creatures
 # themselves. "hold" is how long a creature is stuck, "burst" is the radius of an area blast.
 const DEFENSE := {
@@ -245,6 +253,8 @@ func _ready() -> void:
 			light.shadow_enabled = false
 			light.position.y = size.y * 0.3
 			add_child(light)
+	elif type == "garden_bed":
+		Farm.build_visual(self, size)
 	elif type == "barrel":
 		var body := MeshInstance3D.new()
 		var cm := CylinderMesh.new()
@@ -471,6 +481,8 @@ func supported() -> bool:
 	return false
 
 func _physics_process(delta: float) -> void:
+	if type == "garden_bed":
+		Farm.tick(self, delta)
 	if DEFENSE.has(type):
 		tick_defense(delta)
 	if world == null:

@@ -242,7 +242,7 @@ func _physics_process(delta: float) -> void:
 					else:
 						walk_toward(q.global_position, CHASE_SPEED * 0.8, delta)
 			State.CHASE:
-				if dist > LOSE_RANGE:
+				if dist > LOSE_RANGE or ant_hidden():
 					state = State.WANDER
 					pick_target()
 				elif dist < BITE_RANGE * size:
@@ -471,7 +471,7 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 	if flat.length() < 0.05:
 		return
 	flat = spread(flat.normalized(), dir.length(), speed, delta)
-	var step := speed * path_speed * delta * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
+	var step := speed * path_speed * water_slow * delta * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
 	var chosen := Vector3.ZERO
 	for turn in [0.0, 0.9, -0.9, 1.6, -1.6]:
 		var d := flat.rotated(up, turn)
@@ -487,7 +487,7 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 	if chosen == Vector3.ZERO:
 		return
 	forward = forward.lerp(chosen, minf(1.0, 10.0 * delta)).normalized()
-	var top := speed * path_speed * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
+	var top := speed * path_speed * water_slow * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
 	cur_speed = move_toward(cur_speed, top, top * (8.0 if top > 9.5 else 3.0) * delta)
 	var go := forward
 	if blocked(go, cur_speed * delta + 0.5, true):
@@ -528,6 +528,8 @@ func blocked(dir: Vector3, length: float, narrow: bool = false) -> bool:
 	return false
 
 func can_see_ant() -> bool:
+	if ant_hidden():
+		return false
 	var from := global_position + up * 1.2
 	var hit := cast(from, ant.global_position + Vector3(0, 0.5, 0))
 	return hit.is_empty()
@@ -544,6 +546,8 @@ func stick_to_ground(delta: float) -> void:
 			climb_stick(delta)
 			if climbing:
 				return
+		if water_float(delta):
+			return
 	var found := false
 	var inside := false
 	for lift in [1.2, 0.5]:
@@ -557,7 +561,7 @@ func stick_to_ground(delta: float) -> void:
 			continue
 		found = true
 		fall_speed = 0.0
-		up = up.slerp(n, minf(1.0, 8.0 * delta)).normalized()
+		up = Creature.safe_up(up, n, minf(1.0, 8.0 * delta))
 		global_position = global_position.lerp(hit["position"], minf(1.0, 18.0 * delta))
 		break
 	if not found:

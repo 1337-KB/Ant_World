@@ -89,6 +89,7 @@ var dash_key_down := false
 signal dashed(forward: bool)
 signal dash_hit_creature(c: Node)
 var body_mat: StandardMaterial3D
+var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn pearly when shell armor is worn
 var soldier_parts: Node3D
 var terrain_speed := 1.0       # set by the biome: cold and mud slow the ant
 var sprint_cost_mult := 1.0    # set by the biome: heat drains sprint energy faster
@@ -101,6 +102,7 @@ var acid_locked := false      # true after running dry, until it refills a bit
 var energy := ENERGY_MAX      # sprint energy
 var exhausted := false       # true after running out, until energy recovers
 var sprinting := false
+var hidden := false          # standing quietly inside a bush (see hiding.gd): creatures that are not close cannot see you
 const LOCK_BREAKAWAY := 99.0   # the lock always holds the enemy in sight (lower this, in radians, to let it release when you turn far away)
 const LOCK_TURN_RATE := 10.0   # how firmly the camera follows the enemy (lower = looser)
 var cam_yaw := 0.0             # how far the camera is turned from the body's facing while locked on
@@ -192,7 +194,8 @@ func build_model() -> void:
 	mat.rim_tint = 0.4
 
 	# Thorax, head, abdomen. The ant faces -Z.
-	_blob(mat, 0.22, Vector3(1.0, 1.0, 1.3), Vector3(0, 0, 0))
+	thorax_mat = mat.duplicate() as StandardMaterial3D
+	_blob(thorax_mat, 0.22, Vector3(1.0, 1.0, 1.3), Vector3(0, 0, 0))
 	_blob(mat, 0.20, Vector3(1.0, 0.9, 1.0), Vector3(0, 0.02, -0.5))
 	_blob(mat, 0.32, Vector3(1.0, 0.95, 1.35), Vector3(0, 0, 0.62))
 
@@ -756,6 +759,7 @@ func set_role(new_role: int) -> Dictionary:
 func apply_role_look() -> void:
 	var soldier := role == 1
 	body_mat.albedo_color = Color(0.32, 0.07, 0.04) if soldier else Color(0.16, 0.07, 0.04)
+	update_thorax()
 	soldier_parts.visible = soldier
 	model.scale = Vector3.ONE * BODY_SCALE * (1.18 if soldier else 1.0)
 
@@ -779,8 +783,7 @@ func take_damage(amount: float) -> void:
 		died.emit()
 		respawn()
 
-# Wears one more pearl plate. Each shows as a small shell on the back.
-var armor_plates: Array = []
+# Wears one more pearl plate. Worn armor shows as the thorax turning pearly pink: the more plates, the paler and shinier.
 func add_armor() -> void:
 	if armor >= ARMOR_MAX:
 		return
@@ -788,27 +791,25 @@ func add_armor() -> void:
 	show_armor()
 
 func show_armor() -> void:
-	while armor_plates.size() < armor:
-		var plate := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.5
-		sm.height = 1.0
-		sm.radial_segments = 12
-		sm.rings = 6
-		plate.mesh = sm
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.98, 0.82, 0.88)
-		mat.roughness = 0.2
-		mat.metallic = 0.3
-		mat.emission_enabled = true
-		mat.emission = Color(0.5, 0.3, 0.4)
-		mat.emission_energy_multiplier = 0.4
-		plate.material_override = mat
-		plate.scale = Vector3(0.42, 0.1, 0.3)
-		plate.position = Vector3(0, 0.3, -0.15 + 0.3 * float(armor_plates.size()))
-		model.add_child(plate)
-		plate.material_overlay = xray_mat
-		armor_plates.append(plate)
+	update_thorax()
+
+func update_thorax() -> void:
+	if thorax_mat == null:
+		return
+	var base: Color = body_mat.albedo_color
+	var k := float(armor) / float(ARMOR_MAX)
+	if armor <= 0:
+		thorax_mat.albedo_color = base
+		thorax_mat.metallic = body_mat.metallic
+		thorax_mat.roughness = body_mat.roughness
+		thorax_mat.emission_enabled = false
+		return
+	thorax_mat.albedo_color = base.lerp(Color(0.95, 0.78, 0.86), 0.45 + 0.45 * k)
+	thorax_mat.metallic = 0.35
+	thorax_mat.roughness = 0.22
+	thorax_mat.emission_enabled = true
+	thorax_mat.emission = Color(0.55, 0.32, 0.42)
+	thorax_mat.emission_energy_multiplier = 0.25 + 0.3 * k
 
 func apply_poison(seconds: float, dps: float) -> void:
 	poison_time = maxf(poison_time, seconds)

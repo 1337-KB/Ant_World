@@ -40,6 +40,13 @@ const RECIPES := {
 		"size": Vector3(0.7, 1.0, 0.7),
 		"color": Color(0.55, 0.5, 1.0),
 	},
+	"garden_bed": {
+		"label": "Garden bed",
+		"desc": "Grow food mushrooms, fiber moss and crystal bloom. Press E beside it to plant, water and harvest. [,] picks the seed.",
+		"cost": {"fiber": 12, "pebble": 4},
+		"size": Vector3(2.4, 0.9, 2.4),
+		"color": Color(0.45, 0.3, 0.16),
+	},
 	"queen": {
 		"label": "Queen",
 		"desc": "Your colony's heart. You respawn here. Only one at a time.",
@@ -104,7 +111,7 @@ const RECIPES := {
 		"color": Color(0.55, 0.52, 0.5),
 	},
 }
-const ORDER := ["box", "barrel", "lamp", "crystal_lamp", "queen", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
+const ORDER := ["box", "barrel", "garden_bed", "lamp", "crystal_lamp", "queen", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
 
 var ant: Ant
 var progression: Progression   # decides which recipes are unlocked

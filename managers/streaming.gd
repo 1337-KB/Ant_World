@@ -476,13 +476,24 @@ func apply_chunk_mesh(cpos: Vector3i, mesh: ArrayMesh) -> void:
 func chunk_dist(cpos: Vector3i, cc: Vector2i) -> float:
 	return Vector2(cpos.x - cc.x, cpos.z - cc.y).length()
 
+# True if at least one triangle has some area. Faces come three points to a triangle.
+func has_real_triangle(faces: PackedVector3Array) -> bool:
+	var i := 0
+	while i + 2 < faces.size():
+		if (faces[i + 1] - faces[i]).cross(faces[i + 2] - faces[i]).length_squared() > 1e-8:
+			return true
+		i += 3
+	return false
+
 func attach_collision(mi: MeshInstance3D) -> void:
 	if mi.has_meta("solid"):
 		return
 	mi.set_meta("solid", true)
+	var shape := (mi.mesh as ArrayMesh).create_trimesh_shape()
+	if not has_real_triangle(shape.get_faces()):
+		return   # a sliver with no area: there is nothing to stand on, and the physics engine would only complain
 	var body := StaticBody3D.new()
 	var col := CollisionShape3D.new()
-	var shape := (mi.mesh as ArrayMesh).create_trimesh_shape()
 	shape.backface_collision = true
 	col.shape = shape
 	body.add_child(col)

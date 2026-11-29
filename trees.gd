@@ -27,18 +27,66 @@ static func lump(lb: Flora.Builder, p: Vector3, size: Vector3, color: Color, rng
 static func shade(c: Color, k: float) -> Color:
 	return Color(c.r * k, c.g * k, c.b * k)
 
-static func make_body(c: Content, x: float, z: float, burn_r: float) -> StaticBody3D:
-	return c.new_plant_body(x, z, true, burn_r)
+# ---------- Sharing: build a few of each tree once, reuse them everywhere ----------
+# Building a tree takes hundreds of little meshes and shapes. Doing that for every tree as you walk
+# would stall the game, so each kind is built a few times (the variants) and every tree placed in
+# the world reuses one of them, turned to a random direction. Costs: a few hitches at first, then none.
 
-# Add the wood and the leaves to the body, plus a solid trunk.
-static func finish(c: Content, body: StaticBody3D, wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, x: float, z: float) -> void:
-	OakTree.end_shapes()
+const VARIANTS := {"oak": 6, "spruce": 6, "pine": 3, "willow": 4, "acacia": 4, "dead": 4}
+static var cache := {}
+
+static func make_variant(kind: String, rng: RandomNumberGenerator, leaf: Color) -> Dictionary:
+	match kind:
+		"oak": return OakTree.make(rng)
+		"spruce": return spruce(rng)
+		"pine": return pine(rng, leaf)
+		"willow": return willow(rng)
+		"acacia": return acacia(rng)
+		_: return dead(rng)
+
+static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> void:
+	var key := kind + leaf.to_html()
+	var list: Array = cache.get(key, [])
+	var v: Dictionary
+	if list.size() < int(VARIANTS.get(kind, 4)):
+		v = make_variant(kind, rng, leaf)
+		list.append(v)
+		cache[key] = list
+	else:
+		v = list[rng.randi() % list.size()]
+	var body := c.new_plant_body(x, z, true, 5.0)
+	body.rotation.y = rng.randf() * TAU
 	var wood := MeshInstance3D.new()
-	wood.mesh = wb.build()
+	wood.mesh = v["wood"]
 	wood.material_override = OakTree.bark_material()
 	c.fade_far(wood)
 	body.add_child(wood)
-	if lb.verts.size() > 0:
+	if v["leaves"] != null:
+		var leaves := MeshInstance3D.new()
+		leaves.mesh = v["leaves"]
+		leaves.material_override = v["leaf_mat"]
+		leaves.set_meta("leafy", true)   # fire hides it when the tree burns (plant_burn.gd)
+		c.fade_far(leaves)
+		body.add_child(leaves)
+	for pair: Array in v["shapes"]:
+		var cs := CollisionShape3D.new()
+		cs.shape = pair[0]
+		cs.transform = pair[1]
+		body.add_child(cs)
+	var tcs := CollisionShape3D.new()
+	tcs.shape = v["trunk_shape"]
+	tcs.position = v["trunk_pos"]
+	body.add_child(tcs)
+	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v["trunk_r"]) * 1.4})
+
+# Turn the finished wood and leaves into shareable resources.
+static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, shapes: Array, radial: bool = false) -> Dictionary:
+	OakTree.end_shapes()
+	var v := {"wood": wb.build(), "leaves": null, "leaf_mat": null, "shapes": shapes, "trunk_r": trunk_r}
+	if lb.has_cards:
+		v["leaves"] = lb.build()
+		v["leaf_mat"] = FoliageCards.conifer_material() if lb.card_kind == "needle" else (FoliageCards.willow_material() if lb.card_kind == "willow" else FoliageCards.material())   # camera-facing cards (foliage_cards.gd)
+	elif lb.verts.size() > 0:
 		var lm := ShaderMaterial.new()
 		lm.shader = PlantSway.get_shader()
 		lm.set_shader_parameter("use_vertex_color", true)
@@ -47,32 +95,42 @@ static func finish(c: Content, body: StaticBody3D, wb: Flora.Builder, lb: Flora.
 		lm.set_shader_parameter("amp", amp)
 		lm.set_shader_parameter("push_amt", 0.0)
 		lm.set_shader_parameter("roughness_v", 0.9)
-		var leaves := MeshInstance3D.new()
-		leaves.mesh = lb.build()
-		leaves.material_override = lm
-		leaves.set_meta("leafy", true)   # fire hides it when the tree burns (plant_burn.gd)
-		c.fade_far(leaves)
-		body.add_child(leaves)
+		lm.set_shader_parameter("radial_normals", radial)
+		v["leaves"] = lb.build()
+		v["leaf_mat"] = lm
 	var tm := CylinderMesh.new()
 	tm.bottom_radius = trunk_r * 1.25
 	tm.top_radius = trunk_r * 0.6
 	tm.height = trunk_h
 	tm.radial_segments = 10
 	tm.rings = 1
-	var col := CollisionShape3D.new()
-	col.shape = tm.create_convex_shape(true, true)
-	col.position = Vector3(0, trunk_h * 0.5, 0)
-	body.add_child(col)
-	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": trunk_r * 1.4})
+	v["trunk_shape"] = tm.create_convex_shape(true, true)
+	v["trunk_pos"] = Vector3(0, trunk_h * 0.5, 0)
+	return v
 
 # ---------- Spruce ----------
 
-static func spruce(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
+# Needle cards along one drooping spruce branch: puffs of needles that face the camera, smaller and lighter
+# toward the tip. Each is lit as if it were part of one cone around the trunk (light outside and on top).
+static func needle_cards(lb: Flora.Builder, start: Vector3, tip: Vector3, col: Color, rng: RandomNumberGenerator) -> void:
+	var along := tip - start
+	var L := along.length()
+	for i in 6:
+		var t := clampf((float(i) + rng.randf_range(0.0, 0.8)) / 6.0 + 0.1, 0.1, 1.0)
+		var p := start + along * t + Vector3(rng.randf_range(-0.3, 0.3), -0.3 - 0.7 * t, rng.randf_range(-0.3, 0.3))
+		var card := clampf(L * 0.5, 2.6, 4.4) * lerpf(1.0, 0.75, t) * rng.randf_range(0.9, 1.15)
+		var out := Vector3(p.x, 0.0, p.z)
+		out = out.normalized() if out.length() > 0.01 else Vector3.RIGHT
+		var c := shade(col, lerpf(0.7, 1.25, t) * rng.randf_range(0.92, 1.08))
+		lb.add_card(p, card, c, (out + Vector3.UP * 0.5).normalized())
+
+static func spruce(rng: RandomNumberGenerator) -> Dictionary:
 	var H := rng.randf_range(30.0, 44.0)
 	var r := rng.randf_range(0.9, 1.4)
-	var body := make_body(c, x, z, 4.0)
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
+	var shapes: Array = []
+	lb.card_kind = "needle"
 	var bark := Color(0.26, 0.17, 0.11)
 	rod(wb, Vector3.ZERO, Vector3(0, H, 0), r * 1.2, r * 0.12, bark, 8)
 	var base := Color(0.07, 0.22, 0.12).lerp(Color(0.11, 0.3, 0.16), rng.randf())
@@ -90,31 +148,32 @@ static func spruce(c: Content, x: float, z: float, rng: RandomNumberGenerator) -
 			var dir := Vector3(cos(a), lerpf(-0.42, -0.1, t), sin(a)).normalized()
 			var start := Vector3(0, y, 0)
 			var tip := start + dir * L
-			rod(wb, start, tip, 0.2 * (1.0 - t * 0.6), 0.05, bark, 4)
+			rod(wb, start, start.lerp(tip, 0.82), 0.16 * (1.0 - t * 0.6), 0.04, bark, 4)
 			# A skirt of needles drooping along the branch, darker near the trunk and lighter at the tips.
 			var g := rng.randf_range(0.85, 1.12)
-			lump(lb, start.lerp(tip, 0.55) + Vector3(0, -0.5, 0), Vector3(L * 0.34, 0.9, L * 0.34), shade(base, 0.8 * g), rng)
-			lump(lb, start.lerp(tip, 0.88) + Vector3(0, -0.8, 0), Vector3(L * 0.2, 0.75, L * 0.2), shade(base, 1.15 * g), rng)
+			for k in 2:   # dark needle cards close to the branch, so no gaps show (no solid lumps)
+				var cp := start.lerp(tip, 0.25 + 0.2 * float(k)) + Vector3(0, -0.4, 0)
+				var co := Vector3(cp.x, 0.0, cp.z)
+				co = co.normalized() if co.length() > 0.01 else Vector3.RIGHT
+				lb.add_card(cp, 2.6, shade(base, 0.55 * g), (co + Vector3.UP * 0.4).normalized())
+			needle_cards(lb, start, tip, shade(base, g), rng)
 		y += lerpf(3.0, 2.0, t)
 	# The leader: a slim spire of needles at the top.
-	var spire := CylinderMesh.new()
-	spire.top_radius = 0.0
-	spire.bottom_radius = 1.1
-	spire.height = H * 0.1
-	spire.radial_segments = 6
-	spire.rings = 1
-	lb.add(spire, Transform3D(Basis.IDENTITY, Vector3(0, H * 0.96, 0)), shade(base, 1.1))
-	finish(c, body, wb, lb, y0, H, 0.4, r, H * 0.8, x, z)
+	for k in 4:   # the leader: a slim spire of needle cards at the top
+		var sy := H * (0.93 + 0.022 * float(k))
+		lb.add_card(Vector3(rng.randf_range(-0.2, 0.2), sy, rng.randf_range(-0.2, 0.2)), 2.6 - 0.45 * float(k), shade(base, 1.1), Vector3.UP)
+	return pack(wb, lb, y0, H, 0.4, r, H * 0.8, shapes)
 
 # ---------- Pine ----------
 
-static func pine(c: Content, x: float, z: float, rng: RandomNumberGenerator, leaf: Color) -> void:
+static func pine(rng: RandomNumberGenerator, leaf: Color) -> Dictionary:
 	var H := rng.randf_range(24.0, 34.0)
 	var r := rng.randf_range(1.2, 1.7)
-	var body := make_body(c, x, z, 4.0)
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
-	OakTree.start_shapes(body, wb, 0.3)
+	var shapes: Array = []
+	OakTree.start_shapes(shapes, wb, 0.3)
+	lb.card_kind = "needle"
 	var low_bark := Color(0.24, 0.16, 0.1)
 	var high_bark := Color(0.46, 0.27, 0.14)   # the upper trunk of a pine is orange-red
 	var lean := Vector3(rng.randf_range(-1.0, 1.0), 0.0, rng.randf_range(-1.0, 1.0)) * H * 0.025
@@ -131,57 +190,117 @@ static func pine(c: Content, x: float, z: float, rng: RandomNumberGenerator, lea
 		var dir := Vector3(cos(a), rng.randf_range(0.15, 0.5), sin(a)).normalized()
 		var tip := from + dir * L
 		rod(wb, from, tip, r * 0.32, r * 0.1, high_bark, 5)
-		# A flat pad of needles at the end of each branch, and a smaller one partway along.
+		# A flat pad of needles at the end of each branch: a handful of needle cards, and a few partway along.
 		var g := rng.randf_range(0.85, 1.12)
 		var pad := lerpf(4.8, 3.0, t) * rng.randf_range(0.85, 1.15)
-		lump(lb, tip + Vector3(0, 0.6, 0), Vector3(pad, pad * 0.3, pad), shade(leaf, g), rng, 8)
-		lump(lb, from.lerp(tip, 0.6) + Vector3(0, 0.9, 0), Vector3(pad * 0.6, pad * 0.2, pad * 0.6), shade(leaf, g * 0.85), rng, 6)
-	lump(lb, Vector3(0, H, 0) + lean, Vector3(3.2, 1.1, 3.2), shade(leaf, 1.1), rng, 8)
-	finish(c, body, wb, lb, crown_y, H, 0.4, r, H * 0.7, x, z)
+		for k in 5:
+			var cp := tip + Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(0.0, 0.9), rng.randf_range(-1.0, 1.0)) * pad * 0.45
+			var out := Vector3(cp.x, 0.0, cp.z)
+			out = out.normalized() if out.length() > 0.01 else Vector3.RIGHT
+			lb.add_card(cp, pad * rng.randf_range(0.8, 1.1), shade(leaf, g * rng.randf_range(0.85, 1.15)), (out + Vector3.UP * 0.6).normalized())
+		for k in 2:
+			var mp := from.lerp(tip, rng.randf_range(0.45, 0.8)) + Vector3(0, 0.9, 0)
+			var out2 := Vector3(mp.x, 0.0, mp.z)
+			out2 = out2.normalized() if out2.length() > 0.01 else Vector3.RIGHT
+			lb.add_card(mp, pad * 0.6, shade(leaf, g * 0.8), (out2 + Vector3.UP * 0.6).normalized())
+	for k in 3:
+		var tp := Vector3(0, H, 0) + lean + Vector3(rng.randf_range(-0.6, 0.6), rng.randf_range(-0.4, 0.4), rng.randf_range(-0.6, 0.6))
+		lb.add_card(tp, 3.2, shade(leaf, 1.1), Vector3.UP)
+	return pack(wb, lb, crown_y, H, 0.4, r, H * 0.7, shapes)
 
 # ---------- Willow ----------
 
-static func willow(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
-	var H := rng.randf_range(15.0, 22.0)
-	var r := rng.randf_range(2.0, 2.8)
-	var body := make_body(c, x, z, 4.0)
+static func willow(rng: RandomNumberGenerator) -> Dictionary:
+	# A weeping willow: a leaning, curved trunk, a few limbs arching up and out and then over, and a crown made
+	# of thick bundles of drooping leaves that hang nearly to the ground, silvery blue-green.
+	var H := rng.randf_range(16.0, 22.0)
+	var r := rng.randf_range(1.5, 2.1)
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
-	OakTree.start_shapes(body, wb, 0.4)
-	var bark := Color(0.22, 0.17, 0.12)
-	var trunk_h := H * 0.38
-	rod(wb, Vector3.ZERO, Vector3(0, trunk_h, 0), r * 1.45, r * 1.0, bark, 12)
-	var limbs := rng.randi_range(4, 5)
+	var shapes: Array = []
+	OakTree.start_shapes(shapes, wb, 0.4)
+	var bark := Color(0.2, 0.17, 0.14)
+	# The trunk leans and bends, then splits.
+	var lean_a := rng.randf() * TAU
+	var lean := Vector3(cos(lean_a), 0, sin(lean_a)) * H * rng.randf_range(0.08, 0.16)
+	var t1 := Vector3(0, H * 0.2, 0) + lean * 0.35
+	var fork := Vector3(0, H * 0.4, 0) + lean
+	rod(wb, Vector3.ZERO, t1, r * 1.5, r * 1.1, bark, 10)
+	rod(wb, t1, fork, r * 1.1, r * 0.85, bark, 10)
+	lb.card_kind = "willow"
+	var dark := Color(0.34, 0.46, 0.14)
+	var light := Color(0.6, 0.74, 0.24)
+	var limbs := rng.randi_range(3, 4)
 	var spin := rng.randf() * TAU
 	for i in limbs:
-		var a := spin + TAU * float(i) / float(limbs) + rng.randf_range(-0.3, 0.3)
+		var a := spin + TAU * float(i) / float(limbs) + rng.randf_range(-0.35, 0.35)
 		var d := Vector3(cos(a), 0, sin(a))
-		var p1 := Vector3(0, trunk_h, 0) + d * H * 0.18 + Vector3(0, H * 0.3, 0)
-		var p2 := p1 + d * H * 0.3 + Vector3(0, H * 0.12, 0)
-		rod(wb, Vector3(0, trunk_h * 0.9, 0), p1, r * 0.62, r * 0.45, bark, 7)
-		rod(wb, p1, p2, r * 0.45, r * 0.22, bark, 6)
-		# Strands hanging from the limb, thick enough to read as a curtain of leaves.
-		for k in 14:
-			var u := rng.randf_range(0.15, 1.0)
-			var p := p1.lerp(p2, u) if k % 2 == 0 else Vector3(0, trunk_h * 0.9, 0).lerp(p1, u)
-			p += Vector3(rng.randf_range(-1.2, 1.2), 0, rng.randf_range(-1.2, 1.2))
-			var len := rng.randf_range(0.45, 0.8) * (H * 0.75) * lerpf(0.7, 1.0, u)
-			var sway := Vector3(rng.randf_range(-0.8, 0.8), 0.0, rng.randf_range(-0.8, 0.8))
-			var tint := Color(0.2, 0.36, 0.12).lerp(Color(0.42, 0.5, 0.16), rng.randf())
-			rod(lb, p, p + Vector3(0, -len, 0) + sway, 0.42, 0.16, tint, 4)
-		lump(lb, p2 + Vector3(0, 0.8, 0), Vector3(4.0, 1.6, 4.0), Color(0.2, 0.36, 0.12), rng, 7)
-	lump(lb, Vector3(0, H * 0.78, 0), Vector3(5.0, 2.0, 5.0), Color(0.24, 0.4, 0.13), rng, 7)
-	finish(c, body, wb, lb, trunk_h, H, 0.55, r, trunk_h + 1.0, x, z)
+		# The limb climbs, curves out, then arches over and starts to fall.
+		var p1 := fork + d * H * 0.22 + Vector3(0, H * 0.3, 0)
+		var p2 := fork + d * H * 0.5 + Vector3(0, H * 0.4, 0)
+		var p3 := fork + d * H * 0.74 + Vector3(0, H * 0.26, 0)
+		rod(wb, fork, p1, r * 0.62, r * 0.46, bark, 7)
+		rod(wb, p1, p2, r * 0.46, r * 0.32, bark, 6)
+		rod(wb, p2, p3, r * 0.32, r * 0.16, bark, 5)
+		# Bundles of leaves hang all along the arch, from the first rise to the drooping tip.
+		var path: Array = [fork.lerp(p1, 0.7), p1, p1.lerp(p2, 0.5), p2, p2.lerp(p3, 0.5), p3]
+		for q in path.size():
+			var base: Vector3 = path[q]
+			var count := 2 if q >= 2 else 1
+			for k in count:
+				if rng.randf() < 0.3:
+					continue   # leave gaps, so you can see between the curtains
+				var p := base + Vector3(rng.randf_range(-2.4, 2.4), rng.randf_range(-0.3, 0.5), rng.randf_range(-2.4, 2.4))
+				# Hang to near the ground, a little shorter near the trunk.
+				var reach := (p.y - 1.2) * rng.randf_range(0.45, 1.0) * (0.75 if q < 2 else 1.0)   # ragged lengths
+				if reach < 2.5:
+					continue
+				var w := rng.randf_range(0.9, 1.6)
+				var out := d * rng.randf_range(0.1, 0.7) + Vector3(rng.randf_range(-0.3, 0.3), 0.0, rng.randf_range(-0.3, 0.3))
+				# A strand is a stack of tall cards hanging down to near the ground.
+				var cs := rng.randf_range(3.4, 4.4)
+				var mix := rng.randf()
+				var yy := p.y
+				var xz := Vector3(p.x, 0, p.z)
+				while yy > p.y - reach:
+					yy -= cs * 0.7
+					xz += out * 0.1
+					var f := clampf((p.y - yy) / reach, 0.0, 1.0)
+					var col := dark.lerp(light, f * 0.5 + mix * 0.5)
+					var cp := Vector3(xz.x, yy, xz.z) + Vector3(rng.randf_range(-0.3, 0.3), 0, rng.randf_range(-0.3, 0.3))
+					var nrm := (Vector3(cp.x - fork.x, 0, cp.z - fork.z).normalized() + Vector3.UP * 0.3).normalized()
+					lb.add_card(cp, cs, col, nrm)
+		# Leaves along the top of the arch, so the crown is not bare up there.
+		for tc in [p2, p1]:
+			for k in 5:
+				var cp: Vector3 = tc + Vector3(rng.randf_range(-1.3, 1.3), rng.randf_range(0.1, 1.0), rng.randf_range(-1.3, 1.3))
+				lb.add_card(cp, rng.randf_range(3.0, 4.0), dark.lerp(light, rng.randf_range(0.3, 0.8)), ((cp - tc).normalized() + Vector3.UP * 0.5).normalized())
+	return pack(wb, lb, fork.y * 0.5, H * 1.05, 0.55, r, fork.y, shapes)
 
 # ---------- Acacia ----------
 
-static func acacia(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
+# A flat acacia canopy: cards spread over a disc in a dark underlayer and a brighter top layer.
+static func umbrella(lb: Flora.Builder, centre: Vector3, w: float, rng: RandomNumberGenerator) -> void:
+	var n := int(clampf(w * 3.0, 8.0, 30.0))
+	for k in n:
+		var a := rng.randf() * TAU
+		var d := sqrt(rng.randf()) * w * 0.55
+		var top := rng.randf() < 0.6
+		var y := (0.9 + rng.randf_range(0.0, 0.5)) if top else rng.randf_range(-0.1, 0.3)
+		var cp := centre + Vector3(cos(a) * d, y - d * 0.05, sin(a) * d)
+		var col := Color(0.38, 0.52, 0.14) if top else Color(0.2, 0.31, 0.09)
+		col = col.lerp(Color(0.5, 0.62, 0.2), rng.randf() * 0.3) if top else col
+		var nrm := (Vector3(cos(a) * d, 0, sin(a) * d) * 0.15 + Vector3.UP).normalized()
+		lb.add_card(cp, rng.randf_range(2.2, 3.2), col, nrm)
+
+
+static func acacia(rng: RandomNumberGenerator) -> Dictionary:
 	var H := rng.randf_range(18.0, 27.0)
 	var r := rng.randf_range(1.0, 1.5)
-	var body := make_body(c, x, z, 4.0)
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
-	OakTree.start_shapes(body, wb, 0.45)
+	var shapes: Array = []
+	OakTree.start_shapes(shapes, wb, 0.45)
 	var bark := Color(0.32, 0.23, 0.15)
 	# A trunk that leans and bends, then forks into three or four limbs.
 	var facing := rng.randf() * TAU
@@ -203,11 +322,10 @@ static func acacia(c: Content, x: float, z: float, rng: RandomNumberGenerator) -
 		top = maxf(top, tip.y)
 		# The umbrella: flat layers of leaves, dark underneath and bright on top.
 		var w := H * rng.randf_range(0.26, 0.34)
-		lump(lb, tip + Vector3(0, 0.4, 0), Vector3(w, 0.9, w), Color(0.22, 0.34, 0.1), rng, 8)
-		lump(lb, tip + Vector3(0, 1.3, 0), Vector3(w * 0.85, 0.8, w * 0.85), Color(0.36, 0.5, 0.13), rng, 8)
-		lump(lb, mid + Vector3(0, 0.6, 0), Vector3(w * 0.6, 0.7, w * 0.6), Color(0.3, 0.44, 0.12), rng, 6)
-	lump(lb, Vector3(0, top + 0.5, 0) + lean, Vector3(H * 0.32, 0.9, H * 0.32), Color(0.34, 0.48, 0.13), rng, 8)
-	finish(c, body, wb, lb, H * 0.55, top + 2.0, 0.4, r, fork.y, x, z)
+		umbrella(lb, tip, w, rng)
+		umbrella(lb, mid + Vector3(0, 0.3, 0), w * 0.5, rng)
+	umbrella(lb, Vector3(0, top + 0.4, 0) + lean, H * 0.3, rng)
+	return pack(wb, lb, H * 0.55, top + 2.0, 0.4, r, fork.y, shapes)
 
 # ---------- Dead tree ----------
 
@@ -227,13 +345,13 @@ static func dead_grow(wb: Flora.Builder, rng: RandomNumberGenerator, start: Vect
 		if rng.randf() < 0.85:
 			dead_grow(wb, rng, p2, cd, length * rng.randf_range(0.5, 0.75), radius * 0.45, depth + 1, color)
 
-static func dead(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
+static func dead(rng: RandomNumberGenerator) -> Dictionary:
 	var H := rng.randf_range(16.0, 25.0)
 	var r := rng.randf_range(1.2, 1.8)
-	var body := make_body(c, x, z, 4.0)
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
-	OakTree.start_shapes(body, wb, 0.3)
+	var shapes: Array = []
+	OakTree.start_shapes(shapes, wb, 0.3)
 	var wood := Color(0.42, 0.38, 0.34)
 	var lean := Vector3(rng.randf_range(-1.0, 1.0), 0.0, rng.randf_range(-1.0, 1.0)) * 1.2
 	rod(wb, Vector3.ZERO, Vector3(0, H * 0.5, 0) + lean * 0.5, r * 1.3, r * 0.8, wood, 9)
@@ -245,4 +363,4 @@ static func dead(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> 
 		var from := Vector3(0, H * t, 0) + lean * t
 		var dir := Vector3(cos(a), rng.randf_range(0.2, 0.9), sin(a)).normalized()
 		dead_grow(wb, rng, from, dir, rng.randf_range(5.0, 8.5) * lerpf(1.0, 0.6, t), r * 0.34, 0, wood)
-	finish(c, body, wb, lb, 0.0, H, 0.0, r, H * 0.7, x, z)
+	return pack(wb, lb, 0.0, H, 0.0, r, H * 0.7, shapes)

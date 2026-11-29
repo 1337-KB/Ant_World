@@ -99,12 +99,12 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 		State.GUARD:
 			if dist < SIGHT_RANGE and ant_off < leash and can_see_ant():
 				state = State.CHASE
-			elif alarmed and ant_off < leash and dist < 60.0:
+			elif alarmed and ant_off < leash and dist < 60.0 and not ant_hidden():
 				state = State.CHASE
 			else:
 				wander(delta)
 		State.CHASE:
-			if ant_off > leash + 10.0 or dist > 70.0:
+			if ant_off > leash + 10.0 or dist > 70.0 or ant_hidden():
 				state = State.RETURN
 			elif dist < ATTACK_RANGE:
 				state = State.ATTACK

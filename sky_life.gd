@@ -94,20 +94,24 @@ uniform float opacity = 0.9;
 uniform vec2 wind = vec2(0.0);
 varying vec3 wpos;
 float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 float noise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
-float fbm(vec2 p) {
+// Each layer of detail is turned a little, so the square grid of the noise never lines up into straight edges.
+float fbm(vec2 p, int octaves) {
 	float v = 0.0;
 	float a = 0.5;
-	for (int i = 0; i < 5; i++) {
+	mat2 rot = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+	for (int i = 0; i < octaves; i++) {
 		v += a * noise(p);
-		p = p * 2.03 + vec2(17.3, 9.1);
+		p = rot * p * 2.03 + vec2(17.3, 9.1);
 		a *= 0.5;
 	}
 	return v;
@@ -117,10 +121,13 @@ void vertex() {
 }
 void fragment() {
 	vec2 p = (wpos.xz + wind) / 700.0;
-	float n = fbm(p);
-	float dens = smoothstep(1.0 - coverage, 1.0 - coverage + 0.22, n);
+	// Bend the lookup with a slow swirl first, so the clouds come out as soft irregular shapes instead of big angular blocks.
+	vec2 warp = vec2(fbm(p * 0.6 + 3.1, 3), fbm(p * 0.6 + 8.7, 3)) - 0.5;
+	p += warp * 1.2;
+	float n = fbm(p, 5);
+	float dens = smoothstep(1.0 - coverage - 0.05, 1.0 - coverage + 0.4, n);
 	// Cloud bellies are darker: compare with the noise a little toward the sun.
-	float shade = clamp((n - fbm(p + vec2(0.05, 0.04))) * 5.0 + 0.4, 0.0, 1.0);
+	float shade = clamp((n - fbm(p + vec2(0.05, 0.04), 4)) * 5.0 + 0.4, 0.0, 1.0);
 	vec3 col = mix(lit_color, shade_color, shade);
 	float dist = length(wpos.xz - CAMERA_POSITION_WORLD.xz);
 	float edge = 1.0 - smoothstep(1800.0, 3200.0, dist);

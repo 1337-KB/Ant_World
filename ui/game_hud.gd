@@ -78,7 +78,7 @@ func update_hud(delta: float) -> void:
 			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
 		else:
 			if m.show_help:
-				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel\n"
+				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
 				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat sugar   [Q] feed queen\n"
 				text += "[Mouse wheel or [ ]] dig size   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				if m.ant.role == 1:
@@ -91,6 +91,8 @@ func update_hud(delta: float) -> void:
 			var track_line := m.progression.tracker_line()
 			if track_line != "":
 				text += "\n" + track_line
+			if m.ant.hidden:
+				text += "\nHIDDEN in the bush"
 			if m.pheromone.laying:
 				text += "\nTRAIL ON  ([L] to stop)"
 
@@ -110,7 +112,10 @@ func update_hud(delta: float) -> void:
 	water_bar.value = m.ant.water
 	(water_bar.get_child(0) as Label).text = "Water  %d / %d" % [int(m.ant.water), int(m.ant.water_cap())]
 	health_bar.value = m.ant.health
-	(health_bar.get_child(0) as Label).text = "Health  %d / %d" % [int(m.ant.health), int(m.ant.max_health)]
+	var armor_note := ""
+	if m.ant.armor > 0:
+		armor_note = "  Shell -%d%%" % int(round(Ant.ARMOR_REDUCTION * float(m.ant.armor) * 100.0))
+	(health_bar.get_child(0) as Label).text = "Health  %d / %d%s" % [int(m.ant.health), int(m.ant.max_health), armor_note]
 	acid_bar.value = m.ant.acid
 	(acid_bar.get_child(0) as Label).text = "Acid  %d / %d" % [int(m.ant.acid), int(Ant.ACID_MAX)]
 	energy_bar.value = m.ant.energy
@@ -177,6 +182,16 @@ func update_map(delta: float) -> void:
 			var gp := Vector2(float(site["x"]), float(site["z"]))
 			if gp.distance_to(Vector2(m.ant.global_position.x, m.ant.global_position.z)) < 900.0:
 				m.world_map.note_cabin(gp)
+	# Corn fields too.
+	var fcell := Vector2i(floori(m.ant.global_position.x / float(Terrain.FARM_CELL)), floori(m.ant.global_position.z / float(Terrain.FARM_CELL)))
+	for dx in range(-2, 3):
+		for dz in range(-2, 3):
+			var fsite := m.terrain.farm_site(fcell + Vector2i(dx, dz))
+			if fsite.is_empty():
+				continue
+			var fpos := Vector2(float(fsite["x"]), float(fsite["z"]))
+			if fpos.distance_to(Vector2(m.ant.global_position.x, m.ant.global_position.z)) < 900.0:
+				m.world_map.note_farm(fpos)
 	# Lakes show up the same way, within about 900 units.
 	var pcell := Vector2i(floori(m.ant.global_position.x / Main.POOL_CELL), floori(m.ant.global_position.z / Main.POOL_CELL))
 	for dx in range(-4, 5):

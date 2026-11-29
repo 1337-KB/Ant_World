@@ -1,18 +1,45 @@
 class_name Pheromone
 extends Node3D
 
-# A trail of scent an ant lays as it walks, so the way back is easy to find. It is drawn as a
-# faint colored mist: soft overlapping puffs laid a short step apart that blend into one ribbon,
-# show at night, and thin out and fade away after a while like the real thing. Every ant has its own trail and its own color, so later
+# A trail of scent an ant lays as it walks, so the way back is easy to find. It is drawn as one
+# continuous ribbon of colored mist that always turns to face you, soft at its edges,
+# shows at night, and thin out and fade away after a while like the real thing. Every ant has its own trail and its own color, so later
 # other players' trails can be shown beside yours.
 
-const SPACING := 0.45       # distance between puffs, small enough that they blend into one mist
-const MAX_DROPS := 6000     # the oldest puffs are replaced after this many
-const LIFETIME := 900.0     # seconds until a puff has faded away
-const PUFF_SIZE := 0.8      # width of one puff of mist
-const PUFF_ALPHA := 0.3     # how strong one puff is (they overlap, so the mist builds up)
+const SPACING := 0.25       # distance between trail points
+const MAX_DROPS := 9000     # the oldest points are replaced after this many
+const LIFETIME := 900.0     # seconds until the trail has faded away
+const HALF_WIDTH := 0.2     # half the width of the mist ribbon
+const ALPHA := 0.55         # how strong the mist is at its centre
 const FADE_UPDATE := 0.5    # how often the fading is refreshed
-const SEE_DISTANCE := 130.0 # drops farther than this are not drawn
+const REBUILD_GAP := 0.08   # the ribbon is rebuilt at most this often
+const BREAK_DIST := 4.0     # points farther apart than this are not joined (a teleport or a respawn)
+const SEE_DISTANCE := 130.0 # farther than this is not drawn
+
+const SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, blend_mix;
+uniform float half_width = 0.2;
+void vertex() {
+	// NORMAL holds the direction the trail runs. The ribbon is widened sideways to that and to the camera, so it never turns edge-on.
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 tang = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 to_cam = normalize(CAMERA_POSITION_WORLD - wp);
+	vec3 side = cross(tang, to_cam);
+	float l = length(side);
+	side = l > 0.001 ? side / l : vec3(0.0, 1.0, 0.0);
+	float w = half_width * UV2.x;
+	wp += side * (UV.x * 2.0 - 1.0) * w;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
+}
+void fragment() {
+	float edge = 1.0 - abs(UV.x * 2.0 - 1.0);
+	float soft = pow(clamp(edge, 0.0, 1.0), 1.6);
+	float wisp = 0.88 + 0.12 * sin(UV.y * 3.0 + TIME * 0.6);
+	ALBEDO = COLOR.rgb;
+	ALPHA = COLOR.a * soft * wisp;
+}
+"""
 
 var ant: Ant
 var trail_color := Color(0.3, 1.0, 0.25)
@@ -20,58 +47,42 @@ var laying := false
 
 var drops_pos := PackedVector3Array()
 var drops_time := PackedFloat32Array()
+var drops_brk := PackedByteArray()   # 1 where a new stretch of trail starts (after the trail was switched off and on)
 var next_slot := 0
 var count := 0
 var last_pos := Vector3(INF, INF, INF)
+var break_next := true
 var fade_timer := 0.0
-var mm: MultiMesh
-var mmi: MultiMeshInstance3D
+var rebuild_timer := 0.0
+var dirty := false
+var mi: MeshInstance3D
+var amesh: ArrayMesh
 
 func _ready() -> void:
 	drops_pos.resize(MAX_DROPS)
 	drops_time.resize(MAX_DROPS)
-	mm = MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
-	var qm := QuadMesh.new()
-	qm.size = Vector2(1, 1)
-	mm.mesh = qm
-	mm.instance_count = MAX_DROPS
-	mm.visible_instance_count = 0
-	# Each puff is a flat square that always faces you, fading softly to nothing at its edge.
-	var soft := Gradient.new()
-	soft.set_color(0, Color(1, 1, 1, 1))
-	soft.set_color(1, Color(1, 1, 1, 0))
-	var tex := GradientTexture2D.new()
-	tex.gradient = soft
-	tex.fill = GradientTexture2D.FILL_RADIAL
-	tex.fill_from = Vector2(0.5, 0.5)
-	tex.fill_to = Vector2(1.0, 0.5)
-	tex.width = 128
-	tex.height = 128
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = tex
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.billboard_keep_scale = true
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.no_depth_test = false
-	mmi = MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.extra_cull_margin = 4000.0
-	mmi.visibility_range_end = SEE_DISTANCE
-	mmi.visibility_range_end_margin = 20.0
-	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-	add_child(mmi)
+	drops_brk.resize(MAX_DROPS)
+	amesh = ArrayMesh.new()
+	var sh := Shader.new()
+	sh.code = SHADER
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("half_width", HALF_WIDTH)
+	mi = MeshInstance3D.new()
+	mi.mesh = amesh
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.extra_cull_margin = 4000.0
+	mi.visibility_range_end = SEE_DISTANCE
+	mi.visibility_range_end_margin = 20.0
+	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	add_child(mi)
 	top_level = true
 
 func toggle() -> bool:
 	laying = not laying
 	last_pos = Vector3(INF, INF, INF)
+	break_next = true
 	return laying
 
 func now() -> float:
@@ -81,7 +92,7 @@ func _process(delta: float) -> void:
 	if ant == null:
 		return
 	if laying:
-		# Drops go just under the ant, on whatever surface it is walking on (floor, wall or ceiling).
+		# Points go just under the ant, on whatever surface it is walking on (floor, wall or ceiling).
 		var p := ant.global_position - ant.global_transform.basis.y * 0.35
 		if p.distance_to(last_pos) >= SPACING:
 			last_pos = p
@@ -89,25 +100,77 @@ func _process(delta: float) -> void:
 	fade_timer -= delta
 	if fade_timer <= 0.0:
 		fade_timer = FADE_UPDATE
+		dirty = true
+	rebuild_timer -= delta
+	if dirty and rebuild_timer <= 0.0:
+		rebuild_timer = REBUILD_GAP
+		dirty = false
 		refresh()
 
 func add_drop(p: Vector3) -> void:
 	drops_pos[next_slot] = p
 	drops_time[next_slot] = now()
+	drops_brk[next_slot] = 1 if break_next else 0
+	break_next = false
 	next_slot = (next_slot + 1) % MAX_DROPS
 	count = mini(count + 1, MAX_DROPS)
-	refresh()
+	dirty = true
 
-# Redraws every drop, fading and shrinking the old ones and removing the ones that have faded.
+# Rebuilds the ribbon from the oldest point to the newest, fading and thinning the old stretches.
 func refresh() -> void:
+	amesh.clear_surfaces()
+	if count < 2:
+		return
 	var t := now()
-	mm.visible_instance_count = count
-	for i in count:
-		var age := t - drops_time[i]
-		var life := clampf(1.0 - age / LIFETIME, 0.0, 1.0)
-		var s := PUFF_SIZE * (0.6 + 0.4 * life)
-		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(s, s, s)), drops_pos[i] + Vector3.UP * 0.2))
-		mm.set_instance_color(i, Color(trail_color.r, trail_color.g, trail_color.b, PUFF_ALPHA * life))
+	var start := 0 if count < MAX_DROPS else next_slot
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var uvs := PackedVector2Array()
+	var uv2s := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var run := 0.0
+	var prev_tan := Vector3.FORWARD
+	var joined: Array[bool] = []
+	for k in count:
+		var i := (start + k) % MAX_DROPS
+		var p := drops_pos[i]
+		var life := clampf(1.0 - (t - drops_time[i]) / LIFETIME, 0.0, 1.0)
+		var connected := false
+		if k + 1 < count:
+			var j := (i + 1) % MAX_DROPS
+			var d := drops_pos[j] - p
+			connected = drops_brk[j] == 0 and d.length() < BREAK_DIST and d.length() > 0.0001
+			if connected:
+				prev_tan = d.normalized()
+		if k > 0:
+			run += p.distance_to(drops_pos[(i + MAX_DROPS - 1) % MAX_DROPS])
+		var up := p + Vector3.UP * 0.3
+		var col := Color(trail_color.r, trail_color.g, trail_color.b, ALPHA * life)
+		var wid := 0.6 + 0.4 * life
+		for sidx in 2:
+			verts.append(up)
+			norms.append(prev_tan)
+			cols.append(col)
+			uvs.append(Vector2(float(sidx), run))
+			uv2s.append(Vector2(wid, 0.0))
+		joined.append(connected)
+	for k in count - 1:
+		if not joined[k]:
+			continue
+		var a := k * 2
+		idx.append_array(PackedInt32Array([a, a + 1, a + 2, a + 1, a + 3, a + 2]))
+	if idx.is_empty():
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = uv2s
+	arrays[Mesh.ARRAY_INDEX] = idx
+	amesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 # The drops that are still fresh, as map positions (x, z).
 func flat_points() -> PackedVector2Array:
@@ -121,4 +184,5 @@ func flat_points() -> PackedVector2Array:
 func clear_trail() -> void:
 	count = 0
 	next_slot = 0
-	mm.visible_instance_count = 0
+	break_next = true
+	amesh.clear_surfaces()

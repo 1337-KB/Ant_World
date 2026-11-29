@@ -43,6 +43,7 @@ var mounds: Array = []         # {"pos": Vector2, "dead": bool}
 var trail := PackedVector2Array()   # your pheromone drops, as world (x, z)
 var lakes: Array = []          # {"pos": Vector2, "radius": float, "outline": PackedVector2Array}
 var cabins: Array = []         # world (x, z) of log cabins you have come near
+var farms: Array = []          # world (x, z) of corn fields you have come near
 var reveal_timer := 0.0
 
 func _ready() -> void:
@@ -119,6 +120,12 @@ func note_cabin(pos: Vector2) -> void:
 			return
 	cabins.append(pos)
 
+func note_farm(pos: Vector2) -> void:
+	for f in farms:
+		if (f as Vector2).distance_to(pos) < 1.0:
+			return
+	farms.append(pos)
+
 func note_lake(pos: Vector2, radius: float, outline: PackedVector2Array) -> void:
 	for l in lakes:
 		if (l["pos"] as Vector2).distance_to(pos) < 1.0:
@@ -142,6 +149,7 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	draw_rect(Rect2(Vector2.ZERO, vp), Color(0, 0, 0, 0.75))
 	draw_rect(rect, Color(0.08, 0.08, 0.1))
+	var labels: Array = []   # [priority, position, text, size, colour]; placed at the end so they never pile on each other
 
 	# The window of the world being shown.
 	var span: float = ZOOMS[zoom_index]
@@ -177,8 +185,7 @@ func _draw() -> void:
 			draw_colored_polygon(poly, Color(0.2, 0.5, 0.95, 0.75))
 			poly.append(poly[0])
 			draw_polyline(poly, Color(0.85, 0.95, 1.0), 2.0)
-			draw_string(font, lp + Vector2(-16, 6), "Lake", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0, 0, 0), 4)
-			draw_string(font, lp + Vector2(-16, 6), "Lake", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.9, 0.97, 1.0))
+			labels.append([3, lp + Vector2(-16, 6), "Lake", 18, Color(0.9, 0.97, 1.0)])
 		var ld := ppos.distance_to(l["pos"]) - float(l["radius"])
 		if ld < nearest_lake_d:
 			nearest_lake_d = ld
@@ -210,12 +217,13 @@ func _draw() -> void:
 		if not inside.call(mp):
 			continue
 		var col := Color(0.6, 0.6, 0.64) if m["dead"] else Color(0.95, 0.2, 0.1)
-		var tri := PackedVector2Array([mp + Vector2(0, -15), mp + Vector2(13, 10), mp + Vector2(-13, 10)])
+		var ts := 1.0 if zoom_index == 0 else (0.7 if zoom_index == 1 else 0.5)
+		var tri := PackedVector2Array([mp + Vector2(0, -15) * ts, mp + Vector2(13, 10) * ts, mp + Vector2(-13, 10) * ts])
 		draw_colored_polygon(tri, col)
-		draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), Color(0, 0, 0), 3.0)
-		var label := "Colony gone" if m["dead"] else "Termite mound"
-		draw_string(font, mp + Vector2(18, 6), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0, 0, 0), 4)
-		draw_string(font, mp + Vector2(18, 6), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(1, 1, 1))
+		draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), Color(0, 0, 0), 3.0 * ts)
+		if zoom_index < 2:
+			var label := "Colony gone" if m["dead"] else "Termite mound"
+			labels.append([4, mp + Vector2(18, 6), label, 18, Color(1, 1, 1)])
 
 	# Log cabins.
 	for cb in cabins:
@@ -227,16 +235,26 @@ func _draw() -> void:
 		draw_rect(Rect2(cp + Vector2(-8, -1), Vector2(16, 10)), Color(0, 0, 0), false, 2.0)
 		draw_colored_polygon(roof, Color(0.7, 0.25, 0.15))
 		draw_polyline(PackedVector2Array([roof[0], roof[1], roof[2], roof[0]]), Color(0, 0, 0), 2.0)
-		draw_string(font, cp + Vector2(14, 8), "Cabin", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0, 0, 0), 4)
-		draw_string(font, cp + Vector2(14, 8), "Cabin", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1))
+		labels.append([1, cp + Vector2(14, 8), "Cabin", 16, Color(1, 1, 1)])
+
+	# Corn fields: a golden square with rows of stalks.
+	for fm in farms:
+		var fp: Vector2 = to_screen.call(fm)
+		if not inside.call(fp):
+			continue
+		draw_rect(Rect2(fp + Vector2(-10, -10), Vector2(20, 20)), Color(0.86, 0.7, 0.22), true)
+		for i in 4:
+			var lx := -7.0 + float(i) * 4.6
+			draw_line(fp + Vector2(lx, -8), fp + Vector2(lx, 8), Color(0.45, 0.55, 0.15), 2.0)
+		draw_rect(Rect2(fp + Vector2(-10, -10), Vector2(20, 20)), Color(0, 0, 0), false, 2.0)
+		labels.append([1, fp + Vector2(15, 6), "Corn field", 16, Color(1.0, 0.92, 0.5)])
 
 	# Start.
 	var sp: Vector2 = to_screen.call(start_pos)
 	if inside.call(sp):
 		draw_rect(Rect2(sp - Vector2(7, 7), Vector2(14, 14)), Color(1, 1, 1), true)
 		draw_rect(Rect2(sp - Vector2(7, 7), Vector2(14, 14)), Color(0, 0, 0), false, 3.0)
-		draw_string(font, sp + Vector2(12, 22), "Start", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0, 0, 0), 4)
-		draw_string(font, sp + Vector2(12, 22), "Start", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1))
+		labels.append([0, sp + Vector2(12, 22), "Start", 16, Color(1, 1, 1)])
 
 	# Your queen.
 	if queen_pos != Vector2.INF:
@@ -244,8 +262,7 @@ func _draw() -> void:
 		if inside.call(qp):
 			draw_circle(qp, 9.0, Color(1.0, 0.85, 0.3))
 			draw_arc(qp, 9.0, 0, TAU, 24, Color(0, 0, 0), 3.0)
-			draw_string(font, qp + Vector2(14, -6), "Your queen", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(0, 0, 0), 4)
-			draw_string(font, qp + Vector2(14, -6), "Your queen", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1.0, 0.9, 0.5))
+			labels.append([0, qp + Vector2(14, -6), "Your queen", 16, Color(1.0, 0.9, 0.5)])
 
 	# You: a big arrow pointing the way you face.
 	var pp: Vector2 = to_screen.call(ppos)
@@ -255,6 +272,28 @@ func _draw() -> void:
 		var arrow := PackedVector2Array([pp + d * 16.0, pp - d * 11.0 + sv * 10.0, pp - d * 5.0, pp - d * 11.0 - sv * 10.0])
 		draw_colored_polygon(arrow, Color(1, 1, 0.2))
 		draw_polyline(PackedVector2Array([arrow[0], arrow[1], arrow[2], arrow[3], arrow[0]]), Color(0, 0, 0), 3.0)
+
+	# Labels: most important first. A label that would overlap one already placed is left out.
+	labels.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+	var placed: Array = []
+	for lb in labels:
+		var text: String = lb[2]
+		var fs: int = lb[3]
+		var at: Vector2 = lb[1]
+		var tsz := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
+		var box := Rect2(at + Vector2(0, -tsz.y * 0.8), tsz).grow(3.0)
+		if not rect.encloses(box):
+			continue
+		var clash := false
+		for q: Rect2 in placed:
+			if q.intersects(box):
+				clash = true
+				break
+		if clash:
+			continue
+		placed.append(box)
+		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0, 0, 0), 4)
+		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, lb[4])
 
 	# Top line: where you are, and where the nearest living mound is.
 	var top := "Map   [M] close   [Z] zoom   you are at x %d, z %d" % [int(player_pos.x), int(player_pos.z)]
@@ -269,9 +308,9 @@ func _draw() -> void:
 		var lpos: Vector2 = lakes[nearest_lake]["pos"]
 		lake_info = "Nearest lake: %d units %s" % [maxi(0, int(nearest_lake_d)), compass(lpos - ppos)]
 	draw_string(font, origin + Vector2(0, side + 44.0), lake_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.6, 0.85, 1.0))
-	draw_string(font, origin + Vector2(side - 260.0, side + 22.0), "Window: %d units across" % int(span), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.9, 0.9, 0.9))
+	draw_string(font, origin + Vector2(side - 250.0, side + 44.0), "Window: %d units across" % int(span), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.9, 0.9, 0.9))
 	var kx := origin.x
-	for i in 6:
+	for i in 7:
 		draw_rect(Rect2(Vector2(kx, origin.y + side + 8.0), Vector2(14, 14)), BIOME_COLORS[i], true)
 		draw_string(font, Vector2(kx + 20.0, origin.y + side + 21.0), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1))
-		kx += 78.0
+		kx += side / 7.0

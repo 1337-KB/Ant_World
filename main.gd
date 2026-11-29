@@ -19,7 +19,7 @@ const ROCK_CHANCE := [0.4, 0.5, 1.0, 0.6, 0.15, 0.3, 0.15]   # same for boulders
 const BEETLE_CHANCE := [1.0, 0.2, 0.3, 0.1, 0.6, 1.0, 0.8]       # per biome: forest, desert, highlands, tundra, swamp, savanna
 const CENTIPEDE_CHANCE := [0.8, 0.2, 0.8, 0.0, 1.0, 0.1, 0.2]
 const FIREFLY_CHANCE := [0.5, 0.05, 0.1, 0.15, 1.0, 0.1, 0.4]
-const DRAGONFLY_CHANCE := [0.8, 0.5, 0.4, 0.1, 0.9, 1.0, 1.0]   # per biome: dragonflies like open, warm, wet places
+const DRAGONFLY_CHANCE := [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # per biome: dragonflies live in the forest only
 const BIOME_WALK_SPEED := [1.0, 1.0, 1.0, 0.8, 0.85, 1.0, 1.0]   # walking speed in each biome (cold, mud slow you)
 const BIOME_SPRINT_COST := [1.0, 1.6, 1.0, 1.0, 1.0, 1.0, 1.0]   # the heat drains sprint energy faster
 const BIOME_TINT := [Color(1, 1, 1), Color(1.1, 1.0, 0.82), Color(0.96, 0.96, 1.0), Color(0.9, 0.96, 1.08), Color(0.86, 0.96, 0.86), Color(1.14, 1.02, 0.76), Color(0.97, 1.06, 0.93)]   # haze and sun colour
@@ -50,9 +50,9 @@ const SOIL_PER_VOLUME := 0.5   # soil gained per unit of ground dug out
 const DRINK_RATE := 30.0       # water gained per second while holding F
 # Per region (a 32 x 32 square): how much of each thing is placed. Lower = emptier world.
 const TREES_PER_REGION := 3.0
-const BOULDERS_PER_REGION := 4.0
-const GRASS_CLUMPS_PER_REGION := 160
-const PEBBLES_PER_REGION := 120
+const BOULDERS_PER_REGION := 3.0
+const GRASS_CLUMPS_PER_REGION := 110
+const PEBBLES_PER_REGION := 60
 const PICKUPS_PER_REGION := 6.0
 const FIREFLIES_PER_REGION := 0.8
 const SPIDERS_PER_REGION := 0.3
@@ -66,7 +66,7 @@ const BOSS_HOMES := {                 # the only biome(s) each boss spawns in
 	"centipede": [SWAMP],             # Elder Centipede: the swamp
 }
 const BOSS_SPACING := 3     # no two bosses within this many regions (about 100 units)
-const REGION_BUDGET_MS := 4.0   # time per frame spent building region content
+const REGION_BUDGET_MS := 3.0   # time per frame spent building region content
 const ROYAL_WALL := 6.0          # how thick the undiggable walls around a living queen's cell are
 const MOUND_CELL := 320         # the world is split into squares this big; each may hold a termite mound
 const MOUND_CHANCE := [0.35, 0.4, 0.15, 0.0, 0.25, 0.9, 0.35]   # per biome: forest, desert, highlands, tundra, swamp, savanna
@@ -99,14 +99,14 @@ const ACID_REGEN := 12.0               # acid regained per second when not spray
 # World streaming (the detailed voxel ground only reaches about 224 units; a middle-distance picture and a far picture, both made from the height formula alone, cover everything beyond).
 # Terrain is generated and drawn in columns of 16 x 16 units around the ant.
 const DATA_RADIUS := 16       # columns of terrain data kept generated around the ant
-const MESH_RADIUS := 14       # columns actually drawn (about 224 units; beyond it the middle-distance and far pictures take over)
+const MESH_RADIUS := 12       # columns actually drawn (about 224 units; beyond it the middle-distance and far pictures take over)
 const COLLISION_COLS := 7.0   # only ground this close is solid; farther ground is just a picture, which is much cheaper
-const TERRAIN_FADE_START := 140.0   # the detailed ground starts to thin out here...
-const TERRAIN_FADE_END := 210.0    # ...and is gone here, where the distant land takes over
+const TERRAIN_FADE_START := 120.0   # the detailed ground starts to thin out here...
+const TERRAIN_FADE_END := 180.0    # ...and is gone here, where the distant land takes over
 const TREE_FADE_END := 190.0        # trees and rocks fade out by about here
-const GRASS_FADE_START := 90.0
-const GRASS_FADE_END := 142.0
-const GRASS_COLS := 12.0       # grass and pebbles are drawn only this close (there are far too many to draw all the way out)
+const GRASS_FADE_START := 70.0
+const GRASS_FADE_END := 110.0
+const GRASS_COLS := 9.0       # grass and pebbles are drawn only this close (there are far too many to draw all the way out)
 # The deep ground is only generated when you are near it. Far columns get just the surface layers,
 # which is what you see, so the land ahead of you appears much faster.
 const DEEP_COLS := 5.0          # columns around you whose deep ground is generated too
@@ -114,7 +114,7 @@ const DEEP_SHALLOW := 24.0      # a far column is generated this far below its l
 const DEEP_NEAR_MOUND := 62.0   # near a termite mound it goes much deeper, because the colony lives there
 const ACTIVE_COLS := 4.0      # creatures only move and think this close
 const REGION_SIZE := 32.0     # grass, rocks and trees are grouped in squares this big, shown only near the ant
-const GEN_BUDGET_MS := 8.0    # time per frame spent generating terrain data
+const GEN_BUDGET_MS := 5.0    # time per frame spent generating terrain data
 const DAY_LENGTH := 600.0              # seconds for a full day and night (10 minutes)
 const SPIDER_RESPAWN_SECONDS := 120.0
 const BEETLE_RESPAWN_SECONDS := 150.0
@@ -158,6 +158,7 @@ void vertex() {
 	vec3 origin = MODEL_MATRIX[3].xyz;
 	dist = length(origin - INV_VIEW_MATRIX[3].xyz);
 	rnd = hash21(origin.xz * 0.7);
+	VERTEX.x *= mix(0.65, 1.35, hash21(origin.xz * 1.9 + 3.0));   // some blades are slimmer than others
 
 	// A gust: a wave about 70 units long that rolls downwind, so the field ripples.
 	float gust = sin(dot(origin.xz, wind_dir) * 0.09 - TIME * 0.9) * 0.5 + 0.5;
@@ -191,14 +192,23 @@ void fragment() {
 	if (hash21(FRAGCOORD.xy) > 1.0 - smoothstep(fade_start, fade_end, dist)) {
 		discard;
 	}
-	vec3 green = mix(vec3(0.14, 0.40, 0.10), vec3(0.40, 0.56, 0.15), rnd);
-	vec3 dry = mix(vec3(0.55, 0.47, 0.24), vec3(0.76, 0.68, 0.40), rnd);
+	float rnd2 = hash21(vec2(rnd * 91.7, rnd * 13.3 + 4.0));
+	// Green grass: deep at the root, yellow-green at the tip, a few blades more golden.
+	vec3 g_root = mix(vec3(0.07, 0.26, 0.06), vec3(0.12, 0.34, 0.08), rnd);
+	vec3 g_tip = mix(vec3(0.38, 0.60, 0.14), vec3(0.62, 0.70, 0.20), rnd2);
+	vec3 green = mix(g_root, g_tip, smoothstep(0.0, 1.0, tip));
+	// Savanna grass: dark at the root, rich gold in the middle, pale straw at the tip. Each blade leans toward
+	// reddish tan, sun-bleached straw or a last bit of olive, so a field is never one colour.
+	vec3 d_root = vec3(0.26, 0.19, 0.08);
+	vec3 d_mid = mix(mix(vec3(0.70, 0.52, 0.18), vec3(0.58, 0.34, 0.14), smoothstep(0.55, 1.0, rnd)), vec3(0.55, 0.55, 0.20), smoothstep(0.88, 1.0, rnd2));
+	vec3 d_tip = mix(vec3(0.95, 0.84, 0.52), vec3(0.85, 0.66, 0.34), rnd2);
+	vec3 dry = mix(mix(d_root, d_mid, smoothstep(0.0, 0.5, tip)), d_tip, smoothstep(0.5, 1.0, tip));
 	vec3 base = mix(green, dry, kind.x);
 	base = mix(base, base * vec3(0.5, 0.65, 0.55), kind.y);
-	ALBEDO = mix(base * 0.6, base * 1.35, tip);
-	ROUGHNESS = 0.8;
-	SPECULAR = 0.2;
-	BACKLIGHT = base * 0.5 * tip;   // sunlight glows through the blades from behind
+	ALBEDO = base;
+	ROUGHNESS = 0.75;
+	SPECULAR = 0.25;
+	BACKLIGHT = base * 0.8 * tip;   // sunlight glows through the blades from behind
 }
 """
 
@@ -231,6 +241,7 @@ var storage_ui: StorageUI
 var storage_open_frame := -1
 var world_map: WorldMap
 var pheromone: Pheromone
+var hiding: Hiding
 var sky_life: SkyLife
 var far_terrain: FarTerrain     # the coarse picture out to the horizon
 var mid_terrain: FarTerrain     # a finer picture of the middle distance, between the detailed ground and the horizon
@@ -288,6 +299,9 @@ func _ready() -> void:
 	pheromone = Pheromone.new()
 	pheromone.ant = ant
 	add_child(pheromone)
+	hiding = Hiding.new()
+	hiding.setup(self, ant)
+	add_child(hiding)
 	sky_life = SkyLife.new()
 	add_child(sky_life)
 	# The detailed ground only reaches about 210 units. Past that, a medium-detail picture (grid of 8)
@@ -304,6 +318,7 @@ func _ready() -> void:
 	debug.setup(self)
 	debug.print_nearest_mounds()
 	debug.print_nearest_lakes()
+	debug.print_nearest_farms()
 	if save.has_save:
 		save.restore_ant()
 		save.restore_map()
@@ -462,6 +477,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_P:
 				TermiteSoldier.passive = not TermiteSoldier.passive
 				show_message("Termite soldiers are now passive. They will not attack." if TermiteSoldier.passive else "Termite soldiers are hostile again.")
+			KEY_COMMA:
+				Farm.cycle(self)
 			KEY_Z:
 				if world_map.visible:
 					world_map.cycle_zoom()
@@ -480,7 +497,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					save.new_world()
 			KEY_SEMICOLON:
 				debug.force_worm()
-			KEY_COMMA:
+			KEY_SLASH:
 				debug.force_boss()
 			KEY_PERIOD:
 				debug.force_dragonfly()
@@ -534,6 +551,11 @@ func _on_deposit() -> void:
 		if d < best_d:
 			best_d = d
 			best = c
+	var bed := Farm.nearest_bed(self)
+	if bed != null and ant.global_position.distance_to(bed.global_position) < best_d \
+			and (not is_instance_valid(queen) or ant.global_position.distance_to(bed.global_position) < ant.global_position.distance_to(queen.global_position)):
+		Farm.tend(self, bed)
+		return
 	if is_instance_valid(queen) and ant.global_position.distance_to(queen.global_position) < QUEEN_MENU_RANGE \
 			and (best == null or ant.global_position.distance_to(queen.global_position) < best_d):
 		dig.dig_lock = true

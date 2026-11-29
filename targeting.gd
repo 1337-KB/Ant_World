@@ -28,11 +28,13 @@ func name_of(c: Creature) -> String:
 	var n := String(script.get_global_name()) if script != null else "enemy"
 	return n.capitalize()
 
-# Anything that can hurt you. Fireflies and passive fish are left alone.
+# Anything that can hurt you. Fireflies, passive fish and calm dragonflies are left alone.
 func is_hostile(c: Creature) -> bool:
 	if c is Firefly:
 		return false
 	if c is Fish and not (c as Fish).aggressive:
+		return false
+	if c is Dragonfly and not (c as Dragonfly).provoked:
 		return false
 	return true
 

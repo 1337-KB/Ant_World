@@ -24,7 +24,7 @@ var blade_mesh_shared: ArrayMesh
 var pebble_mesh_shared: SphereMesh
 var landmark_mat: StandardMaterial3D
 var flora_mats := {}   # species id -> shared material
-var pebble_mat_shared: StandardMaterial3D
+var pebble_mat_shared: ShaderMaterial
 var grass_density_noise: FastNoiseLite
 var pickup_sites := []   # each: {pos, kind}
 var lake_sites_made := {}   # regions whose lake-bed shells already have sites
@@ -235,7 +235,7 @@ func obstacles_near(x: float, z: float) -> Array:
 	return out
 
 func near_obstacle(x: float, z: float, margin: float = 1.5) -> bool:
-	if terrain.near_mound(x, z, margin) or terrain.cabin_near(x, z, margin):
+	if terrain.near_mound(x, z, margin) or terrain.cabin_near(x, z, margin) or terrain.farm_near(x, z, margin):
 		return true
 	for o in obstacles_near(x, z):
 		var op: Vector3 = o["pos"]
@@ -292,10 +292,10 @@ func add_plant(x: float, z: float, rng: RandomNumberGenerator, biome: int, bark:
 		Main.DESERT:
 			add_cactus(x, z, rng)
 		Main.TUNDRA:
-			if rng.randf() < 0.5:
-				add_dead_tree(x, z, rng)
+			if rng.randf() < 0.92:
+				add_dead_tree(x, z, rng)   # bare winter trees
 			else:
-				add_pine(x, z, rng, Color(0.60, 0.76, 0.74))   # frosted
+				add_pine(x, z, rng, Color(0.60, 0.76, 0.74))   # the odd frosted pine
 		Main.HIGHLANDS:
 			add_pine(x, z, rng, Color(0.08, 0.28, 0.14))
 		Main.PLAINS:
@@ -371,17 +371,30 @@ func trunk_collision(body: Node3D, mesh: CylinderMesh, pos: Vector3) -> void:
 	col.position = pos
 	body.add_child(col)
 
-# Desert: a saguaro-style cactus with two arms.
+# Desert: a saguaro with deep ribs, curved arms, spine tufts and flowers. A few are built once (cactus_maker.gd)
+# and every cactus reuses one, turned a random way.
 func add_cactus(x: float, z: float, rng: RandomNumberGenerator) -> void:
+	var v: Dictionary
+	if CactusMaker.cache.size() < CactusMaker.VARIANTS:
+		v = CactusMaker.make(rng)
+		CactusMaker.cache.append(v)
+	else:
+		v = CactusMaker.cache[rng.randi() % CactusMaker.cache.size()]
+	var h: float = v["h"]
+	var r: float = v["r"]
 	var body := new_plant_body(x, z, false)   # a cactus is too wet to burn
-	var h := rng.randf_range(12.0, 19.0)
-	var r := rng.randf_range(1.4, 1.9)
-	var green := Color(0.18, 0.48, 0.24)
-	var trunk := CapsuleMesh.new()
-	trunk.radius = r
-	trunk.height = h
-	trunk.radial_segments = 10
-	plant_part(body, trunk, green, Vector3(0, h * 0.5, 0))
+	body.rotation.y = rng.randf() * TAU
+	var mi := MeshInstance3D.new()
+	mi.mesh = v["body"]
+	mi.material_override = CactusMaker.body_material()
+	fade_far(mi)
+	body.add_child(mi)
+	var sp := MeshInstance3D.new()
+	sp.mesh = v["spines"]
+	sp.material_override = CactusMaker.spine_material()
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fade_far(sp)
+	body.add_child(sp)
 	var col := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
 	shape.radius = r
@@ -389,23 +402,11 @@ func add_cactus(x: float, z: float, rng: RandomNumberGenerator) -> void:
 	col.shape = shape
 	col.position = Vector3(0, h * 0.5, 0)
 	body.add_child(col)
-	var facing := rng.randf() * TAU
-	for side in [-1.0, 1.0]:
-		var arm_y := h * rng.randf_range(0.4, 0.6)
-		var reach := r * 2.6
-		var out := cylinder_mesh(r * 0.55, r * 0.55, reach, 8)
-		var arm_basis := Basis(Vector3.UP, facing) * Basis(Vector3.BACK, PI * 0.5)
-		plant_part(body, out, green, Basis(Vector3.UP, facing) * Vector3(side * reach * 0.5, arm_y, 0), arm_basis)
-		var up := CapsuleMesh.new()
-		up.radius = r * 0.55
-		up.height = h * rng.randf_range(0.3, 0.45)
-		up.radial_segments = 8
-		plant_part(body, up, green, Basis(Vector3.UP, facing) * Vector3(side * reach, arm_y + up.height * 0.5, 0))
-	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": r * 2.2})
+	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": float(v["reach"])})
 
 # Savanna: an acacia with a thin, curving trunk and a wide, layered, flat-topped canopy.
 func add_acacia(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	Trees.acacia(self, x, z, rng)
+	Trees.place(self, x, z, rng, "acacia")
 	# Shrubs often grow in the tree's shade.
 	if rng.randf() < 0.35:
 		for i in rng.randi_range(1, 2):
@@ -422,29 +423,41 @@ func add_shrub(x: float, z: float, rng: RandomNumberGenerator) -> void:
 	root.global_position = Vector3(x, terrain.ground_height(x, z) - 0.3, z)
 	root.set_meta("burn_r", 2.2)
 	Registry.add(root, "plants")
-	for i in rng.randi_range(2, 3):
-		var s := rng.randf_range(1.3, 2.3)
-		var g := rng.randf_range(0.85, 1.15)
-		var mi := plant_part(root, sphere_mesh(), Color(0.16 * g, 0.30 * g, 0.11 * g),
-				Vector3(rng.randf_range(-1.4, 1.4), s * 0.5, rng.randf_range(-1.4, 1.4)), Basis.IDENTITY, 0.16)
-		mi.scale = Vector3(s * 1.2, s * 0.9, s * 1.2)
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The same leaf-card bush as the hedge bush in flora.gd, a little bigger or smaller and turned a random way.
+	var mi := MeshInstance3D.new()
+	mi.mesh = Flora.get_mesh(27)
+	mi.material_override = shrub_material()
+	var shrub_scale := rng.randf_range(0.9, 1.35)
+	mi.scale = Vector3.ONE * shrub_scale
+	root.set_meta("bush_r", 1.7 * shrub_scale)   # you can hide inside it (hiding.gd)
+	Registry.add(root, "bushes")
+	mi.rotation.y = rng.randf() * TAU
+	mi.set_meta("leafy", true)   # fire hides it when it burns (plant_burn.gd)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fade_far(mi)
+	root.add_child(mi)
+
+static var shrub_mat: ShaderMaterial
+func shrub_material() -> ShaderMaterial:
+	if shrub_mat == null:
+		shrub_mat = FoliageCards.bush_material(0.0, 0.0)
+	return shrub_mat
 
 # Swamp: a short, dark, drooping willow with hanging vines.
 func add_willow(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	Trees.willow(self, x, z, rng)
+	Trees.place(self, x, z, rng, "willow")
 
 # Tundra: a bare, dead tree with crooked branches and no leaves.
 func add_dead_tree(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	Trees.dead(self, x, z, rng)
+	Trees.place(self, x, z, rng, "dead")
 
 # Highlands and tundra: a tall pine made of stacked cones.
 func add_pine(x: float, z: float, rng: RandomNumberGenerator, leaf: Color) -> void:
-	Trees.pine(self, x, z, rng, leaf)   # see trees.gd
+	Trees.place(self, x, z, rng, "pine", leaf)   # see trees.gd
 
 # A tall forest spruce: a thin trunk and many stacked, narrowing skirts of needles that droop at the tips.
 func add_spruce(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	Trees.spruce(self, x, z, rng)
+	Trees.place(self, x, z, rng, "spruce")
 
 # Oaks have a wide crown, so each one keeps this far from the next oak. Otherwise the branches run into each other.
 const OAK_SPACING := 34.0
@@ -471,33 +484,78 @@ func add_round_tree(x: float, z: float, rng: RandomNumberGenerator, _bark: Stand
 	var known: Array = oak_grid[key]
 	if not known.has(Vector2(x, z)):
 		known.append(Vector2(x, z))
-	OakTree.build(self, x, z, rng)   # see oak_tree.gd
+	Trees.place(self, x, z, rng, "oak")   # see trees.gd and oak_tree.gd
 
 func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: int = 0) -> void:
-	var mesh := make_rock_mesh(rng, r)
-	var g := rng.randf_range(0.42, 0.62)
-	var tint := Color(g, g * rng.randf_range(0.93, 1.0), g * rng.randf_range(0.85, 0.97))
+	var rock := RockMaker.pick(r, rng)   # an angular chunk of broken stone; see rock_maker.gd
+	var g := rng.randf_range(0.6, 0.8)   # light enough to read as stone, not as black glass
+	var tint := Color(g, g * rng.randf_range(0.95, 1.0), g * rng.randf_range(0.88, 0.98))
 	var bt: Color = Main.ROCK_TINT[biome]
 	tint = Color(minf(tint.r * bt.r, 1.0), minf(tint.g * bt.g, 1.0), minf(tint.b * bt.b, 1.0))
-	var mat := make_grain_material(tint, Vector3(0.5, 0.5, 0.5), 2.0)
+	var mat: Material = make_grain_material(tint, Vector3(0.5, 0.5, 0.5), 3.0)
+	(mat as StandardMaterial3D).vertex_color_use_as_albedo = true   # the rock's own banding and shades
+	if biome == 3:
+		var tg := rng.randf_range(0.85, 1.0)
+		mat = make_snowy_rock_material(Color(0.6 * tg, 0.64 * tg, 0.7 * tg))   # one cool grey for every tundra rock   # tundra: snow settles on every upward-facing face
 
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
 	m.stream.region_node(m.stream.region_key(x, z)).add_child(body)
-	body.global_position = Vector3(x, terrain.ground_height(x, z) + r * 0.1, z)
-	body.rotation = Vector3(rng.randf_range(-0.15, 0.15), rng.randf_range(0.0, TAU), rng.randf_range(-0.15, 0.15))
+	body.global_position = Vector3(x, terrain.ground_height(x, z) + r * 0.05, z)
+	body.rotation = Vector3(rng.randf_range(-0.1, 0.1), rng.randf_range(0.0, TAU), rng.randf_range(-0.1, 0.1))
 
 	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
+	mi.mesh = rock["mesh"]
 	mi.material_override = mat
 	fade_far(mi)
 	body.add_child(mi)
 	var col := CollisionShape3D.new()
-	col.shape = mesh.create_convex_shape(true, true)
+	col.shape = rock["shape"]
 	body.add_child(col)
 
 	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": r * 1.1})
+
+# Rocks in the tundra: the same stone, with snow lying on every face that points up. Faces tilted toward the
+# sky get the most, steep ones stay bare, and a little noise makes the edge of the snow ragged.
+const SNOWY_ROCK_SHADER := """
+shader_type spatial;
+uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
+uniform vec3 tint = vec3(0.7);
+varying vec3 wnrm;
+varying vec3 wpos;
+void vertex() {
+	// Blend each face's flat normal toward the direction out from the rock's middle, so the facets soften.
+	vec3 radial = normalize(VERTEX + vec3(0.0, 0.2, 0.0));
+	NORMAL = normalize(mix(NORMAL, radial, 0.6));
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	vec3 w = pow(abs(wnrm), vec3(4.0));
+	w /= (w.x + w.y + w.z + 0.0001);
+	float n = texture(grain, wpos.zy * 0.5).r * w.x + texture(grain, wpos.xz * 0.5).r * w.y + texture(grain, wpos.xy * 0.5).r * w.z;
+	float n2 = texture(grain, wpos.zy * 2.2).r * w.x + texture(grain, wpos.xz * 2.2).r * w.y + texture(grain, wpos.xy * 2.2).r * w.z;
+	float lum = dot(COLOR.rgb, vec3(0.33));
+	vec3 rock = mix(COLOR.rgb, vec3(lum), 0.75) * tint * (0.65 + 0.5 * n);
+	float up = wnrm.y + (n - 0.5) * 0.55 + (n2 - 0.5) * 0.2;
+	float snow = smoothstep(0.18, 0.42, up);
+	vec3 snow_c = vec3(0.97, 0.98, 1.0) * (0.92 + 0.08 * n2);
+	ALBEDO = mix(rock, snow_c, snow);
+	ROUGHNESS = mix(1.0, 0.65, snow);
+}
+"""
+static var snowy_rock_shader: Shader
+
+func make_snowy_rock_material(tint: Color) -> ShaderMaterial:
+	if snowy_rock_shader == null:
+		snowy_rock_shader = Shader.new()
+		snowy_rock_shader.code = SNOWY_ROCK_SHADER
+	var mat := ShaderMaterial.new()
+	mat.shader = snowy_rock_shader
+	mat.set_shader_parameter("grain", grain_albedo)
+	mat.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+	return mat
 
 # A lumpy boulder: a sphere with its surface pushed in and out by noise, flat on the bottom.
 func make_rock_mesh(rng: RandomNumberGenerator, r: float) -> ArrayMesh:
@@ -550,19 +608,27 @@ func make_rock_mesh(rng: RandomNumberGenerator, r: float) -> ArrayMesh:
 # ---------- Scenery ----------
 
 func make_blade_mesh() -> ArrayMesh:
-	var w := 0.12
-	var verts := PackedVector3Array([
-		Vector3(-w, 0.0, 0.0), Vector3(w, 0.0, 0.0),
-		Vector3(-w * 0.7, 0.5, 0.05), Vector3(w * 0.7, 0.5, 0.05),
-		Vector3(0.0, 1.0, 0.2),
-	])
-	var uvs := PackedVector2Array([
-		Vector2(0, 0), Vector2(1, 0), Vector2(0, 0.5), Vector2(1, 0.5), Vector2(0.5, 1),
-	])
+	# A slim blade that tapers to a point and arcs forward, in four rows. UV.y is the height up the blade.
+	var w := 0.065
+	var ys := [0.0, 0.33, 0.66]
+	var ws := [1.0, 0.82, 0.5]
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
 	var norms := PackedVector3Array()
-	for i in 5:
-		norms.append(Vector3(0, 0, 1))
-	var idx := PackedInt32Array([0, 1, 2, 1, 3, 2, 2, 3, 4])
+	for r in 3:
+		var y: float = ys[r]
+		var z := 0.3 * y * y
+		verts.append(Vector3(-w * ws[r], y, z))
+		verts.append(Vector3(w * ws[r], y, z))
+		uvs.append(Vector2(0, y))
+		uvs.append(Vector2(1, y))
+		# Normals lean outward to each side, so the blade shades like a gently folded strip, not a flat card.
+		norms.append(Vector3(-0.5, 0.0, 0.87).normalized())
+		norms.append(Vector3(0.5, 0.0, 0.87).normalized())
+	verts.append(Vector3(0.0, 1.0, 0.3))
+	uvs.append(Vector2(0.5, 1.0))
+	norms.append(Vector3(0, 0.0, 1.0))
+	var idx := PackedInt32Array([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6])
 
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -710,6 +776,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["shore", 90])
 	items.append(["glade", 60])
 	items.append(["cabin"])
+	items.append(["cornfield"])
 	items.append(["build_flora"])
 	items.append(["pickups"])
 	items.append(["lake"])
@@ -742,6 +809,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_glade(job, item[1])
 		"cabin":
 			region_cabin(job)
+		"cornfield":
+			region_cornfield(job)
 		"build_flora":
 			build_flora(job)
 		"pickups":
@@ -844,9 +913,9 @@ func region_grass(job: Dictionary, count: int) -> void:
 			d = lerpf(d, 0.55, glade)   # a meadow is thick, even grass with no bare patches
 		if d < -0.45:
 			continue   # a bare patch
-		var blades := roundi(lerpf(2.0, 10.0, smoothstep(-0.2, 0.5, d)))
+		var blades := roundi(lerpf(3.0, 14.0, smoothstep(-0.2, 0.5, d)))
 		if kind0 == Blocks.DRY_GRASS:
-			blades = mini(roundi(blades * 1.8), 14)   # savanna grass: thicker than normal, but capped for frame rate
+			blades = mini(roundi(blades * 2.4), 20)   # savanna grass: thick, but capped for frame rate (blades are slimmer now)
 		if Vector2(cx - m.storage_pos.x, cz - m.storage_pos.z).length() < Main.STORAGE_RADIUS + 1.0:
 			continue
 		for b in blades:
@@ -953,7 +1022,8 @@ func region_pebbles(job: Dictionary, count: int) -> void:
 			buckets[key] = {"xf": [], "tint": [], "pos": [], "bodies": []}
 		var b: Dictionary = buckets[key]
 		b["xf"].append(Transform3D(bs, pos))
-		b["tint"].append(Color(g, g * rng.randf_range(0.92, 1.0), g * rng.randf_range(0.8, 0.95)))
+		var snow_amount := 1.0 if terrain.biome_at(x, z) == 3 else 0.0   # tundra pebbles get snow on top (see PEBBLE_SHADER)
+		b["tint"].append(Color(g, g * rng.randf_range(0.92, 1.0), g * rng.randf_range(0.8, 0.95), snow_amount))
 		b["pos"].append(pos)
 
 		# Bigger pebbles are solid, so the ant can't walk through them.
@@ -969,6 +1039,28 @@ func region_pebbles(job: Dictionary, count: int) -> void:
 			body.global_position = pos
 		b["bodies"].append(body)
 
+# Pebbles: plain stone, except that each one carries a snow amount in the alpha of its colour (1 in the tundra, 0
+# elsewhere), which lays snow on its upward-facing side. They fade out with a dither at a distance, like the grass.
+const PEBBLE_SHADER := """
+shader_type spatial;
+uniform float fade_start = 60.0;
+uniform float fade_end = 90.0;
+varying vec3 wnrm;
+void vertex() {
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+void fragment() {
+	float vis = 1.0 - smoothstep(fade_start, fade_end, length(VERTEX));
+	float dither = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
+	if (vis < dither) {
+		discard;
+	}
+	float snow = COLOR.a * smoothstep(0.2, 0.5, wnrm.y);
+	ALBEDO = mix(COLOR.rgb, vec3(0.9, 0.94, 1.0), snow);
+	ROUGHNESS = mix(1.0, 0.65, snow);
+}
+"""
+
 func build_pebbles(job: Dictionary) -> void:
 	var buckets: Dictionary = job["pebbles"]
 	if pebble_mesh_shared == null:
@@ -977,12 +1069,12 @@ func build_pebbles(job: Dictionary) -> void:
 		pebble_mesh_shared.height = 1.0
 		pebble_mesh_shared.radial_segments = 8
 		pebble_mesh_shared.rings = 5
-		pebble_mat_shared = StandardMaterial3D.new()
-		pebble_mat_shared.vertex_color_use_as_albedo = true
-		pebble_mat_shared.roughness = 1.0
-		pebble_mat_shared.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
-		pebble_mat_shared.distance_fade_max_distance = Main.GRASS_FADE_START
-		pebble_mat_shared.distance_fade_min_distance = Main.GRASS_FADE_END
+		var psh := Shader.new()
+		psh.code = PEBBLE_SHADER
+		pebble_mat_shared = ShaderMaterial.new()
+		pebble_mat_shared.shader = psh
+		pebble_mat_shared.set_shader_parameter("fade_start", Main.GRASS_FADE_START)
+		pebble_mat_shared.set_shader_parameter("fade_end", Main.GRASS_FADE_END)
 	for key in buckets:
 		var b: Dictionary = buckets[key]
 		var xforms: Array = b["xf"]
@@ -1174,6 +1266,21 @@ func region_cabin(job: Dictionary) -> void:
 			if m.stream.region_key(float(site["x"]), float(site["z"])) == key:
 				Cabin.build(self, site)
 
+# Plants the part of any corn field that falls inside this square (see corn_field.gd).
+func region_cornfield(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if not terrain.farm_near(mid.x, mid.y, 40.0):
+		return
+	var cx := floori(mid.x / float(Terrain.FARM_CELL))
+	var cz := floori(mid.y / float(Terrain.FARM_CELL))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var site := terrain.farm_site(Vector2i(cx + dx, cz + dz))
+			if not site.is_empty():
+				CornField.build_region(self, site, key)
+
 func region_glade(job: Dictionary, tries: int) -> void:
 	var mid := region_spot(job, Main.REGION_SIZE * 0.5 - 0.01)
 	var near := terrain.glade_at(mid.x, mid.y)
@@ -1223,7 +1330,7 @@ func build_flora(job: Dictionary) -> void:
 			var hidden := []
 			hidden.resize(positions.size())
 			hidden.fill(0)
-			m.stream.decor_sets.append({"mm": mm, "pos": positions, "hidden": hidden, "rect": m.stream.region_rect(key)})
+			m.stream.decor_sets.append({"mm": mm, "pos": positions, "hidden": hidden, "rect": m.stream.region_rect(key), "species": species})
 			recheck_dug_decor(m.stream.decor_sets[m.stream.decor_sets.size() - 1])
 
 # Resources sit at fixed spots. Each spot grows its resource back some time after you take it.

@@ -22,6 +22,11 @@ shader_type spatial;
 render_mode cull_disabled;
 
 uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
+uniform sampler2D wave_a : filter_linear_mipmap, repeat_enable;   // big, slow swells
+uniform sampler2D wave_b : filter_linear_mipmap, repeat_enable;   // small ripples on top
+uniform vec3 shallow_col = vec3(0.22, 0.37, 0.35);   // clear, slightly green
+uniform vec3 deep_col = vec3(0.03, 0.08, 0.10);      // dark blue-green
+uniform vec3 sky_col = vec3(0.58, 0.64, 0.68);       // soft, muted sky reflection
 varying vec3 wpos;
 
 void vertex() {
@@ -35,26 +40,47 @@ void fragment() {
 	vec4 v = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
 	v.xyz /= v.w;
 	float thick = max(0.0, (-v.z) - (-VERTEX.z));
-	float deep = 1.0 - exp(-thick * 0.55);
+	float deep = 1.0 - exp(-thick * 0.35);
 
-	// Gentle moving ripples in the surface.
+	// Ripples from two drifting noise layers, laid out in world space, so they run across the
+	// whole pool with no seams and no grid. Far away the water calms, so it doesn't shimmer.
+	float calm = 1.0 - smoothstep(25.0, 140.0, length(VERTEX));
 	vec2 p = wpos.xz;
-	float t = TIME;
-	float dx = cos(p.x * 2.1 + t * 1.3) * 0.5 + cos((p.x + p.y) * 1.3 - t * 0.9) * 0.4;
-	float dz = cos(p.y * 1.7 - t * 1.1) * 0.5 + cos((p.x - p.y) * 1.9 + t * 0.7) * 0.3;
-	vec3 n_world = normalize(vec3(dx * 0.08, 1.0, dz * 0.08));
+	vec2 na = texture(wave_a, p * 0.045 + vec2(TIME * 0.012, TIME * 0.008)).rg * 2.0 - 1.0;
+	vec2 nb = texture(wave_b, p * 0.11 + vec2(-TIME * 0.018, TIME * 0.015)).rg * 2.0 - 1.0;
+	vec2 slope = (na * 0.6 + nb * 0.4) * (0.3 * calm + 0.04);
+	vec3 n_world = normalize(vec3(slope.x, 1.0, slope.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	if (!FRONT_FACING) {
+		NORMAL = -NORMAL;   // seen from underneath
+	}
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 
-	// Shallow water is light and see-through. Deep water is dark and nearly opaque.
-	vec3 shallow = vec3(0.32, 0.65, 0.80);
-	vec3 deepc = vec3(0.02, 0.12, 0.26);
-	ALBEDO = mix(mix(shallow, deepc, deep), vec3(0.5, 0.75, 0.9), fres * 0.5);
-	ALPHA = clamp(mix(0.30, 0.96, deep) + fres * 0.15, 0.0, 0.97);
-	ROUGHNESS = 0.04;
-	SPECULAR = 0.9;
+	// Shallow water is clear. Deep water is dark and nearly opaque. At a glancing angle it reflects the sky.
+	ALBEDO = mix(mix(shallow_col, deep_col, deep), sky_col, fres * 0.55);
+	// Only the last sliver fades, so the waterline stays a clean line instead of a milky haze over the sand.
+	float shore = smoothstep(0.0, 0.12, thick);
+	ALPHA = clamp(mix(0.25, 0.93, deep) + fres * 0.2, 0.0, 0.95) * shore;
+	ROUGHNESS = 0.12;
+	SPECULAR = 0.5;
 }
 """
+
+# Seamless noise textures for the ripples, made once.
+func make_wave_tex(noise_seed: int, freq: float) -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.seed = noise_seed
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = freq
+	n.fractal_octaves = 3
+	var t := NoiseTexture2D.new()
+	t.width = 256
+	t.height = 256
+	t.seamless = true
+	t.as_normal_map = true
+	t.bump_strength = 6.0
+	t.noise = n
+	return t
 
 # ---------- Water surfaces ----------
 # Water is not a solid shape. Each body is a flat surface at its water line, drawn only
@@ -67,6 +93,8 @@ func add_water_body(p: Dictionary) -> void:
 		shader.code = WATER_SHADER
 		water_mat = ShaderMaterial.new()
 		water_mat.shader = shader
+		water_mat.set_shader_parameter("wave_a", make_wave_tex(611, 0.02))
+		water_mat.set_shader_parameter("wave_b", make_wave_tex(612, 0.035))
 	var body := MeshInstance3D.new()
 	body.material_override = water_mat
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -199,11 +227,44 @@ func rebuild_water(p: Dictionary) -> void:
 	p["cells"] = floors
 	p["level_now"] = level
 
+	# The surface covers every wet cell plus one ring of bank cells around them. The bank ring tucks
+	# under the ground, so the waterline follows the real shore instead of a staircase of squares,
+	# and the shader fades the water out where it meets the ground.
+	var surface := {}
+	for c in queue:
+		surface[c] = true
+	# On a gently sloping beach the real waterline lies well past the last whole wet square, so keep
+	# spreading over squares where the ground is still just below the water line.
+	var front: Array[Vector2i] = queue.duplicate()
+	for round_i in 6:
+		var next: Array[Vector2i] = []
+		for c in front:
+			for d in steps:
+				var nb2: Vector2i = c + d
+				if surface.has(nb2):
+					continue
+				if world.sample_density(Vector3(nb2.x, level, nb2.y)) <= 0.0 and world.sample_density(Vector3(nb2.x, level - 1.5, nb2.y)) > 0.0:
+					surface[nb2] = true
+					next.append(nb2)
+		if next.is_empty():
+			break
+		front = next
+	# Then one more ring that tucks under the ground, so the water edge is the true line where the
+	# ground meets the water and never the straight edge of a square.
+	var ring := {}
+	for c in surface:
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				var nb3 := Vector2i(c.x + dx, c.y + dz)
+				if not surface.has(nb3):
+					ring[nb3] = true
+	for c in ring:
+		surface[c] = true
+
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var idx := PackedInt32Array()
-	for c in queue:
-		# The top surface.
+	for c in surface:
 		var b0 := verts.size()
 		verts.append(Vector3(c.x - 0.5, level, c.y - 0.5))
 		verts.append(Vector3(c.x + 0.5, level, c.y - 0.5))
@@ -213,8 +274,12 @@ func rebuild_water(p: Dictionary) -> void:
 			norms.append(Vector3.UP)
 		idx.append_array([b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3])
 
-		# A wall down to the ground wherever the water meets a solid bank. These show
-		# in any cutaway, so the pool reads as a body of water and not a thin sheet.
+	# Underground pockets keep a wall down to the ground where the water meets rock, so a
+	# pocket you dig into reads as a body of water. Surface pools, lakes and the river skip
+	# the walls: they poked up through the banks as pale jagged edges.
+	for c in queue:
+		if p.get("kind", "") != "pocket":
+			break
 		var f: float = floors[c]
 		for dir in steps:
 			var nb: Vector2i = c + dir
