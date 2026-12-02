@@ -15,6 +15,7 @@ render_mode cull_disabled;
 global uniform vec3 ant_pos;
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform bool use_vertex_color = false;
+uniform bool srgb_vertex = false;   // vertex colours written as normal (sRGB) colours, so turn them into linear light
 uniform bool radial_normals = false;   // leaves lit as one soft ball: the same normal on both faces
 uniform float base_y = 0.0;        // the lowest point of the mesh, which never moves
 uniform float mesh_height = 2.0;   // how tall the mesh is, in its own units
@@ -36,6 +37,9 @@ float hash21(vec2 p) {
 
 void vertex() {
 	vcol = COLOR.rgb;
+	if (srgb_vertex) {
+		vcol = mix(pow((vcol + vec3(0.055)) / vec3(1.055), vec3(2.4)), vcol / vec3(12.92), lessThan(vcol, vec3(0.04045)));
+	}
 	vec3 origin = MODEL_MATRIX[3].xyz;
 	dist = length(origin - INV_VIEW_MATRIX[3].xyz);
 
@@ -92,7 +96,7 @@ static func get_shader() -> Shader:
 
 # How tall each swaying wildflower kind is, so the bend can be spread over its height.
 # Kinds not listed here use 1.6.
-const FLORA_HEIGHT := {2: 2.4, 5: 2.6, 6: 3.0, 9: 1.8, 18: 1.3, 19: 0.7, 20: 2.0, 21: 2.0, 22: 1.5, 26: 1.7, 27: 2.6}
+const FLORA_HEIGHT := {0: 1.4, 1: 1.45, 2: 2.4, 3: 1.1, 4: 2.1, 5: 2.6, 6: 2.8, 9: 1.4, 11: 0.3, 18: 1.0, 19: 0.6, 20: 2.0, 21: 2.0, 22: 1.7, 26: 1.7, 27: 2.6}
 # Flora kinds that move. The rest (cacti, mushrooms, moss, litter, twigs, acorns) are rigid.
 const FLORA_SWAYS := [0, 1, 2, 3, 4, 5, 6, 9, 11, 18, 19, 20, 21, 22, 26, 27]
 # Bushes and shrubs rustle gently; flowers and reeds bend further.
@@ -106,6 +110,7 @@ static func flora_material(id: int, fade_near: float, fade_far: float) -> Shader
 	var mat := ShaderMaterial.new()
 	mat.shader = get_shader()
 	mat.set_shader_parameter("use_vertex_color", true)
+	mat.set_shader_parameter("srgb_vertex", true)
 	mat.set_shader_parameter("base_y", 0.0)
 	mat.set_shader_parameter("mesh_height", float(FLORA_HEIGHT.get(id, 1.6)))
 	var bush := BUSHES.has(id)

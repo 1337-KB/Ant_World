@@ -30,39 +30,16 @@ static var chosen := 0         # which crop you plant next
 # ---------- Visual ----------
 
 static func build_visual(p: Placeable, size: Vector3) -> void:
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.45, 0.3, 0.16)
-	wood.roughness = 0.9
+	# A log raised bed full of tilled soil (furniture_model.gd). The soil darkens when it is watered.
 	var soil := StandardMaterial3D.new()
 	soil.albedo_color = Color(0.2, 0.13, 0.08)
+	soil.vertex_color_use_as_albedo = true
+	soil.vertex_color_is_srgb = true
 	soil.roughness = 1.0
 	p.farm_soil_mat = soil
-	var base := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(size.x, size.y * 0.8, size.z)
-	base.mesh = bm
-	base.material_override = soil
-	base.position.y = -size.y * 0.1
-	p.add_child(base)
-	var t := size.y * 0.16
-	for s in [Vector3(0, 0, size.z * 0.5 - t * 0.5), Vector3(0, 0, -size.z * 0.5 + t * 0.5)]:
-		var rail := MeshInstance3D.new()
-		var rm := BoxMesh.new()
-		rm.size = Vector3(size.x, size.y * 0.5, t)
-		rail.mesh = rm
-		rail.material_override = wood
-		rail.position = Vector3(s.x, size.y * 0.15, s.z)
-		p.add_child(rail)
-	for s in [Vector3(size.x * 0.5 - t * 0.5, 0, 0), Vector3(-size.x * 0.5 + t * 0.5, 0, 0)]:
-		var rail := MeshInstance3D.new()
-		var rm := BoxMesh.new()
-		rm.size = Vector3(t, size.y * 0.5, size.z - t * 2.0)
-		rail.mesh = rm
-		rail.material_override = wood
-		rail.position = Vector3(s.x, size.y * 0.15, 0)
-		p.add_child(rail)
+	var top := FurnitureModel.build_bed(p, size, soil)
 	p.crop_node = Node3D.new()
-	p.crop_node.position.y = size.y * 0.3
+	p.crop_node.position.y = top
 	p.add_child(p.crop_node)
 	p.farm_label = Label3D.new()
 	p.farm_label.font_size = 36
@@ -90,7 +67,7 @@ static func refresh_visual(p: Placeable) -> void:
 	for c in p.crop_node.get_children():
 		c.queue_free()
 	var wet := p.farm_water > 0.0
-	p.farm_soil_mat.albedo_color = Color(0.13, 0.09, 0.06) if wet else Color(0.27, 0.18, 0.1)
+	p.farm_soil_mat.albedo_color = Color(0.3, 0.22, 0.17) if wet else Color(0.62, 0.48, 0.36)   # times the soil's own colour
 	if p.crop == "":
 		p.farm_label.text = "Empty bed"
 		return

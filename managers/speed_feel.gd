@@ -1,0 +1,311 @@
+class_name SpeedFeel
+extends Node
+## Makes speed feel fast without changing how fast you really go:
+## - the camera's view widens as you speed up (sprint, dash, spring grass, gliding, rafting)
+## - a gentle footstep bob while you walk and run, and a dip when you land hard
+## - dust kicked up behind you when you sprint or dash, coloured by the ground
+## - grass blades flicking past the camera when you run through grassy land
+## - thin wind streaks rushing past when you fly or race along
+## - a wind sound that rises and brightens with speed
+## Speed is measured from how far the ant really moved, so every way of travelling counts.
+
+const ENABLED := true
+const BOB := true              # false: no footstep bob (if it makes you queasy)
+const FOV_KICK := 14.0         # extra degrees of view at full speed (a sprint gets about 6)
+const DASH_KICK := 5.0         # extra degrees during a dash
+const FOV_RATE := 4.0          # how quickly the view widens and settles
+const FAST_FROM := 5.0         # below this speed nothing changes (walking speed is about 6)
+const FAST_AT := 22.0          # at this speed every effect is at full strength
+const BOB_HEIGHT := 0.035      # how far the camera bobs while walking (more when sprinting)
+const BOB_STEP := 1.15         # bob cycles per unit walked
+const WIND_VOLUME := 0.32      # loudest the wind gets
+const MIX_RATE := 22050.0
+
+# Dust colour by biome: forest, desert, highlands, tundra, swamp, savanna, plains.
+const DUST := [Color(0.42, 0.33, 0.22), Color(0.86, 0.74, 0.52), Color(0.6, 0.58, 0.55), Color(0.93, 0.95, 0.98), Color(0.3, 0.27, 0.18), Color(0.7, 0.45, 0.3), Color(0.55, 0.45, 0.3)]
+const SOIL := Color(0.36, 0.26, 0.17)
+const GRASSY := [0, 5, 6]       # biomes with grass to brush through (forest, savanna, plains)
+
+var m: Main
+var ant: Ant
+var cam: Camera3D
+var base_fov := 75.0
+var speed := 0.0               # smoothed real speed, units per second
+var fast := 0.0                # 0 at walking pace, 1 at full speed
+var last_pos := Vector3.ZERO
+var phase := 0.0
+var dip := 0.0                 # the landing dip, easing back to 0
+var was_attached := true
+var fall_speed := 0.0
+var dust: CPUParticles3D
+var streaks: CPUParticles3D
+var blades: CPUParticles3D
+var wind: AudioStreamPlayer
+var wind_play: AudioStreamGeneratorPlayback
+var noise_lp := 0.0            # the wind noise, low-passed
+var noise_lp2 := 0.0
+var gust := 0.0
+var gust_t := 0.0
+var wind_amp := 0.0
+
+func setup(main: Main) -> void:
+	m = main
+	ant = m.ant
+	cam = ant.camera
+	base_fov = cam.fov
+	last_pos = ant.global_position
+	if not ENABLED:
+		return
+	dust = make_dust()
+	m.add_child(dust)
+	streaks = make_streaks()
+	cam.add_child(streaks)
+	blades = make_blades()
+	cam.add_child(blades)
+	make_wind()
+
+func _process(delta: float) -> void:
+	if not ENABLED or delta <= 0.0:
+		return
+	# Real speed from how far the ant moved. A jump of more than 30 units in one frame is a teleport.
+	var p := ant.global_position
+	var moved := p.distance_to(last_pos)
+	last_pos = p
+	var now := 0.0 if moved > 30.0 else moved / delta
+	speed = lerpf(speed, now, minf(1.0, 8.0 * delta))
+	fast = clampf((speed - FAST_FROM) / (FAST_AT - FAST_FROM), 0.0, 1.0)
+	var dashing := ant.dash_time > 0.0
+	var grounded := ant.attached and not ant.swimming and ant.riding == null
+	var open: float = m.atmos.openness
+	var biome: int = m.atmos.current_biome
+
+	# The view widens with speed (eased, so it never snaps).
+	var want_fov := base_fov + FOV_KICK * fast + (DASH_KICK if dashing else 0.0)
+	cam.fov = lerpf(cam.fov, want_fov, minf(1.0, FOV_RATE * delta))
+
+	# Footstep bob, tied to distance walked so it keeps time with the legs. A hard landing dips the view.
+	var bob_amp := 0.0
+	if BOB and grounded and not dashing and now > 0.5:
+		phase += moved * BOB_STEP * TAU
+		bob_amp = BOB_HEIGHT * (1.6 if ant.sprinting else 1.0)
+	if not ant.attached and not ant.swimming:
+		fall_speed = maxf(0.0, -ant.velocity.y)
+	if ant.attached and not was_attached:
+		if fall_speed > 7.0:
+			dip = -clampf(fall_speed * 0.012, 0.0, 0.22)
+			if grounded:
+				dust_burst(p, biome, open)
+		fall_speed = 0.0
+	was_attached = ant.attached
+	dip = lerpf(dip, 0.0, minf(1.0, 7.0 * delta))
+	cam.v_offset = lerpf(cam.v_offset, absf(sin(phase)) * bob_amp * 2.0 - bob_amp + dip, minf(1.0, 14.0 * delta))
+	cam.h_offset = lerpf(cam.h_offset, sin(phase * 0.5) * bob_amp * 0.6, minf(1.0, 14.0 * delta))
+
+	# Dust behind your feet when you sprint or dash on the ground.
+	var dusty := grounded and (ant.sprinting or dashing) and now > 3.0
+	dust.emitting = dusty
+	if dusty:
+		dust.global_position = p + ant.global_transform.basis.z * 0.3 + ant.global_transform.basis.y * 0.1   # just behind your feet
+		dust.color = dust_colour(biome, open)
+
+	# Grass blades flicking past when you run through grassy land in the open.
+	var grassy := grounded and GRASSY.has(biome) and open > 0.6 and fast > 0.2
+	blades.emitting = grassy
+	blades.initial_velocity_min = 8.0 + speed * 0.9
+	blades.initial_velocity_max = 12.0 + speed * 1.2
+
+	# Wind streaks rushing past when you are really moving: flung, gliding, dashing, rafting fast.
+	var streaky := fast > 0.5 and open > 0.3
+	streaks.emitting = streaky
+	streaks.initial_velocity_min = 18.0 + speed * 1.2
+	streaks.initial_velocity_max = 24.0 + speed * 1.6
+	var sc := streaks.color
+	sc.a = clampf((fast - 0.5) * 1.1, 0.0, 0.45)
+	streaks.color = sc
+
+	update_wind(delta, open, grounded)
+
+func dust_colour(biome: int, open: float) -> Color:
+	var c: Color = DUST[clampi(biome, 0, 6)]
+	if open < 0.4:
+		c = SOIL   # underground, it is your own tunnel soil
+	return c
+
+func dust_burst(at: Vector3, biome: int, open: float) -> void:
+	var b := make_dust()
+	b.one_shot = true
+	b.amount = 14
+	b.explosiveness = 0.9
+	b.spread = 90.0
+	b.direction = Vector3.UP
+	b.initial_velocity_min = 1.5
+	b.initial_velocity_max = 3.5
+	b.color = dust_colour(biome, open)
+	m.add_child(b)
+	b.global_position = at + Vector3(0, 0.1, 0)
+	b.emitting = true
+	get_tree().create_timer(1.5).timeout.connect(b.queue_free)
+
+# ---- The particle makers ----
+
+static func soft_dot() -> Texture2D:
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 1))
+	g.set_color(1, Color(1, 1, 1, 0))
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.5)
+	t.fill_to = Vector2(1.0, 0.5)
+	t.width = 32
+	t.height = 32
+	return t
+
+func make_dust() -> CPUParticles3D:
+	var d := CPUParticles3D.new()
+	d.amount = 28
+	d.lifetime = 0.8
+	d.local_coords = false
+	d.emitting = false
+	d.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	d.emission_sphere_radius = 0.25
+	d.direction = Vector3(0, 1, 0)
+	d.spread = 60.0
+	d.initial_velocity_min = 0.6
+	d.initial_velocity_max = 1.6
+	d.gravity = Vector3(0, -1.2, 0)
+	d.damping_min = 1.5
+	d.damping_max = 2.5
+	d.scale_amount_min = 0.6
+	d.scale_amount_max = 1.2
+	var grow := Curve.new()
+	grow.add_point(Vector2(0, 0.4))
+	grow.add_point(Vector2(1, 1.6))
+	d.scale_amount_curve = grow
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1, 1, 1, 0.55))
+	fade.set_color(1, Color(1, 1, 1, 0))
+	d.color_ramp = fade
+	var q := QuadMesh.new()
+	q.size = Vector2(0.6, 0.6)
+	var mat := StandardMaterial3D.new()
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_texture = soft_dot()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.disable_receive_shadows = true
+	q.material = mat
+	d.mesh = q
+	d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return d
+
+# Points round the edge of the view (in front of the camera), so nothing crosses the middle of the screen.
+static func edge_points(n: int, sd: int) -> PackedVector3Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = sd
+	var pts := PackedVector3Array()
+	while pts.size() < n:
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(1.4, 2.8)
+		var v := Vector3(cos(a) * r * 1.4, sin(a) * r, -rng.randf_range(5.0, 9.0))
+		pts.append(v)
+	return pts
+
+func make_streaks() -> CPUParticles3D:
+	var s := CPUParticles3D.new()
+	s.amount = 40
+	s.lifetime = 0.35
+	s.local_coords = true
+	s.emitting = false
+	s.emission_shape = CPUParticles3D.EMISSION_SHAPE_POINTS
+	s.emission_points = edge_points(64, 11)
+	s.direction = Vector3(0, 0, 1)
+	s.spread = 4.0
+	s.gravity = Vector3.ZERO
+	s.particle_flag_align_y = true
+	s.color = Color(1, 1, 1, 0.0)
+	var b := BoxMesh.new()
+	b.size = Vector3(0.012, 0.9, 0.012)
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.no_depth_test = false
+	b.material = mat
+	s.mesh = b
+	s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return s
+
+func make_blades() -> CPUParticles3D:
+	var s := CPUParticles3D.new()
+	s.amount = 18
+	s.lifetime = 0.45
+	s.local_coords = true
+	s.emitting = false
+	s.emission_shape = CPUParticles3D.EMISSION_SHAPE_POINTS
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 23
+	var pts := PackedVector3Array()
+	for i in 48:   # low on both sides of the view, where grass would brush past
+		var side := -1.0 if i % 2 == 0 else 1.0
+		pts.append(Vector3(side * rng.randf_range(1.0, 2.2), rng.randf_range(-1.3, -0.4), -rng.randf_range(3.0, 6.0)))
+	s.emission_points = pts
+	s.direction = Vector3(0, 0.15, 1)
+	s.spread = 8.0
+	s.gravity = Vector3.ZERO
+	s.particle_flag_align_y = true
+	var cols := Gradient.new()
+	cols.set_color(0, Color(0.36, 0.5, 0.18))
+	cols.set_color(1, Color(0.6, 0.64, 0.3))
+	s.color_initial_ramp = cols
+	s.angle_min = -20.0
+	s.angle_max = 20.0
+	var b := BoxMesh.new()
+	b.size = Vector3(0.07, 1.0, 0.012)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.8
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	b.material = mat
+	s.mesh = b
+	s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return s
+
+# ---- Wind ----
+
+func make_wind() -> void:
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = MIX_RATE
+	gen.buffer_length = 0.2
+	wind = AudioStreamPlayer.new()
+	wind.stream = gen
+	wind.volume_db = 0.0
+	add_child(wind)
+	wind.play()
+	wind_play = wind.get_stream_playback() as AudioStreamGeneratorPlayback
+
+# Filtered noise: low and soft when slow, louder and brighter as you speed up, with slow gusts.
+func update_wind(delta: float, open: float, grounded: bool) -> void:
+	if wind_play == null:
+		return
+	var air := 1.0 if not grounded else 0.75
+	var target := WIND_VOLUME * pow(fast, 1.4) * air * lerpf(0.25, 1.0, open)
+	gust_t += delta
+	var n := wind_play.get_frames_available()
+	if n <= 0:
+		return
+	var cutoff := lerpf(180.0, 1500.0, fast)
+	var a := 1.0 - exp(-TAU * cutoff / MIX_RATE)
+	var buf := PackedVector2Array()
+	buf.resize(n)
+	var step := 1.0 / MIX_RATE
+	for i in n:
+		wind_amp += (target - wind_amp) * 0.0004
+		gust = 0.7 + 0.3 * sin(gust_t * 1.3 + float(i) * step * 1.3) * sin(gust_t * 0.37)
+		var w := randf() * 2.0 - 1.0
+		noise_lp += (w - noise_lp) * a
+		noise_lp2 += (noise_lp - noise_lp2) * a
+		var s := noise_lp2 * 3.0 * wind_amp * gust
+		buf[i] = Vector2(s, s * 0.92)
+	wind_play.push_buffer(buf)

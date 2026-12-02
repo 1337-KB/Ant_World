@@ -1,14 +1,15 @@
 class_name Flora
 extends RefCounted
 
-# Wildflowers, cacti, moss and mushrooms. Each kind is one small mesh, built here from simple
-# shapes with the colours baked into the vertices, so a whole meadow of one kind is a single
-# cheap draw. Which kinds grow where depends on the biome (see WEIGHTS).
+# Wildflowers, cacti, moss and mushrooms. Each kind is one small mesh with the colours baked into the
+# vertices, so a whole meadow of one kind is a single cheap draw. Which kinds grow where depends on the
+# biome (see WEIGHTS). Most kinds are modelled on real species in flora_models.gd; the lupine, red hot
+# poker, small cacti and the leaf-card bushes are still built here.
 #
 # Sizes are for an ant: a flower is a bit taller than you, a mushroom cap is about your length.
 
 const NAMES := [
-	"daisy", "poppy", "lupine", "buttercup", "pink bloom", "red hot poker", "cattail",
+	"daisy", "poppy", "lupine", "buttercup", "coneflower", "red hot poker", "cattail",
 	"barrel cactus", "saguaro", "desert bloom", "moss", "saxifrage",
 	"fly agaric", "porcini", "parasol", "mushroom cluster", "chanterelle", "glow mushroom",
 	"fern", "clover", "bush", "dry shrub", "dandelion", "leaf litter", "twigs", "acorn", "snow tussock",
@@ -86,6 +87,7 @@ static func make_material(id: int, fade_near: float, fade_far: float) -> Materia
 		return PlantSway.flora_material(id, fade_near, fade_far)   # moves in the wind
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true   # vertex colours are written as normal (sRGB) colours
 	m.roughness = 0.85
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
@@ -299,7 +301,7 @@ static func lathe(b: Builder, pos: Vector3, pts: Array, seg: int = 20) -> void:
 			var b0 := first + i * seg + (j + 1) % seg
 			var c0 := a0 + seg
 			var d0 := b0 + seg
-			b.idx.append_array([a0, c0, b0, b0, c0, d0])
+			b.idx.append_array([a0, b0, c0, b0, d0, c0])   # clockwise seen from outside, so the front face (and its lighting) points outward
 
 # A mushroom: a stem that swells at the foot and narrows under the cap, and a smooth domed cap with a darker
 # gilled underside and a lighter top. `flat` is how squat the cap is; `stem_r` the stem's thickness.
@@ -329,6 +331,9 @@ static func mushroom(b: Builder, pos: Vector3, h: float, cap_r: float, stem_colo
 
 static func build(id: int) -> ArrayMesh:
 	var b := Builder.new()
+	if FloraModels.has(id):
+		FloraModels.build(b, id)
+		return b.build()
 	var green := Color(0.25, 0.5, 0.18)
 	var dark_green := Color(0.2, 0.42, 0.16)
 	match id:
@@ -475,8 +480,8 @@ static func build(id: int) -> ArrayMesh:
 			for i in 7:
 				var a18 := float(i) * TAU / 7.0 + 0.3
 				var flen := 1.0 + 0.2 * float(i % 2)
-				var c18 := Color(0.14, 0.44, 0.17) if i % 2 == 0 else Color(0.2, 0.52, 0.22)
-				frond(b, Vector3(0, 0.05, 0), Vector3(cos(a18), 0, sin(a18)), flen, 0.85, 0.9, c18, c18.lightened(0.18), 6)
+				var c18 := Color(0.07, 0.3, 0.09) if i % 2 == 0 else Color(0.1, 0.36, 0.12)   # deep greens: pale ones bleach out in strong sun
+				frond(b, Vector3(0, 0.05, 0), Vector3(cos(a18), 0, sin(a18)), flen, 0.85, 0.9, c18, c18.lightened(0.1), 6)
 		19:  # clover: low trefoil leaves with round fluffy flower heads
 			for i in 6:
 				var a19 := float(i) * 1.1

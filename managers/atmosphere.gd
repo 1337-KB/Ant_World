@@ -73,6 +73,7 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 	var low_sun := 1.0 - smoothstep(0.0, 0.4, absf(h))
 	var morning := 1.0 if cos(phase) > 0.0 else 0.3
 	var target := low_sun * morning * float(MIST_BY_BIOME[clampi(current_biome, 0, 6)]) * openness
+	target = maxf(target, Woodlands.light_here.a * 0.6 * openness)   # some woods are misty all day (woodlands.gd)
 	mist_now = lerpf(mist_now, target, minf(1.0, delta * 0.5))
 	if "fog_depth_end" in env:
 		env.set("fog_depth_end", lerpf(m.content.FOG_FULL_AT, m.content.FOG_FULL_AT * 0.4, mist_now))
@@ -104,8 +105,8 @@ func update_daynight(delta: float) -> void:
 	env.fog_light_color = horizon * biome_tint
 	m.sky_life.moon_dir = moon.global_transform.basis.z
 	m.sky_life.update(delta, m.ant.camera.global_position, horizon * biome_tint, day, warm, current_biome, openness)
-	env.ambient_light_energy = lerpf(0.34, 0.6, day)
-	env.ambient_light_color = Color(0.3, 0.4, 0.7).lerp(Color(0.82, 0.82, 0.78), day)   # neutral by day, so shade stays grey, not blue
+	env.ambient_light_energy = lerpf(0.34, 0.42, day)   # lower fill by day so shadows read as shadows
+	env.ambient_light_color = Color(0.3, 0.4, 0.7).lerp(Color(0.74, 0.79, 0.84), day)   # near neutral by day, with a faint sky cool, so shade stays grey, not blue
 	# Over snow the shade is blue, as the white ground bounces the sky's light back. It eases in and out as you cross the biome edge.
 	snow_blue = move_toward(snow_blue, 1.0 if current_biome == 3 else 0.0, delta * 0.4)
 	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.55, 0.7, 1.0), 0.5 * snow_blue * day)
@@ -114,7 +115,7 @@ func update_daynight(delta: float) -> void:
 	# swing from the west in the morning to the east in the evening. The moon is always opposite the sun.
 	var sun_pos := Vector3(cos(phase), sin(phase), 0.3 * sin(phase)).normalized()
 	sun.basis = Basis.looking_at(-sun_pos, Vector3.UP)
-	sun.light_energy = 1.15 * smoothstep(-0.04, 0.15, h)   # the sun is already strong a little after sunrise
+	sun.light_energy = 1.5 * smoothstep(-0.04, 0.15, h)   # the sun is already strong a little after sunrise
 	update_mist(delta, h, phase)
 	sun.light_color = Color(1.0, 0.95, 0.85).lerp(Color(1.0, 0.6, 0.3), warm) * biome_tint
 	sun.shadow_enabled = h > 0.02
@@ -155,6 +156,9 @@ func update_biome(delta: float) -> void:
 		mix += (Main.BIOME_TINT[i + 1] as Color) * w[i]
 		rest -= w[i]
 	biome_tint_target = mix + (Main.BIOME_TINT[0] as Color) * maxf(rest, 0.0)
+	# Each woodland has its own light: golden in the maples, cool green shade under the redwoods (woodlands.gd).
+	Woodlands.light_here = Woodlands.light_at(m.ant.global_position.x, m.ant.global_position.z)
+	biome_tint_target *= Color(Woodlands.light_here.r * 2.0, Woodlands.light_here.g * 2.0, Woodlands.light_here.b * 2.0)
 	var b := m.terrain.biome_at(m.ant.global_position.x, m.ant.global_position.z)
 	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b]
 	m.ant.sprint_cost_mult = Main.BIOME_SPRINT_COST[b]

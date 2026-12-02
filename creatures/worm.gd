@@ -47,6 +47,7 @@ var state_time := 0.0
 var bite_cd := 0.5
 var segs: Array = []           # each: {"node": Node3D, "z": float}
 var head: Node3D
+var kit: WormModel            # builds the body and moves the jaws
 var move_cd := 4.0
 var wave: MeshInstance3D
 var wave_r := 0.0
@@ -72,34 +73,22 @@ func loot_kind() -> String:
 	return "sugar"
 
 func build_model() -> void:
-	var skin := make_mat(Color(0.78, 0.5, 0.48), 0.55)
-	var band := make_mat(Color(0.6, 0.36, 0.36), 0.6)
-	var mouth := make_mat(Color(0.25, 0.07, 0.08), 0.5)
-	var tooth := make_mat(Color(0.95, 0.92, 0.8), 0.4)
+	# A giant earthworm-like tunnel worm (see models/worm_model.gd).
 	body_root = Node3D.new()
 	add_child(body_root)
-
-	# The head: a rounded front with a dark mouth ringed by teeth.
+	kit = WormModel.new()
 	head = Node3D.new()
 	head.position = Vector3(0, 0.6, -0.2)
 	body_root.add_child(head)
-	add_blob(skin, Vector3(1.2, 1.0, 1.3), Vector3.ZERO, head)
-	add_blob(mouth, Vector3(0.7, 0.6, 0.35), Vector3(0, -0.05, -0.55), head)
-	for k in 6:
-		var a := float(k) / 6.0 * TAU
-		var tip := Vector3(cos(a) * 0.3, sin(a) * 0.26 - 0.05, -0.75)
-		var root := Vector3(cos(a) * 0.34, sin(a) * 0.3 - 0.05, -0.55)
-		head.add_child(make_segment(root, tip, 0.045, tooth))
-
-	# Ring-shaped segments behind it that get a little thinner toward the tail.
+	kit.build_head(head)
 	for i in SEGMENTS:
 		var node := Node3D.new()
 		var z := 0.7 + float(i) * SEG_SPACING
 		node.position = Vector3(0, 0.55, z)
 		body_root.add_child(node)
-		var taper := 1.0 - 0.07 * float(i)
-		add_blob(skin if i % 2 == 0 else band, Vector3(1.1 * taper, 0.9 * taper, 1.0), Vector3.ZERO, node)
+		kit.build_segment(node, i, SEGMENTS)
 		segs.append({"node": node, "z": z})
+	BugParts.end()
 
 # Underground it cannot be hurt, and it takes extra damage while stunned after a move.
 func take_damage(amount: float) -> void:
@@ -334,3 +323,4 @@ func animate(delta: float) -> void:
 		lunge = maxf(0.0, sin(phase * PI * 2.0)) * 0.3
 	head.rotation.x = bite_rear
 	head.position.z = -0.2 - lunge
+	kit.animate_jaws(clampf(lunge / 0.3 + (0.6 if state == State.EMERGE else 0.0), 0.0, 1.0), time)

@@ -118,10 +118,10 @@ static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float
 	var dir := d / len
 	var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
 	b.add(cm, Transform3D(Basis(q), (a + to) * 0.5), color)
-	# Thick limbs are solid, so the ant can stand and walk on them. The thin twigs are not, to keep physics cheap.
+	# Limbs thicker than shape_min_r are solid, so the ant can stand and walk on them. Only the thinnest twigs are not, to keep physics cheap.
 	if shape_on and b == shape_wood and maxf(r0, r1) >= shape_min_r:
 		var sh := CylinderShape3D.new()
-		sh.radius = (r0 + r1) * 0.5 * 1.05
+		sh.radius = maxf((r0 + r1) * 0.5 * 1.05, 0.3)   # thin branches get a slightly fatter collider so you cannot slip through
 		sh.height = len
 		shape_list.append([sh, Transform3D(Basis(q), (a + to) * 0.5)])
 
@@ -200,7 +200,7 @@ static func make(rng: RandomNumberGenerator) -> Dictionary:
 	var wb := Flora.Builder.new()   # trunk and limbs
 	var lb := Flora.Builder.new()   # leaves
 	var shapes: Array = []
-	start_shapes(shapes, wb, 0.55)
+	start_shapes(shapes, wb, 0.25)
 	var bark_c := Color(0.26, 0.18, 0.11).lerp(Color(0.22, 0.15, 0.10), rng.randf())
 
 	# The crown is an egg: wide, and reaching from just above the fork to the top.

@@ -24,7 +24,8 @@ var state := State.GUARD
 var bite_cd := 0.0
 var fade_after := -1.0
 var head: Node3D
-var legs: Array = []
+var model: TermiteModel
+var last_pos := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 70.0
@@ -45,30 +46,18 @@ func on_hurt() -> void:
 	if state == State.GUARD or state == State.RETURN:
 		state = State.CHASE
 
+const MODEL_SCALE := 1.55   # the termite body (see termite_model.gd) at this size is about 3.5 units long with its jaws
+
 func build_model() -> void:
-	var skin := make_mat(Color(0.9, 0.84, 0.66), 0.7)
-	var head_mat := make_mat(Color(0.78, 0.35, 0.08), 0.4, 0.15)
-	var dark := make_mat(Color(0.2, 0.12, 0.07), 0.5)
 	body_root = Node3D.new()
 	add_child(body_root)
-	add_blob(skin, Vector3(1.0, 0.8, 1.2), Vector3(0, 0.7, 0.65))      # abdomen
-	add_blob(skin, Vector3(0.85, 0.7, 0.8), Vector3(0, 0.7, -0.15))    # thorax
-	head = Node3D.new()
-	head.position = Vector3(0, 0.75, -0.95)
-	body_root.add_child(head)
-	add_blob(head_mat, Vector3(0.85, 0.65, 1.15), Vector3.ZERO, head)  # the big armored head
-	for side in [-1.0, 1.0]:
-		# Long crossed jaws.
-		head.add_child(make_segment(Vector3(side * 0.22, -0.05, -0.5), Vector3(side * -0.1, -0.1, -1.3), 0.09, dark))
-		add_blob(dark, Vector3(0.1, 0.1, 0.1), Vector3(side * 0.28, 0.15, -0.35), head)
-	for i in 3:
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.4, 0.55, -0.4 + i * 0.5)
-			pivot.add_child(make_segment(Vector3.ZERO, Vector3(side * 0.6, -0.05, 0.0), 0.06, dark))
-			pivot.add_child(make_segment(Vector3(side * 0.6, -0.05, 0.0), Vector3(side * 0.85, -0.55, 0.0), 0.05, dark))
-			body_root.add_child(pivot)
-			legs.append({"node": pivot, "side": side, "phase": float(i) * 2.1 + (0.0 if side > 0.0 else PI)})
+	model = TermiteModel.new()
+	model.caste = TermiteModel.SOLDIER
+	model.scale = Vector3.ONE * MODEL_SCALE
+	model.position = Vector3(0, -TermiteModel.GROUND * MODEL_SCALE, 0)   # feet on the creature's ground
+	body_root.add_child(model)
+	head = model.head_pivot
+	last_pos = global_position
 
 func think(delta: float, to_ant: Vector3, dist: float) -> void:
 	bite_cd -= delta
@@ -126,14 +115,11 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				state = State.CHASE
 
 func animate(delta: float) -> void:
-	if moving:
-		walk_phase += delta * (13.0 if state == State.CHASE or state == State.RETURN else 7.0)
-	for leg in legs:
-		var node: Node3D = leg["node"]
-		var swing := sin(walk_phase + float(leg["phase"])) * 0.3 if moving else 0.0
-		node.rotation.y = swing * float(leg["side"])
-	# The head jerks forward with each bite.
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	last_pos = global_position
+	# The head jerks forward with each bite, jaws wide.
 	var lunge := 0.0
 	if state == State.ATTACK:
 		lunge = maxf(0.0, 1.0 - absf(bite_cd / BITE_INTERVAL * 2.0 - 1.0)) * 0.35
-	head.position.z = -0.95 - lunge
+	model.lunge = lunge / MODEL_SCALE
+	model.animate(delta, speed / (MODEL_SCALE * size))

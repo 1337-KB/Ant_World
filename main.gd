@@ -216,6 +216,8 @@ void fragment() {
 
 var world := World.new()
 var terrain := Terrain.new()   # ground, biomes, caves, lakes: see terrain.gd
+var perf := PerfMonitor.new()   # F3 timing panel: see perf_monitor.gd
+var hill_grass := HillGrass.new()   # real grass blades on the plains hills: see hill_grass.gd
 var content := Content.new()   # trees, flora, pickups, cave contents: see content.gd
 var compass := Compass.new()   # the compass strip at the top of the screen: see compass.gd
 var progression := Progression.new()   # tiers and goals: see progression.gd
@@ -223,6 +225,14 @@ var save := SaveGame.new()   # saving and loading: see save_game.gd
 var debug := DebugTools.new()   # test teleports (backslash key) and printouts: see debug_tools.gd
 var stream := Streaming.new()   # loading, meshing and forgetting the world: see streaming.gd
 var disasters := Disasters.new()   # rockfall and other events: see disasters.gd
+var raids := Raids.new()   # night raids on your colony: see raids.gd
+var springs: Springs       # spring grass blades that fling the ant: see springs.gd
+var travel: Travel         # seed gliding, finds along the way, rain and hawks: see travel.gd
+var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
+var scent: Scent           # [Z] to smell what is nearby: see scent.gd
+var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
+var rides: CreatureRides   # riding a tired beetle or a dazed dragonfly: see creature_rides.gd
+var speed_feel: SpeedFeel   # makes speed feel fast: wider view, footstep bob, dust, wind: see speed_feel.gd
 var dig := Digging.new()   # digging, filling, smoothing: see digging.gd
 var targeting := Targeting.new()   # lock-on for fights: see targeting.gd
 var abilities := Abilities.new()   # acid spray, classes, rocks, fire: see abilities.gd
@@ -271,9 +281,12 @@ func _ready() -> void:
 	targeting.setup(self)
 	dig.setup(self)
 	disasters.setup(self)
+	raids.setup(self)
 	water.setup(self)
 	terrain.setup(self)
 	content.setup(self)
+	hill_grass.setup(self)
+	perf.setup(self)
 	save.setup(self)
 	progression.setup(self)
 	add_child(progression)
@@ -299,6 +312,28 @@ func _ready() -> void:
 	pheromone = Pheromone.new()
 	pheromone.ant = ant
 	add_child(pheromone)
+	springs = Springs.new()
+	springs.setup(self)
+	add_child(springs)
+	travel = Travel.new()
+	add_child(travel)
+	travel.setup(self)
+	gathering = Gathering.new()
+	add_child(gathering)
+	gathering.setup(self)
+	scent = Scent.new()
+	add_child(scent)
+	scent.setup(self)
+	rafting = Rafting.new()
+	add_child(rafting)
+	rafting.setup(self)
+	rides = CreatureRides.new()
+	add_child(rides)
+	rides.setup(self)
+	speed_feel = SpeedFeel.new()
+	add_child(speed_feel)
+	speed_feel.setup(self)
+	Woodlands.setup(self)   # each woodland's own ground, grass and light (woodlands.gd)
 	hiding = Hiding.new()
 	hiding.setup(self, ant)
 	add_child(hiding)
@@ -322,6 +357,7 @@ func _ready() -> void:
 	if save.has_save:
 		save.restore_ant()
 		save.restore_map()
+	Trees.warm(["oak", "spruce"])   # the forest trees, built now so they do not cause hitches later
 	stream.preload_world(ant.global_position if save.has_save else Vector3(2, SURFACE_BASE, 8))   # build the ground around you before the game opens
 
 	crafting = Crafting.new()
@@ -380,22 +416,57 @@ func _process(delta: float) -> void:
 	abilities.handle_spray(delta)
 	abilities.handle_fire(delta)
 	stream.stream_world(delta)
+	var t_grass := perf.mark()
+	hill_grass.update(delta)
+	perf.add("grass", t_grass)
 	disasters.update(delta)
+	raids.update(delta)
 	atmos.update_biome(delta)
 	pop.process_grey()
 	pop.update_boss(delta)
 	ui.update_map(delta)
 	ui.update_hud(delta)
+	var t_rq := perf.mark()
 	stream.process_remesh_queue()
+	perf.add("mesh pickup", t_rq)
 	var here2 := Vector2(ant.global_position.x, ant.global_position.z)
 	mid_terrain.update(here2)
 	far_terrain.update(here2)
 	water.handle_water(delta)
 	water.refresh_water(delta)
+	perf.update(delta)
 
 
-func _physics_process(_delta: float) -> void:
+var last_dry_pos := Vector3.INF     # the last place you stood that was not inside a pool or lake that is still being drawn
+var water_msg_cooldown := 0.0
+
+func _physics_process(delta: float) -> void:
 	building.update_ghost()
+	keep_out_of_unbuilt_water(delta)
+
+# A pool or lake is drawn a moment after the ground around it, so for a short while it is an empty hole.
+# Until its water exists you cannot walk into it: you are put back where you last stood, with a short message.
+func keep_out_of_unbuilt_water(delta: float) -> void:
+	water_msg_cooldown = maxf(0.0, water_msg_cooldown - delta)
+	var p3 := ant.global_position
+	var blocked := false
+	for p in terrain.pools_at(p3.x, p3.z):
+		if terrain.pool_dist(p, p3.x, p3.z) >= float(p["radius"]) * 1.25:
+			continue   # far from this pool: skip the (slower) readiness check
+		var ready: bool = p["built"] and (not p.get("lake", false) or water.water_ground_ready(p))
+		if not ready:
+			blocked = true
+			break
+	if not blocked:
+		last_dry_pos = p3
+		return
+	if last_dry_pos == Vector3.INF:
+		return   # loaded straight into the water (a saved game): do not trap you
+	ant.global_position = last_dry_pos
+	ant.velocity = Vector3.ZERO
+	if water_msg_cooldown <= 0.0:
+		show_message("The water is still forming. Wait a moment.")
+		water_msg_cooldown = 3.0
 
 # ---------- Input ----------
 
@@ -442,7 +513,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					crafting.select_slot(n)
 			KEY_R:
-				building.yaw += PI / 2.0
+				if building.build_mode or crafting.held_type() != "":
+					building.yaw += PI / 2.0   # turn the piece or item you are placing
+				else:
+					ui.toggle_resources()   # show every resource, or just the last one you used
 			KEY_T:
 				if not ant.eat_sugar():
 					show_message("Nothing to eat, or you are at full health. You need sugar on you.")
@@ -450,6 +524,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				building.feed_queen()
 			KEY_MINUS:
 				gfx.cycle()
+			KEY_F4:
+				gfx.probe()
 			KEY_BRACKETLEFT:
 				dig.change_brush(-BRUSH_STEP)
 			KEY_BRACKETRIGHT:
@@ -482,6 +558,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_Z:
 				if world_map.visible:
 					world_map.cycle_zoom()
+				else:
+					scent.smell()
 			KEY_U:
 				if progression.toggle_tracker():
 					show_message("Termite tracker on. Its direction shows below the controls.")
@@ -503,10 +581,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				debug.force_dragonfly()
 			KEY_APOSTROPHE:
 				disasters.force()
+			KEY_F7:
+				raids.force()
 			KEY_BACKSLASH:
 				debug.teleport(-1 if event.shift_pressed else 1)
 			KEY_F1:
 				show_help = not show_help
+			KEY_F3:
+				perf.toggle()
 			KEY_K:
 				ant.respawn()
 				show_message("Respawned at your queen." if is_instance_valid(queen) else "Respawned at the start. Place a queen to set your spawn.")
@@ -543,6 +625,12 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # Pressing E opens the nearest box or barrel.
 func _on_deposit() -> void:
+	if rafting.try_use():
+		return   # E got you on or off a leaf raft
+	if rides.try_use():
+		return   # E got you on or off a beetle or dragonfly
+	if gathering.try_pick():
+		return   # E picked up the resource or find you were next to
 	var best: Placeable = null
 	var best_d := 4.5
 	var all_boxes := Registry.of("containers")

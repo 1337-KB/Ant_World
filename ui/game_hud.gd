@@ -2,7 +2,7 @@ class_name GameHud
 extends RefCounted
 
 # All the on-screen interface that is not a menu: the crosshair, the hint text, the resource panel
-# (what you carry and what is stored), the health/soil/water/energy/acid bars, the red hurt flash,
+# (what you carry and what is stored), the health/soil/water/acid bars, the red hurt flash,
 # the underwater tint, messages, and the world map. main.gd calls update_flash(), update_map() and
 # update_hud() every frame, and show_message() from anywhere.
 
@@ -10,20 +10,34 @@ var m: Main
 
 var hud: Label
 var res_panel: PanelContainer
-var res_rows := {}   # kind -> {"carry": Label, "stored": Label}
+var res_rows := {}   # kind -> {"carry": Label, "stored": Label, "parts": [the row's 4 controls]}
+var res_all := false        # false: the panel shows only the resource you used last. [R] or its button shows them all
+var res_latest := ""        # the resource whose carried or stored amount changed last
+var res_seen := {}          # kind -> "carried/stored" text last frame, to notice changes
+var res_toggle: Button
 var soil_bar: ProgressBar
 var water_bar: ProgressBar
 var energy_bar: ProgressBar
 var health_bar: ProgressBar
 var acid_bar: ProgressBar
+var eat_bar: ProgressBar
 var flash_rect: ColorRect
 var water_tint: ColorRect
 var last_health := 100.0
 var message := ""
 var message_time := 0.0
+var spot_text := ""        # the test-spot label (debug teleports). It has its own slot so other notices cannot overwrite it.
+var spot_time := 0.0
+
+func toggle_resources() -> void:
+	res_all = not res_all
 
 func setup(main: Main) -> void:
 	m = main
+
+func show_spot(text: String) -> void:
+	spot_text = text
+	spot_time = 6.0
 
 func show_message(text: String) -> void:
 	message = text
@@ -40,10 +54,11 @@ func update_flash(delta: float) -> void:
 # The hint text, resource panel and bars.
 func update_hud(delta: float) -> void:
 	message_time -= delta
+	spot_time -= delta
 	var inv := m.ant.inventory
 	var cap := int(m.ant.carry_cap("sugar"))
 	var hours := fposmod(6.0 + m.atmos.day_time * 24.0, 24.0)
-	var text := "[%s ant]   Day %d   %02d:%02d   %s\n" % [Ant.ROLE_NAMES[m.ant.role], m.atmos.day_count, int(hours), int((hours - floorf(hours)) * 60.0), Main.BIOME_NAMES[m.atmos.current_biome]]
+	var text := "[%s ant]   Day %d   %02d:%02d   %s\n" % [Ant.ROLE_NAMES[m.ant.role], m.atmos.day_count, int(hours), int((hours - floorf(hours)) * 60.0), biome_label()]
 	text = text.rstrip("\n") + "\n"
 	for k in res_rows:
 		var have := 0
@@ -62,6 +77,17 @@ func update_hud(delta: float) -> void:
 			limit = int(m.ant.water_cap())
 		res_rows[k]["carry"].text = "%d/%d" % [have, limit]
 		res_rows[k]["stored"].text = "-" if k == "rock" else str(m.building.stored(k))
+		var now := "%s %s" % [res_rows[k]["carry"].text, res_rows[k]["stored"].text]
+		if res_seen.has(k) and res_seen[k] != now:
+			res_latest = k
+		res_seen[k] = now
+	# Folded, only the last resource you used shows (sugar before you have used anything).
+	var show_one := res_latest if res_latest != "" else "sugar"
+	for k in res_rows:
+		for c: Control in res_rows[k]["parts"]:
+			c.visible = res_all or k == show_one
+	res_toggle.text = "Hide  [R]" if res_all else "All resources  [R]"
+	res_panel.offset_bottom = res_panel.offset_top   # the panel fits its rows, so it shrinks again when folded
 
 	if m.building.build_mode:
 		text += "\nBUILD MODE\n"
@@ -84,7 +110,7 @@ func update_hud(delta: float) -> void:
 				if m.ant.role == 1:
 					text += "   [Y] soil to rock   [V] throw rock"
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F1] hide help"
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F1] hide help"
 			else:
 				text += "[F1] controls   [M] map   [C] craft   [B] build"
 			text += "\n" + m.progression.hud_line()
@@ -95,11 +121,28 @@ func update_hud(delta: float) -> void:
 				text += "\nHIDDEN in the bush"
 			if m.pheromone.laying:
 				text += "\nTRAIL ON  ([L] to stop)"
+			if m.pheromone.boost > 0.05:
+				var lv := m.pheromone.level_here
+				var road := "HIGHWAY" if lv >= 3.0 else ("Scent road" if lv >= 1.8 else "On your trail")
+				text += "\n%s  +%d%% speed" % [road, roundi(m.pheromone.boost * 100.0)]
+			if m.springs.hint != "":
+				text += "\n" + m.springs.hint
+			if m.travel.hint != "":
+				text += "\n" + m.travel.hint
+			if m.rafting != null and m.rafting.hint != "":
+				text += "\n" + m.rafting.hint
+			if m.rides != null and m.rides.hint != "":
+				text += "\n" + m.rides.hint
 
 	if not m.water.water_source.is_empty():
 		text += "\n[Hold F] drink water"
+	var raid_line := m.raids.hud_line()
+	if raid_line != "":
+		text += "\n" + raid_line
 	if message_time > 0.0:
 		text += "\n" + message
+	if spot_time > 0.0:
+		text += "\n" + spot_text
 	hud.text = text
 	hud.visible = not (m.crafting.is_open or m.storage_ui.is_open)
 	res_panel.visible = hud.visible
@@ -109,6 +152,8 @@ func update_hud(delta: float) -> void:
 	health_bar.max_value = m.ant.max_health
 	soil_bar.value = m.ant.soil
 	(soil_bar.get_child(0) as Label).text = "Soil  %d / %d" % [int(m.ant.soil), int(m.ant.soil_cap())]
+	eat_bar.visible = m.ant.eating > 0.0
+	eat_bar.value = Ant.EAT_TIME - m.ant.eating
 	water_bar.value = m.ant.water
 	(water_bar.get_child(0) as Label).text = "Water  %d / %d" % [int(m.ant.water), int(m.ant.water_cap())]
 	health_bar.value = m.ant.health
@@ -118,9 +163,15 @@ func update_hud(delta: float) -> void:
 	(health_bar.get_child(0) as Label).text = "Health  %d / %d%s" % [int(m.ant.health), int(m.ant.max_health), armor_note]
 	acid_bar.value = m.ant.acid
 	(acid_bar.get_child(0) as Label).text = "Acid  %d / %d" % [int(m.ant.acid), int(Ant.ACID_MAX)]
-	energy_bar.value = m.ant.energy
-	var tired := " (resting)" if m.ant.exhausted else ""
-	(energy_bar.get_child(0) as Label).text = "Energy  %d / %d%s" % [int(m.ant.energy), int(Ant.ENERGY_MAX), tired]
+
+
+# The biome and, away from the start, the kind of woodland you are in ("Forest: Birch grove").
+func biome_label() -> String:
+	var b: int = m.atmos.current_biome
+	var p := m.ant.global_position
+	if Vector2(p.x, p.z).distance_to(Main.STORAGE_XZ) < Woodlands.START_R:
+		return Main.BIOME_NAMES[b]
+	return "%s: %s" % [Main.BIOME_NAMES[b], Woodlands.name_at(m.terrain, p.x, p.z, b)]
 
 func setup_crosshair() -> void:
 	var layer := CanvasLayer.new()
@@ -144,12 +195,27 @@ func setup_map() -> void:
 	layer.add_child(m.world_map)
 	m.add_child(layer)
 
+# The rivers are laid out after the HUD is made, so the map picks them up on its first update.
+func add_rivers_to_map() -> void:
+	if m.terrain.streams != null:
+		for r in m.terrain.streams.paths.size():
+			var pts: PackedVector3Array = m.terrain.streams.paths[r]
+			var line := PackedVector2Array()
+			var wl := PackedFloat32Array()
+			for i in range(0, pts.size(), 4):
+				line.append(Vector2(pts[i].x, pts[i].y))
+				wl.append((m.terrain.streams.widths[r] as PackedFloat32Array)[i])
+			m.world_map.river_lines.append(line)
+			m.world_map.river_widths.append(wl)
+
 func edge_at_xz(x: float, z: float) -> float:
 	return m.terrain.edge_dist(x, z)
 
 var map_timer := 0.0
 
 func update_map(delta: float) -> void:
+	if m.world_map.river_lines.is_empty() and m.terrain.streams != null and not m.terrain.streams.paths.is_empty():
+		add_rivers_to_map()
 	m.world_map.paint_step(3)
 	if m.world_map.visible:
 		m.world_map.trail = m.pheromone.flat_points()
@@ -192,6 +258,39 @@ func update_map(delta: float) -> void:
 			var fpos := Vector2(float(fsite["x"]), float(fsite["z"]))
 			if fpos.distance_to(Vector2(m.ant.global_position.x, m.ant.global_position.z)) < 900.0:
 				m.world_map.note_farm(fpos)
+	var here := Vector2(m.ant.global_position.x, m.ant.global_position.z)
+	# River waterfalls, within about 900 units.
+	if m.terrain.streams != null:
+		for dp in m.terrain.streams.dips:
+			var p3: Vector3 = dp["pos"]
+			if Vector2(p3.x, p3.z).distance_to(here) < 900.0:
+				m.world_map.note_waterfall(Vector2(p3.x, p3.z))
+	# Leaf rafts you have come near.
+	for lr in Registry.of("rafts"):
+		var rp := (lr as Node3D).global_position
+		if Vector2(rp.x, rp.z).distance_to(here) < 150.0:
+			m.world_map.note_raft(Vector2(rp.x, rp.z))
+	# Biome relics: their beams are seen from far away.
+	for pk in Registry.of("pickups"):
+		if pk is Pickup and (pk as Pickup).kind == "relic":
+			var pp := (pk as Node3D).global_position
+			if Vector2(pp.x, pp.z).distance_to(here) < 600.0:
+				var b := (pk as Pickup).biome
+				if b < 0:
+					b = m.terrain.biome_at(pp.x, pp.z)
+				m.world_map.note_relic(Vector2(pp.x, pp.z), b)
+	# Bosses you have seen, until you beat them.
+	for c in Registry.of("creatures"):
+		var cr := c as Creature
+		if cr != null and cr.is_boss:
+			var cp := cr.global_position
+			if cr.health <= 0.0:
+				m.world_map.forget_boss(cr)
+			elif Vector2(cp.x, cp.z).distance_to(here) < 250.0:
+				m.world_map.note_boss(Vector2(cp.x, cp.z), cr.boss_name, cr)
+	for b in m.world_map.bosses.duplicate():
+		if not is_instance_valid(b["node"]) and (b["pos"] as Vector2).distance_to(here) < 120.0:
+			m.world_map.bosses.erase(b)   # its home is right here and it is gone: beaten
 	# Lakes show up the same way, within about 900 units.
 	var pcell := Vector2i(floori(m.ant.global_position.x / Main.POOL_CELL), floori(m.ant.global_position.z / Main.POOL_CELL))
 	for dx in range(-4, 5):
@@ -234,11 +333,23 @@ func setup_hud() -> void:
 	sb.content_margin_top = 8
 	sb.content_margin_bottom = 8
 	res_panel.add_theme_stylebox_override("panel", sb)
+	var res_box := VBoxContainer.new()
+	res_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	res_panel.add_child(res_box)
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 3)
-	res_panel.add_child(grid)
+	res_box.add_child(grid)
+	# The button that unfolds the whole list (R does the same; click it when the mouse is free).
+	res_toggle = Button.new()
+	res_toggle.flat = true
+	res_toggle.focus_mode = Control.FOCUS_NONE
+	res_toggle.add_theme_font_size_override("font_size", 14)
+	res_toggle.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
+	res_toggle.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	res_toggle.pressed.connect(toggle_resources)
+	res_box.add_child(res_toggle)
 	for header in ["", "", "Carry", "Stored"]:
 		var hl := Label.new()
 		hl.text = header
@@ -280,7 +391,7 @@ func setup_hud() -> void:
 		stored_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		stored_l.add_theme_color_override("font_color", Color(0.8, 0.85, 1.0))
 		grid.add_child(stored_l)
-		res_rows[r[0]] = {"carry": carry_l, "stored": stored_l}
+		res_rows[r[0]] = {"carry": carry_l, "stored": stored_l, "parts": [swatch, name_l, carry_l, stored_l]}
 	layer.add_child(res_panel)
 
 	# Soil and water bars in the bottom left corner.
@@ -298,8 +409,23 @@ func setup_hud() -> void:
 	soil_bar = make_bar(box, Color(0.55, 0.36, 0.18), Ant.SOIL_CAPACITY * 1.5)
 	water_bar = make_bar(box, Color(0.25, 0.55, 0.9), Ant.WATER_CAPACITY * 1.5)
 	energy_bar = make_bar(box, Color(0.95, 0.8, 0.2), Ant.ENERGY_MAX)
+	energy_bar.visible = false   # sprint energy is not shown: you can tell it has run out when the sprint stops
 	health_bar = make_bar(box, Color(0.85, 0.2, 0.2), Ant.MAX_HEALTH)
 	acid_bar = make_bar(box, Color(0.55, 0.85, 0.2), Ant.ACID_MAX)
+	# The eating bar, just below the crosshair. It only shows while you chew.
+	var eat_root := Control.new()
+	eat_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	eat_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(eat_root)
+	eat_bar = make_bar(eat_root, Color(1.0, 0.85, 0.3), Ant.EAT_TIME)
+	eat_bar.set_anchors_preset(Control.PRESET_CENTER)
+	eat_bar.offset_left = -110.0
+	eat_bar.offset_right = 110.0
+	eat_bar.offset_top = 60.0
+	eat_bar.offset_bottom = 84.0
+	eat_bar.custom_minimum_size = Vector2(220, 24)
+	(eat_bar.get_child(0) as Label).text = "Eating sugar..."
+	eat_bar.visible = false
 	flash_rect = ColorRect.new()
 	flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	flash_rect.color = Color(0.8, 0.05, 0.05, 0.0)

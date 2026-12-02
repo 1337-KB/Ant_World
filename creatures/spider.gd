@@ -72,7 +72,9 @@ var phase_timer := 0.0
 var webs_left := 0
 var raise := 0.0
 var brood: Array = []
-var legs: Array = []          # each: {"node": Node3D, "side": float, "base": float, "phase": float}
+var legs: Array = []          # (unused: the legs live in the model now)
+var model: SpiderModel
+var last_pos := Vector3.ZERO
 var body_root: Node3D
 
 func _ready() -> void:
@@ -125,36 +127,12 @@ func on_hurt() -> void:
 # ---------- Model ----------
 
 func build_model() -> void:
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.17, 0.11, 0.08)
-	dark.roughness = 0.6
-	var eye_mat := StandardMaterial3D.new()
-	eye_mat.albedo_color = Color(1.0, 0.2, 0.15)
-	eye_mat.emission_enabled = true
-	eye_mat.emission = Color(1.0, 0.1, 0.05)
-	eye_mat.emission_energy_multiplier = 2.5
-
+	# A wolf spider (see models/spider_model.gd), inside body_root so the death flip and boss scaling apply.
 	body_root = Node3D.new()
 	add_child(body_root)
-	add_blob(dark, Vector3(1.0, 0.75, 1.15), Vector3(0, 1.0, -0.55))   # front body
-	add_blob(dark, Vector3(1.45, 1.15, 1.8), Vector3(0, 1.1, 0.8))     # abdomen
-	for e in [Vector3(-0.22, 1.2, -1.05), Vector3(0.22, 1.2, -1.05), Vector3(-0.12, 1.32, -1.1), Vector3(0.12, 1.32, -1.1)]:
-		add_blob(eye_mat, Vector3(0.14, 0.14, 0.14), e)
-
-	# Eight legs: four on each side, fanned from front to back.
-	var fan := [0.7, 0.25, -0.25, -0.7]
-	for i in 4:
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.4, 1.0, -0.55 + i * 0.35)
-			var knee := Vector3(side * 1.3, 0.75, 0.0)
-			var foot := Vector3(side * 2.3, -0.98, 0.0)
-			pivot.add_child(make_segment(Vector3.ZERO, knee, 0.09, dark))
-			pivot.add_child(make_segment(knee, foot, 0.07, dark))
-			body_root.add_child(pivot)
-			var base: float = fan[i] if side > 0.0 else -float(fan[i])
-			pivot.rotation.y = base
-			legs.append({"node": pivot, "side": side, "base": base, "phase": float(i) * PI * 0.5 + (0.0 if side > 0.0 else PI)})
+	model = SpiderModel.new()
+	body_root.add_child(model)
+	last_pos = global_position
 
 func add_blob(mat: StandardMaterial3D, size: Vector3, pos: Vector3) -> void:
 	var mi := MeshInstance3D.new()
@@ -215,7 +193,7 @@ func _physics_process(delta: float) -> void:
 	var dist := to_ant.length()
 
 	var panic := fire_react(delta)   # near a fire she runs instead of hunting
-	var handled := panic or (is_boss and boss_think(delta, to_ant, dist))
+	var handled := panic or (is_boss and boss_think(delta, to_ant, dist)) or raid_step(delta, dist)
 	if not handled:
 		match state:
 			State.WANDER:
@@ -581,12 +559,10 @@ func stick_to_ground(delta: float) -> void:
 	global_transform.basis = Basis.looking_at(f.normalized(), up)
 
 func animate(delta: float) -> void:
-	if moving:
-		walk_phase += delta * (14.0 if state != State.WANDER else 8.0)
-	for leg in legs:
-		var node: Node3D = leg["node"]
-		var swing := sin(walk_phase + float(leg["phase"])) * 0.22 if moving else 0.0
-		node.rotation.y = float(leg["base"]) + swing * float(leg["side"])
+	# The legs step at the speed the body really moves, so the feet do not slide.
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	last_pos = global_position
+	model.animate(delta, minf(speed, 12.0) / size)
 	# A quick lunge forward when biting.
 	var lunge := 0.0
 	if state == State.ATTACK:

@@ -15,7 +15,6 @@ var chunk_nodes := {}
 var col_data := {}       # Vector2i column -> true once all its chunks are generated
 var col_meshed := {}     # Vector2i column -> true while it is drawn
 var data_wanted: Array = []
-var gen_job := {}
 var stream_timer := 0.0
 var region_nodes := {}   # Vector2i -> Node3D holding that square's grass, rocks and trees
 var obstacles_by_region := {}   # region -> trees and boulders inside it
@@ -154,49 +153,112 @@ func mark_edited(chunks: Array) -> void:
 		m.terrain.solid_chunks.erase(c)
 		edited_cols[Vector2i(c.x, c.z)] = true
 		m.save.note_edited(c)
+	m.hill_grass.invalidate(chunks)
 
-# Generates terrain data a chunk at a time, within a time budget.
+# Terrain data is generated a whole column at a time. The main thread does the quick preparation (the column's heights
+# and the pockets and mounds that touch each chunk) and commits the finished chunks; the heavy voxel loop runs on worker
+# threads (Terrain.compute_chunk). Nothing shared is touched by the workers, they only return new chunks.
+const MAX_GEN_JOBS_MIN := 2
+var max_gen_jobs := clampi(OS.get_processor_count() - 2, MAX_GEN_JOBS_MIN, 6)
+var gen_mutex := Mutex.new()
+var gen_done: Array = []       # finished columns, as {"job", "results"}
+var gen_inflight := {}         # Vector3i(col.x, col.y, 0 shallow / 1 deep) -> true while a worker has it
+
+func gen_worker(job: Dictionary) -> void:
+	var results: Array = []
+	for layer in job["layers"]:
+		results.append([layer[0], m.terrain.compute_chunk(layer[1], job["cache"])])
+	job["results"] = results
+	gen_mutex.lock()
+	gen_done.append(job)
+	gen_mutex.unlock()
+
+# Stage one, on a worker: the column's ground heights and surface kinds (256 spots, a lot of noise).
+func gen_cache_worker(job: Dictionary) -> void:
+	job["cache"] = m.terrain.gen_column_cache(job["col"])
+	gen_mutex.lock()
+	gen_done.append(job)
+	gen_mutex.unlock()
+
+func gen_busy() -> bool:
+	return not gen_inflight.is_empty() or not data_wanted.is_empty() or not deep_wanted.is_empty()
+
+# Stage two, on the main thread: with the heights known, works out which layers the column has and prepares each one,
+# then hands the column's voxel work to a worker.
+func gen_start_layers(job: Dictionary) -> void:
+	var found: Vector2i = job["col"]
+	var cache: Dictionary = job["cache"]
+	var from_cy: int
+	var to_cy: int
+	if job["deep"]:
+		from_cy = Main.CY_MIN
+		to_cy = int(col_deep_from[found])
+	else:
+		from_cy = m.terrain.shallow_layer(found, cache)
+		col_deep_from[found] = from_cy
+		to_cy = Main.HEIGHT_CHUNKS
+	var layers: Array = []
+	for cy in range(from_cy, to_cy):
+		var cpos := Vector3i(found.x, cy, found.y)
+		if m.save.apply_saved_chunk(cpos):   # your dug version of it, if you changed it
+			continue
+		var prep := m.terrain.prepare_chunk(cpos, cache)
+		if not prep.is_empty():
+			layers.append([cpos, prep])
+	job["layers"] = layers
+	job["stage"] = 1
+	WorkerThreadPool.add_task(gen_worker.bind(job))
+
+# Picks up finished work, then starts workers on the next columns, within a time budget for the main-thread parts.
 func gen_step(budget_ms: float) -> void:
 	var start := Time.get_ticks_usec()
-	while true:
-		if gen_job.is_empty():
-			var found = null
-			var deep := false
-			while not deep_wanted.is_empty():   # ground right around you comes first
-				var dc: Vector2i = deep_wanted.pop_front()
-				if col_data.has(dc) and int(col_deep_from.get(dc, Main.CY_MIN)) > Main.CY_MIN:
-					found = dc
-					deep = true
+	gen_mutex.lock()
+	var done := gen_done
+	gen_done = []
+	gen_mutex.unlock()
+	for job in done:
+		var col: Vector2i = job["col"]
+		if int(job["stage"]) == 0:
+			gen_start_layers(job)
+			continue
+		for r in job["results"]:
+			m.terrain.commit_chunk(r[0], r[1])
+		gen_inflight.erase(Vector3i(col.x, col.y, 1 if job["deep"] else 0))
+		if job["deep"]:
+			finish_deep(col)
+		else:
+			on_column_data(col)
+	while gen_inflight.size() < max_gen_jobs:
+		var found = null
+		var deep := false
+		while not deep_wanted.is_empty():   # ground right around you comes first
+			var dc: Vector2i = deep_wanted.pop_front()
+			if col_data.has(dc) and int(col_deep_from.get(dc, Main.CY_MIN)) > Main.CY_MIN and not gen_inflight.has(Vector3i(dc.x, dc.y, 1)):
+				found = dc
+				deep = true
+				break
+		if found == null:
+			while not data_wanted.is_empty():
+				var c: Vector2i = data_wanted.pop_front()
+				if not col_data.has(c) and not gen_inflight.has(Vector3i(c.x, c.y, 0)):
+					found = c
 					break
-			if found == null:
-				while not data_wanted.is_empty():
-					var c: Vector2i = data_wanted.pop_front()
-					if not col_data.has(c):
-						found = c
-						break
-			if found == null:
-				return
-			var cache := m.terrain.gen_column_cache(found)
-			if deep:
-				gen_job = {"col": found, "cy": Main.CY_MIN, "end": int(col_deep_from[found]), "cache": cache, "deep": true}
-			else:
-				var first := m.terrain.shallow_layer(found, cache)
-				col_deep_from[found] = first
-				gen_job = {"col": found, "cy": first, "end": Main.HEIGHT_CHUNKS, "cache": cache, "deep": false}
-		var col: Vector2i = gen_job["col"]
-		var gen_cpos := Vector3i(col.x, gen_job["cy"], col.y)
-		if not m.save.apply_saved_chunk(gen_cpos):   # your dug version of it, if you changed it
-			m.terrain.fill_chunk(gen_cpos, gen_job["cache"])
-		gen_job["cy"] += 1
-		if gen_job["cy"] >= int(gen_job["end"]):
-			var was_deep: bool = gen_job["deep"]
-			gen_job = {}
-			if was_deep:
-				finish_deep(col)
-			else:
-				on_column_data(col)
+		if found == null:
+			return
+		m.terrain.ready_pools(found)
+		var job := {"col": found, "deep": deep, "stage": 0}
+		gen_inflight[Vector3i(found.x, found.y, 1 if deep else 0)] = true
+		WorkerThreadPool.add_task(gen_cache_worker.bind(job))
 		if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 			return
+
+# Runs generation to the end, waiting for the workers. Only used while the game is opening.
+func gen_sync() -> void:
+	while true:
+		gen_step(1.0e9)
+		if not gen_busy():
+			return
+		OS.delay_msec(2)
 
 # Decides what to generate, draw and un-draw for an ant standing at this spot.
 func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
@@ -343,9 +405,9 @@ func evict_far(center: Vector3, cc: Vector2i) -> void:
 # Blocking load of the area around the start, so the game opens on solid ground.
 func preload_world(center: Vector3) -> void:
 	stream_update(center, 7.0, 5.0)
-	gen_step(1.0e9)
+	gen_sync()
 	stream_update(center, 7.0, 5.0)
-	gen_step(1.0e9)   # the deep ground around the start, so nothing is left to build once the game opens
+	gen_sync()   # the deep ground around the start, so nothing is left to build once the game opens
 	stream_update(center, 7.0, 5.0)
 	m.content.region_step(1.0e9)
 	while not remesh_queue.is_empty():
@@ -373,12 +435,18 @@ func stream_world(delta: float) -> void:
 	var share := clampf(remap(frame_ms, 17.0, 40.0, 1.0, 0.35), 0.35, 1.0)
 	if m.ant.velocity.length() < 1.0:
 		share = 1.6
+	var t_gen := m.perf.mark()
 	gen_step(Main.GEN_BUDGET_MS * share)
+	m.perf.add("terrain data", t_gen)
+	var t_reg := m.perf.mark()
 	m.content.region_step(Main.REGION_BUDGET_MS * share)
+	m.perf.add("regions", t_reg)
 	stream_timer -= delta
 	if stream_timer <= 0.0:
 		stream_timer = 0.3
+		var t_su := m.perf.mark()
 		stream_update(m.ant.global_position, Main.DATA_RADIUS, Main.MESH_RADIUS)
+		m.perf.add("stream update", t_su)
 
 # ---------- Chunks ----------
 
@@ -398,6 +466,10 @@ func queue_remesh(chunks: Array, point: Vector3) -> void:
 # Chunk meshes are built on worker threads, a few at a time, so building them never stalls a frame.
 # The main thread looks up each chunk's neighbors, hands them to a worker, and later picks up the
 # finished mesh. Digging queues the chunk again, so a result that is already out of date is replaced.
+# Build each chunk's collision shape on the worker as well. If the physics engine ever complains about threads, set this
+# to false: the shape is then made on the main thread from the same ready-made triangles (still cheaper than before).
+const SHAPE_IN_WORKER := true
+const APPLY_BUDGET_MS := 4.0   # time per frame spent putting finished chunks into the world; the rest wait their turn
 var max_mesh_jobs := clampi(OS.get_processor_count() - 1, 3, 8)   # one worker per spare processor core
 var mesh_mutex := Mutex.new()
 var mesh_done: Array = []     # finished meshes, as [chunk, mesh]
@@ -405,6 +477,13 @@ var mesh_inflight := {}       # chunks a worker is building right now
 
 func mesh_worker(cpos: Vector3i, near: Array) -> void:
 	var mesh := SurfaceMesher.build_with(near, cpos)
+	if mesh != null and SHAPE_IN_WORKER:
+		var faces: PackedVector3Array = mesh.get_meta("faces", PackedVector3Array())
+		if not faces.is_empty():
+			var shape := ConcavePolygonShape3D.new()
+			shape.backface_collision = true
+			shape.set_faces(faces)
+			mesh.set_meta("shape", shape)
 	mesh_mutex.lock()
 	mesh_done.append([cpos, mesh])
 	mesh_mutex.unlock()
@@ -415,11 +494,22 @@ func process_remesh_queue() -> void:
 	var done := mesh_done
 	mesh_done = []
 	mesh_mutex.unlock()
+	var t_apply := Time.get_ticks_usec()
+	var used := 0
 	for r in done:
 		var cp: Vector3i = r[0]
+		if used > 0 and (Time.get_ticks_usec() - t_apply) / 1000.0 > APPLY_BUDGET_MS:
+			break   # out of time: this one and the rest are picked up next frame
+		used += 1
 		mesh_inflight.erase(cp)
 		if col_meshed.has(Vector2i(cp.x, cp.z)):   # skip chunks whose column was unloaded meanwhile
+			var t_ap := m.perf.mark()
 			apply_chunk_mesh(cp, r[1])
+			m.perf.add("mesh apply", t_ap)
+	if used < done.size():
+		mesh_mutex.lock()
+		mesh_done = done.slice(used) + mesh_done
+		mesh_mutex.unlock()
 
 	var started := 0
 	while mesh_inflight.size() < max_mesh_jobs and started < 8 and not remesh_queue.is_empty():
@@ -489,15 +579,31 @@ func attach_collision(mi: MeshInstance3D) -> void:
 	if mi.has_meta("solid"):
 		return
 	mi.set_meta("solid", true)
-	var shape := (mi.mesh as ArrayMesh).create_trimesh_shape()
-	if not has_real_triangle(shape.get_faces()):
-		return   # a sliver with no area: there is nothing to stand on, and the physics engine would only complain
+	var t_col := m.perf.mark()
+	var mesh := mi.mesh as ArrayMesh
+	var shape: ConcavePolygonShape3D = null
+	if mesh.has_meta("shape"):
+		shape = mesh.get_meta("shape")   # made on the worker
+	elif mesh.has_meta("faces"):
+		var faces: PackedVector3Array = mesh.get_meta("faces")
+		if faces.is_empty():
+			return   # a sliver with no area: there is nothing to stand on, and the physics engine would only complain
+		shape = ConcavePolygonShape3D.new()
+		shape.backface_collision = true
+		shape.set_faces(faces)
+	else:
+		shape = mesh.create_trimesh_shape()   # old path, for meshes made without ready-made triangles
+		if not has_real_triangle(shape.get_faces()):
+			return
+		shape.backface_collision = true
+	if shape == null:
+		return
 	var body := StaticBody3D.new()
 	var col := CollisionShape3D.new()
-	shape.backface_collision = true
 	col.shape = shape
 	body.add_child(col)
 	mi.add_child(body)
+	m.perf.add("collision", t_col)
 
 # Makes ground solid as you approach it, and drops the collision of ground you left behind.
 func update_collision(cc: Vector2i) -> void:

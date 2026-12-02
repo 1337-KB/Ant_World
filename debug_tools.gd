@@ -2,7 +2,7 @@ class_name DebugTools
 extends RefCounted
 
 # Test helpers. The backslash key (\) teleports you to the next test spot (Shift+\ goes back): the start, the nearest
-# lake shore, the nearest termite mound, the Great Mound, the river edge, and a chunk corner far
+# lake shore, the nearest river (calm water and a waterfall), the nearest termite mound, the Great Mound, the river edge, and a chunk corner far
 # from the start (to test streaming). The world loads around you after the jump, and the ant waits
 # on the spot until the ground under it is ready, so you will not fall through. Use these spots to
 # check terrain edits, water, colonies and streaming after any big change.
@@ -17,6 +17,9 @@ func setup(main: Main) -> void:
 func build_spots() -> void:
 	spots.clear()
 	spots.append({"name": "Start", "xz": Main.STORAGE_XZ})
+	# The nearest long river (terrain/streams.gd), right after the start so Shift+\\ and \\ reach it fast.
+	for rs in river_spots():
+		spots.append(rs)
 	var lake := nearest_lake()
 	if lake.size() == 2:
 		spots.append({"name": "Nearest lake shore", "xz": lake[0] + Vector2(float(lake[1]) + 4.0, 0.0)})
@@ -51,8 +54,75 @@ func build_spots() -> void:
 		print("[biome] %s: %.1f%% of the scanned area" % [Main.BIOME_NAMES[b], 100.0 * float(counts[b]) / float(total)])
 	for b in nearest:
 		spots.append({"name": "Nearest " + String(Main.BIOME_NAMES[b]), "xz": nearest[b]})
+	var hills := nearest_hill()
+	if hills != Vector2.ZERO:   # always true unless there is no plains at all
+		spots.append({"name": "Nearest grass hill (top)", "xz": hills})
 	spots.append({"name": "River edge", "xz": Vector2(float(Main.HALF - Main.RIVER_WIDTH - 6), 0.0)})
 	spots.append({"name": "Chunk corner far away", "xz": Vector2(640.0, 640.0)})
+
+# Spots on the bank of the river nearest the start: calm water where the leaf rafts wait, and a stretch
+# of rapids.
+func river_spots() -> Array:
+	var st: Streams = m.terrain.streams
+	if st == null or st.paths.is_empty():
+		return []
+	var best_r := -1
+	var best_i := 0
+	var best_d := INF
+	for r in st.paths.size():
+		var pts: PackedVector3Array = st.paths[r]
+		for i in range(0, pts.size(), 2):
+			var d := Vector2(pts[i].x, pts[i].y).distance_to(Main.STORAGE_XZ)
+			if d < best_d:
+				best_d = d
+				best_r = r
+				best_i = i
+	var pts: PackedVector3Array = st.paths[best_r]
+	var wl: PackedFloat32Array = st.widths[best_r]
+	var bank := func(i: int) -> Vector2:
+		i = clampi(i, 0, pts.size() - 2)
+		var t := Vector2(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y).normalized()
+		return Vector2(pts[i].x, pts[i].y) + Vector2(-t.y, t.x) * (wl[i] + 4.0)
+	var out: Array = []
+	# Searches outward from the bend nearest the start, both ways along the river.
+	var find_i := func(_from_s: float, test: Callable) -> int:
+		for k in pts.size():
+			for i in [best_i + k, best_i - k]:
+				if i >= 0 and i < pts.size() - 1 and test.call(pts[i].z):
+					return i
+		return -1
+	# Calm water near the start, where the rafts wait.
+	var ci: int = find_i.call(1200.0, func(sv: float) -> bool: return st.rapids_at(best_r, sv) < 0.02)
+	if ci >= 0:
+		out.append({"name": "River: calm water (leaf rafts)", "xz": bank.call(ci)})
+	# A riffle: fast water breaking white over rocks and gravel bars.
+	var fi: int = find_i.call(600.0, func(sv: float) -> bool: return st.rapids_at(best_r, sv) > 0.75)
+	if fi >= 0:
+		out.append({"name": "River: rapids", "xz": bank.call(fi)})
+	if out.is_empty():
+		out.append({"name": "River", "xz": bank.call(best_i)})
+	return out
+
+# The closest tall grass hill: scans outward from the start for the nearest spot well above the plains.
+func nearest_hill() -> Vector2:
+	var best := Vector2.ZERO
+	var best_d := INF
+	var tallest := Vector2.ZERO
+	var tallest_h := -INF
+	for ix in range(-60, 61):
+		for iz in range(-60, 61):
+			var p := Vector2(float(ix), float(iz)) * 30.0
+			if m.terrain.biome_at(p.x, p.y) != Main.PLAINS:
+				continue
+			var h := m.terrain.ground_height(p.x, p.y)
+			if h > tallest_h:
+				tallest_h = h
+				tallest = p
+			if h > Main.SURFACE_BASE + 8.0 and p.length() < best_d:
+				best_d = p.length()
+				best = p
+	print("[hills] nearest hill spot: %s, tallest plains ground found: %.1f (base %.1f)" % [str(best), tallest_h, Main.SURFACE_BASE])
+	return best if best_d < INF else tallest   # if no hill is tall enough, still go to the highest plains ground
 
 # The closest corn field, found by checking the map squares around the start.
 func nearest_farm() -> Vector2:
@@ -148,10 +218,15 @@ func teleport(step: int) -> void:
 	current = posmod(current + step, spots.size())
 	var s: Dictionary = spots[current]
 	var xz: Vector2 = s["xz"]
+	if m.rafting != null and m.rafting.riding:
+		m.rafting.end_ride()
+	if m.rides != null and m.rides.creature != null:
+		m.rides.dismount(false)
 	var y := m.terrain.ground_height(xz.x, xz.y) + 3.0
 	m.ant.global_position = Vector3(xz.x, y, xz.y)
 	m.ant.velocity = Vector3.ZERO
-	m.show_message("Test spot %d/%d: %s (%d, %d)" % [current + 1, spots.size(), s["name"], int(xz.x), int(xz.y)])
+	m.last_dry_pos = Vector3.INF   # the unbuilt-water guard must not snap you back to where you were before the jump
+	m.ui.show_spot("Test spot %d/%d: %s (%d, %d)" % [current + 1, spots.size(), s["name"], int(xz.x), int(xz.y)])
 
 # Prints the closest mounds to the start in the Output panel, so you can walk straight to one.
 func print_nearest_mounds() -> void:

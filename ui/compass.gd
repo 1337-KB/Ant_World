@@ -183,7 +183,7 @@ func _draw_strip() -> void:
 
 	# What you are tracking.
 	var me := Vector2(m.ant.global_position.x, m.ant.global_position.z)
-	for t in m.progression.compass_targets():
+	for t in m.progression.compass_targets() + m.raids.compass_targets():
 		var dv: Vector2 = (t["pos"] as Vector2) - me
 		var rel := wrapf(bearing(dv) - h, -PI, PI)
 		var off := absf(rel) > SPAN * 0.5

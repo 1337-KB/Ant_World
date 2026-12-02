@@ -32,7 +32,9 @@ static func shade(c: Color, k: float) -> Color:
 # would stall the game, so each kind is built a few times (the variants) and every tree placed in
 # the world reuses one of them, turned to a random direction. Costs: a few hitches at first, then none.
 
-const VARIANTS := {"oak": 6, "spruce": 6, "pine": 3, "willow": 4, "acacia": 4, "dead": 4}
+const VARIANTS := {"oak": 6, "spruce": 6, "pine": 3, "willow": 4, "acacia": 4, "dead": 4,
+	"birch": 5, "maple": 6, "redwood": 3, "cypress": 4, "mangrove": 4, "baobab": 3, "marula": 4, "joshua": 5, "palm": 4,
+	"larch": 4, "bristlecone": 4, "snow_fir": 4, "dwarf_birch": 5, "cherry": 4, "hawthorn": 4, "poplar": 3}   # the second line: more_trees.gd
 static var cache := {}
 
 static func make_variant(kind: String, rng: RandomNumberGenerator, leaf: Color) -> Dictionary:
@@ -42,7 +44,20 @@ static func make_variant(kind: String, rng: RandomNumberGenerator, leaf: Color) 
 		"pine": return pine(rng, leaf)
 		"willow": return willow(rng)
 		"acacia": return acacia(rng)
-		_: return dead(rng)
+		"dead": return dead(rng)
+		_: return MoreTrees.make(kind, rng)   # the woodland trees: birch, maple, redwood... (more_trees.gd)
+
+# Builds the shared variants of these kinds now, so no tree ever causes a hitch when it first appears in play.
+# Called while the game is opening, for the kinds the start area uses.
+static func warm(kinds: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 777
+	for kind in kinds:
+		var key: String = str(kind) + Color.WHITE.to_html()
+		var list: Array = cache.get(key, [])
+		while list.size() < int(VARIANTS.get(kind, 4)):
+			list.append(make_variant(str(kind), rng, Color.WHITE))
+		cache[key] = list
 
 static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> void:
 	var key := kind + leaf.to_html()
@@ -55,7 +70,8 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 	else:
 		v = list[rng.randi() % list.size()]
 	var body := c.new_plant_body(x, z, true, 5.0)
-	body.rotation.y = rng.randf() * TAU
+	if not v.get("no_spin", false):
+		body.rotation.y = rng.randf() * TAU   # (wind-bent trees all lean the same way, so they keep their turn)
 	var wood := MeshInstance3D.new()
 	wood.mesh = v["wood"]
 	wood.material_override = OakTree.bark_material()
@@ -68,6 +84,15 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		leaves.set_meta("leafy", true)   # fire hides it when the tree burns (plant_burn.gd)
 		c.fade_far(leaves)
 		body.add_child(leaves)
+	for ex: Array in v.get("extra", []):   # a second set of cards, such as Spanish moss
+		var mi := MeshInstance3D.new()
+		mi.mesh = ex[0]
+		mi.material_override = ex[1]
+		mi.set_meta("leafy", true)
+		c.fade_far(mi)
+		body.add_child(mi)
+	if v.get("no_collide", false):
+		return   # knee-high scrub: you walk through it
 	for pair: Array in v["shapes"]:
 		var cs := CollisionShape3D.new()
 		cs.shape = pair[0]
@@ -77,7 +102,7 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 	tcs.shape = v["trunk_shape"]
 	tcs.position = v["trunk_pos"]
 	body.add_child(tcs)
-	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v["trunk_r"]) * 1.4})
+	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4))})
 
 # Turn the finished wood and leaves into shareable resources.
 static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, shapes: Array, radial: bool = false) -> Dictionary:
@@ -85,7 +110,11 @@ static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, 
 	var v := {"wood": wb.build(), "leaves": null, "leaf_mat": null, "shapes": shapes, "trunk_r": trunk_r}
 	if lb.has_cards:
 		v["leaves"] = lb.build()
-		v["leaf_mat"] = FoliageCards.conifer_material() if lb.card_kind == "needle" else (FoliageCards.willow_material() if lb.card_kind == "willow" else FoliageCards.material())   # camera-facing cards (foliage_cards.gd)
+		match lb.card_kind:   # camera-facing cards (foliage_cards.gd)
+			"needle": v["leaf_mat"] = FoliageCards.conifer_material()
+			"willow": v["leaf_mat"] = FoliageCards.willow_material()
+			"leaf": v["leaf_mat"] = FoliageCards.material()
+			_: v["leaf_mat"] = MoreTrees.card_material(lb.card_kind)   # spikes, fronds, blossom (more_trees.gd)
 	elif lb.verts.size() > 0:
 		var lm := ShaderMaterial.new()
 		lm.shader = PlantSway.get_shader()
@@ -218,7 +247,7 @@ static func willow(rng: RandomNumberGenerator) -> Dictionary:
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
 	var shapes: Array = []
-	OakTree.start_shapes(shapes, wb, 0.4)
+	OakTree.start_shapes(shapes, wb, 0.3)
 	var bark := Color(0.2, 0.17, 0.14)
 	# The trunk leans and bends, then splits.
 	var lean_a := rng.randf() * TAU
@@ -300,7 +329,7 @@ static func acacia(rng: RandomNumberGenerator) -> Dictionary:
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
 	var shapes: Array = []
-	OakTree.start_shapes(shapes, wb, 0.45)
+	OakTree.start_shapes(shapes, wb, 0.3)
 	var bark := Color(0.32, 0.23, 0.15)
 	# A trunk that leans and bends, then forks into three or four limbs.
 	var facing := rng.randf() * TAU

@@ -24,7 +24,8 @@ var search_cd := 0.0
 var flee_time := 0.0
 var fade_after := -1.0         # after the queen dies, seconds until it fades away
 var carry_mesh: MeshInstance3D
-var legs: Array = []
+var model: TermiteModel
+var last_pos := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 25.0
@@ -37,34 +38,26 @@ func loot_kind() -> String:
 		return ""
 	return carrying if carrying != "" else "fiber"
 
+const MODEL_SCALE := 1.2   # the termite body (see termite_model.gd) at this size is about 2 units long
+
 func build_model() -> void:
-	var skin := make_mat(Color(0.93, 0.88, 0.72), 0.7)
-	var head_mat := make_mat(Color(0.8, 0.62, 0.35), 0.5)
-	var dark := make_mat(Color(0.25, 0.2, 0.15), 0.6)
 	body_root = Node3D.new()
 	add_child(body_root)
-	add_blob(skin, Vector3(0.8, 0.65, 0.95), Vector3(0, 0.55, 0.45))     # abdomen
-	add_blob(skin, Vector3(0.65, 0.55, 0.6), Vector3(0, 0.55, -0.2))     # thorax
-	add_blob(head_mat, Vector3(0.6, 0.5, 0.55), Vector3(0, 0.55, -0.75)) # head
-	for side in [-1.0, 1.0]:
-		body_root.add_child(make_segment(Vector3(side * 0.12, 0.5, -1.0), Vector3(side * 0.1, 0.4, -1.3), 0.05, dark))
-	for i in 3:
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.3, 0.45, -0.45 + i * 0.4)
-			pivot.add_child(make_segment(Vector3.ZERO, Vector3(side * 0.45, -0.05, 0.0), 0.04, dark))
-			pivot.add_child(make_segment(Vector3(side * 0.45, -0.05, 0.0), Vector3(side * 0.65, -0.45, 0.0), 0.035, dark))
-			body_root.add_child(pivot)
-			legs.append({"node": pivot, "side": side, "phase": float(i) * 2.1 + (0.0 if side > 0.0 else PI)})
-	# What it carries, held up over its back.
+	model = TermiteModel.new()
+	model.caste = TermiteModel.WORKER
+	model.scale = Vector3.ONE * MODEL_SCALE
+	model.position = Vector3(0, -TermiteModel.GROUND * MODEL_SCALE, 0)   # feet on the creature's ground
+	body_root.add_child(model)
+	# What it carries, held in its jaws.
 	carry_mesh = MeshInstance3D.new()
 	var sm := SphereMesh.new()
-	sm.radius = 0.25
-	sm.height = 0.5
+	sm.radius = 0.2
+	sm.height = 0.4
 	carry_mesh.mesh = sm
-	carry_mesh.position = Vector3(0, 1.15, 0.1)
+	carry_mesh.position = Vector3(0, 0.42, -1.18)
 	carry_mesh.visible = false
 	body_root.add_child(carry_mesh)
+	last_pos = global_position
 
 func now() -> float:
 	return Time.get_ticks_msec() / 1000.0
@@ -188,9 +181,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 					state = State.SEEK
 
 func animate(delta: float) -> void:
-	if moving:
-		walk_phase += delta * (14.0 if state == State.FLEE else 9.0)
-	for leg in legs:
-		var node: Node3D = leg["node"]
-		var swing := sin(walk_phase + float(leg["phase"])) * 0.35 if moving else 0.0
-		node.rotation.y = swing * float(leg["side"])
+	# The legs step at the speed the body really moves, so the feet do not slide.
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	last_pos = global_position
+	model.animate(delta, speed / (MODEL_SCALE * size))

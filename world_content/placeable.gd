@@ -17,6 +17,7 @@ const SUGAR_HEAL := 25.0          # health she gains from one sugar you feed her
 var health := QUEEN_MAX_HEALTH
 var since_hit := 99.0
 var health_label: Label3D
+var queen_model: AntModel   # the queen's body, which idles: antennae, jaws, breathing
 
 # Silk trap: catches spiders, a few times, then wears out.
 const TRAP_USES := 3
@@ -32,6 +33,11 @@ var farm_water := 0.0
 var crop_node: Node3D
 var farm_label: Label3D
 var farm_soil_mat: StandardMaterial3D
+
+# Barrel and box looks (furniture_model.gd): the water or heap inside follows what is stored.
+var look := {}
+var shown_fill := -1.0
+var fill_timer := 0.0
 
 # Defense traps (resin, pit, acid, collapse). Unlike the silk trap, these watch for creatures
 # themselves. "hold" is how long a creature is stuck, "burst" is the radius of an area blast.
@@ -124,28 +130,13 @@ func _ready() -> void:
 		build_defense_visual(size)
 		return   # no collision shape: everything walks straight over it
 	if type == "queen":
-		var skin := StandardMaterial3D.new()
-		skin.albedo_color = info["color"]
-		skin.roughness = 0.7
-		var head_mat := StandardMaterial3D.new()
-		head_mat.albedo_color = Color(0.35, 0.22, 0.12)
-		head_mat.roughness = 0.6
-		# Big abdomen, smaller thorax, head.
-		var parts := [
-			[Vector3(size.x * 0.85, size.y * 0.8, size.z * 0.55), Vector3(0, -size.y * 0.1, size.z * 0.17), skin],
-			[Vector3(size.x * 0.5, size.y * 0.5, size.z * 0.24), Vector3(0, -size.y * 0.1, -size.z * 0.2), head_mat],
-			[Vector3(size.x * 0.34, size.y * 0.34, size.z * 0.16), Vector3(0, -size.y * 0.05, -size.z * 0.4), head_mat],
-		]
-		for part in parts:
-			var mi := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = 0.5
-			sm.height = 1.0
-			mi.mesh = sm
-			mi.scale = part[0]
-			mi.position = part[1]
-			mi.material_override = part[2]
-			add_child(mi)
+		# The queen: a dealate carpenter-ant queen (see ant_model.gd), sized to fill her box, feet on its floor.
+		queen_model = AntModel.new()
+		queen_model.caste = AntModel.QUEEN
+		var s := size.z / AntModel.QUEEN_LENGTH
+		queen_model.scale = Vector3.ONE * s
+		queen_model.position = Vector3(0, -size.y * 0.5 - AntModel.GROUND * s, 0)
+		add_child(queen_model)
 		var tag := Label3D.new()
 		tag.text = "Queen"
 		tag.font_size = 48
@@ -256,24 +247,11 @@ func _ready() -> void:
 	elif type == "garden_bed":
 		Farm.build_visual(self, size)
 	elif type == "barrel":
-		var body := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = size.x * 0.45
-		cm.bottom_radius = size.x * 0.45
-		cm.height = size.y
-		body.mesh = cm
-		body.material_override = wood
-		add_child(body)
-		for y in [-0.3, 0.3]:
-			var band := MeshInstance3D.new()
-			var bm := CylinderMesh.new()
-			bm.top_radius = size.x * 0.48
-			bm.bottom_radius = size.x * 0.48
-			bm.height = size.y * 0.08
-			band.mesh = bm
-			band.material_override = dark
-			band.position.y = size.y * y
-			add_child(band)
+		look = FurnitureModel.build_barrel(self, size)
+		update_fill()
+	elif type == "box":
+		look = FurnitureModel.build_box(self, size)
+		update_fill()
 	else:
 		var body := MeshInstance3D.new()
 		var bm := BoxMesh.new()
@@ -281,21 +259,6 @@ func _ready() -> void:
 		body.mesh = bm
 		body.material_override = wood
 		add_child(body)
-		var lid := MeshInstance3D.new()
-		var lm := BoxMesh.new()
-		lm.size = Vector3(size.x * 1.06, size.y * 0.12, size.z * 1.06)
-		lid.mesh = lm
-		lid.material_override = dark
-		lid.position.y = size.y * 0.5
-		add_child(lid)
-		for x in [-0.3, 0.3]:
-			var strap := MeshInstance3D.new()
-			var sm := BoxMesh.new()
-			sm.size = Vector3(size.x * 0.1, size.y * 1.02, size.z * 1.04)
-			strap.mesh = sm
-			strap.material_override = dark
-			strap.position.x = size.x * x
-			add_child(strap)
 
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
@@ -506,9 +469,39 @@ func _physics_process(delta: float) -> void:
 		support_timer = 0.3
 		moved.emit(self)
 
+# Shows how full a barrel or box is (the water level or the heap inside).
+func update_fill() -> void:
+	if look.is_empty():
+		return
+	var fill := 0.0
+	if type == "barrel":
+		fill = float(stock.get("water", 0.0)) / maxf(cap("water"), 1.0)
+		FurnitureModel.set_barrel_fill(look, fill)
+	else:
+		var best := ""
+		var most := 0.0
+		var share := 0.0
+		for k in stock:
+			var n := float(stock[k])
+			if n > most:
+				most = n
+				best = str(k)
+			share += n / maxf(cap(str(k)), 1.0)
+		fill = clampf(share, 0.0, 1.0)
+		FurnitureModel.set_box_fill(look, fill, best)
+	shown_fill = fill
+
 func _process(delta: float) -> void:
+	if not look.is_empty():
+		fill_timer -= delta
+		if fill_timer <= 0.0:
+			fill_timer = 0.4
+			update_fill()
+		return
 	if type != "queen" or health <= 0.0:
 		return
+	if queen_model != null and queen_model.is_visible_in_tree():
+		queen_model.animate(delta, 0.0, 0.0, true, false)
 	since_hit += delta
 	if since_hit > QUEEN_REGEN_DELAY and health < QUEEN_MAX_HEALTH:
 		health = minf(QUEEN_MAX_HEALTH, health + QUEEN_REGEN * delta)

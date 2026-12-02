@@ -60,6 +60,8 @@ var curl := 0.0               # 0 = stretched out, 1 = coiled tight
 var dive := 0.0               # how far it has sunk into the ground (0..1)
 var erupt_point := Vector3.ZERO
 var segs: Array = []          # each: {"node": Node3D, "z": float, "legs": Array}
+var kit: CentipedeModel        # builds and animates the body parts and legs
+var last_pos := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 60.0
@@ -87,42 +89,24 @@ func on_hurt() -> void:
 		flee_time = 4.0
 
 func build_model() -> void:
-	var red := make_mat(Color(0.55, 0.14, 0.07), 0.45, 0.1)
-	var orange := make_mat(Color(0.8, 0.38, 0.1), 0.45, 0.1)
-	var leg_mat := make_mat(Color(0.85, 0.65, 0.2), 0.6)
-	var eye_mat := glow_mat(Color(1.0, 0.85, 0.2))
-
+	# A giant redheaded centipede (see models/centipede_model.gd). The head and each segment node
+	# carry their own parts; the segment nodes follow the path the head took.
 	body_root = Node3D.new()
 	add_child(body_root)
-
-	# The head, with two curved fangs.
+	kit = CentipedeModel.new()
 	var head := Node3D.new()
 	head.position = Vector3(0, 0.55, -0.4)
 	body_root.add_child(head)
-	add_blob(red, Vector3(0.95, 0.6, 0.9), Vector3.ZERO, head)
-	for side in [-1.0, 1.0]:
-		add_blob(eye_mat, Vector3(0.12, 0.12, 0.12), Vector3(side * 0.28, 0.15, -0.35), head)
-		head.add_child(make_segment(Vector3(side * 0.25, -0.1, -0.35), Vector3(side * 0.1, -0.15, -0.85), 0.07, red))
-		# Long feelers.
-		head.add_child(make_segment(Vector3(side * 0.2, 0.1, -0.4), Vector3(side * 0.7, 0.4, -1.3), 0.03, leg_mat))
-
-	# A row of segments behind it, each with a pair of legs.
+	kit.build_head(head)
 	for i in SEGMENTS:
 		var node := Node3D.new()
 		var z := 0.25 + i * SEG_SPACING
 		node.position = Vector3(0, 0.55, z)
 		body_root.add_child(node)
-		var taper := 1.0 - 0.04 * i
-		add_blob(red if i % 2 == 0 else orange, Vector3(0.95 * taper, 0.55, 0.95), Vector3.ZERO, node)
-		var pair := []
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.4, -0.1, 0.0)
-			pivot.add_child(make_segment(Vector3.ZERO, Vector3(side * 0.55, -0.15, 0.0), 0.05, leg_mat))
-			pivot.add_child(make_segment(Vector3(side * 0.55, -0.15, 0.0), Vector3(side * 0.8, -0.5, 0.0), 0.045, leg_mat))
-			node.add_child(pivot)
-			pair.append({"node": pivot, "side": side})
-		segs.append({"node": node, "z": z, "legs": pair})
+		kit.build_segment(node, i, SEGMENTS)
+		segs.append({"node": node, "z": z, "legs": []})
+	BugParts.end()
+	last_pos = global_position
 
 func queen_in_reach() -> bool:
 	var q := get_queen()
@@ -361,6 +345,9 @@ func ground_segments(delta: float) -> void:
 func animate(delta: float) -> void:
 	if moving:
 		walk_phase += delta * (20.0 if state != State.WANDER else 10.0)
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	last_pos = global_position
+	kit.animate(delta, minf(speed, 14.0) / size)
 	var curl_to := 1.0 if (state == State.COIL or state == State.SWEEP) else 0.0
 	curl = lerpf(curl, curl_to, minf(1.0, 7.0 * delta))
 	var burrowed := state == State.BURROW or state == State.TUNNEL or state == State.RUMBLE
@@ -375,10 +362,6 @@ func animate(delta: float) -> void:
 		# The body ripples from head to tail while moving.
 		var wave := sin(walk_phase - float(i) * 0.7) * 0.3 if moving else 0.0
 		node.position.x = wave
-		for leg in s["legs"]:
-			var pivot: Node3D = leg["node"]
-			var swing := sin(walk_phase * 1.0 - float(i) * 0.7 + (0.0 if float(leg["side"]) > 0.0 else PI)) * 0.4 if moving else 0.0
-			pivot.rotation.y = swing
 	# The body follows the path the head took. While coiled for the sweep it uses the tight layout.
 	if curl < 0.05 and state != State.COIL and state != State.SWEEP:
 		follow_trail(body_root, segs, -0.4, 0.55)

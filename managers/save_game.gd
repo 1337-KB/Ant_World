@@ -66,6 +66,7 @@ func restore_early() -> void:
 	m.pop.restore_live_state(data.get("live_colonies", []))
 	m.atmos.day_time = float(data.get("day_time", m.atmos.day_time))
 	m.atmos.day_count = int(data.get("day_count", m.atmos.day_count))
+	m.raids.restore_state(data.get("raids", {}))
 	var pr: Dictionary = data.get("progress", {})
 	if not pr.is_empty():
 		m.progression.tier = int(pr.get("tier", 1))
@@ -110,8 +111,11 @@ func restore_ant() -> void:
 	ant.energy = float(a.get("energy", ant.energy))
 	ant.acid = float(a.get("acid", ant.acid))
 	ant.rocks = int(a.get("rocks", 0))
+	ant.seeds = int(a.get("seeds", 0))
 	ant.spawn_point = a.get("spawn", ant.spawn_point)
 	ant.apply_role_look()
+	if data.has("trail"):
+		m.pheromone.restore_state(data["trail"])   # your scent trails and highways
 
 func restore_crafting() -> void:
 	if not has_save:
@@ -225,7 +229,7 @@ func capture() -> Dictionary:
 		"ant": {
 			"xf": ant.global_transform, "health": ant.health, "role": ant.role,
 			"inv": ant.inventory.duplicate(), "soil": ant.soil, "water": ant.water,
-			"armor": ant.armor, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point,
+			"armor": ant.armor, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
 		},
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,
@@ -233,6 +237,8 @@ func capture() -> Dictionary:
 		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys()},
 		"dead_mounds": dead,
 		"live_colonies": m.pop.live_colony_state(),
+		"raids": m.raids.save_state(),
+		"trail": m.pheromone.save_state(),
 		"map": {"fog": wm.fog_img.save_png_to_buffer(), "lakes": wm.lakes.duplicate(true), "mounds": wm.mounds.duplicate(true)},
 	}
 

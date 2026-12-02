@@ -10,7 +10,7 @@ extends Control
 const SIZE := 384                 # the map picture is SIZE x SIZE pixels for the whole world
 const REVEAL_RADIUS := 1000.0     # world units around you that become explored
 const FOG_ALPHA := 0.6            # how dark the unexplored land is (the biomes still show)
-const ZOOMS := [1500.0, 4000.0, 14400.0]   # world units across the map window
+const ZOOMS := [1500.0, 4000.0, 14400.0, 24000.0]   # world units across the map window (the last is the whole world)
 const BIOME_COLORS := [
 	Color(0.25, 0.60, 0.22),   # forest
 	Color(0.90, 0.78, 0.45),   # desert
@@ -44,6 +44,13 @@ var trail := PackedVector2Array()   # your pheromone drops, as world (x, z)
 var lakes: Array = []          # {"pos": Vector2, "radius": float, "outline": PackedVector2Array}
 var cabins: Array = []         # world (x, z) of log cabins you have come near
 var farms: Array = []          # world (x, z) of corn fields you have come near
+var river_lines: Array = []    # PackedVector2Array of world (x, z) per river (terrain/streams.gd)
+var river_widths: Array = []   # PackedFloat32Array of half-widths, one per point
+var waterfalls: Array = []     # world (x, z) of river waterfalls you have come near
+var rafts: Array = []          # world (x, z) of leaf rafts you have seen
+var relics: Array = []         # {"pos": Vector2, "biome": int} for biome relics you have seen
+var bosses: Array = []         # {"pos": Vector2 (where you saw it), "name": String, "node": Node}
+const RELIC_NAMES := {1: "Desert rose", 2: "Amethyst geode", 3: "Ice crystals", 4: "Amber relic", 5: "Ammonite fossil"}
 var reveal_timer := 0.0
 
 func _ready() -> void:
@@ -132,6 +139,39 @@ func note_lake(pos: Vector2, radius: float, outline: PackedVector2Array) -> void
 			return
 	lakes.append({"pos": pos, "radius": radius, "outline": outline})
 
+func near_any(list: Array, pos: Vector2, d: float) -> bool:
+	for p in list:
+		var q: Vector2 = p if p is Vector2 else p["pos"]
+		if q.distance_to(pos) < d:
+			return true
+	return false
+
+func note_waterfall(pos: Vector2) -> void:
+	if not near_any(waterfalls, pos, 4.0):
+		waterfalls.append(pos)
+
+func note_raft(pos: Vector2) -> void:
+	if not near_any(rafts, pos, 6.0):
+		rafts.append(pos)
+
+func note_relic(pos: Vector2, biome: int) -> void:
+	if not near_any(relics, pos, 10.0):
+		relics.append({"pos": pos, "biome": biome})
+
+# A boss you have seen. It stays marked where you saw it until you beat it.
+func note_boss(pos: Vector2, boss_name: String, node: Node) -> void:
+	for b in bosses:
+		if b["node"] == node or (b["name"] == boss_name and (b["pos"] as Vector2).distance_to(pos) < 200.0):
+			b["node"] = node
+			b["pos"] = pos   # it roams: keep the mark where you last saw it
+			return
+	bosses.append({"pos": pos, "name": boss_name, "node": node})
+
+func forget_boss(node: Node) -> void:
+	for b in bosses.duplicate():
+		if b["node"] == node:
+			bosses.erase(b)
+
 func _process(_delta: float) -> void:
 	if visible:
 		queue_redraw()
@@ -140,6 +180,71 @@ func compass(v: Vector2) -> String:
 	var a := fposmod(rad_to_deg(atan2(v.x, -v.y)), 360.0)   # 0 = north (-Z), 90 = east (+X)
 	var names := ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
 	return names[int(roundf(a / 45.0)) % 8]
+
+## The frame: a wine band with a row of gold teeth, like the edge of a stamped cloth.
+func draw_border(rect: Rect2) -> void:
+	var band := 9.0
+	draw_rect(rect.grow(band * 0.5), MapIcons.WINE[1], false, band)
+	draw_rect(rect.grow(band + 1.0), MapIcons.GOLD[0], false, 2.0)
+	draw_rect(rect, MapIcons.GOLD[0], false, 1.5)
+	var gold: Color = MapIcons.GOLD[0]
+	var step := 14.0
+	var n := int(rect.size.x / step)
+	for i in n:
+		var x := rect.position.x + (float(i) + 0.5) * rect.size.x / float(n)
+		for top in [true, false]:
+			var y := rect.position.y - band * 0.5 if top else rect.end.y + band * 0.5
+			draw_colored_polygon(PackedVector2Array([Vector2(x - 3.5, y + 2.5), Vector2(x + 3.5, y + 2.5), Vector2(x, y - 2.5)]) if top else PackedVector2Array([Vector2(x - 3.5, y - 2.5), Vector2(x + 3.5, y - 2.5), Vector2(x, y + 2.5)]), gold)
+	n = int(rect.size.y / step)
+	for i in n:
+		var y := rect.position.y + (float(i) + 0.5) * rect.size.y / float(n)
+		for left in [true, false]:
+			var x := rect.position.x - band * 0.5 if left else rect.end.x + band * 0.5
+			var d := 1.0 if left else -1.0
+			draw_colored_polygon(PackedVector2Array([Vector2(x + 2.5 * d, y - 3.5), Vector2(x + 2.5 * d, y + 3.5), Vector2(x - 2.5 * d, y)]), gold)
+
+## Where to write biome names across the window: one per large patch of a biome.
+## Kept until the window moves, since it samples the biome function a few hundred times.
+var name_key := Vector3.INF
+var name_spots: Array = []
+func biome_name_spots(vc: Vector2, span: float) -> Array:
+	var key := Vector3(snappedf(vc.x, 250.0), snappedf(vc.y, 250.0), span)
+	if key == name_key or not biome_fn.is_valid():
+		return name_spots
+	name_key = key
+	name_spots = []
+	var cells := 14
+	var cw := span / float(cells)
+	var vmin := Vector2(key.x, key.y) - Vector2(span, span) * 0.5
+	var taken: Array = []   # [pos, biome]
+	for gy in cells:
+		for gx in cells:
+			var c := vmin + Vector2(float(gx) + 0.5, float(gy) + 0.5) * cw
+			if absf(c.x) > half - cw * 0.5 or absf(c.y) > half - cw * 0.5:
+				continue
+			# A name goes only where the whole patch around it is the same biome.
+			var b := int(biome_fn.call(c.x, c.y))
+			var same := true
+			for k in 8:
+				var o := Vector2(cw * 0.75, 0).rotated(float(k) * TAU / 8.0)
+				if int(biome_fn.call(c.x + o.x, c.y + o.y)) != b:
+					same = false
+					break
+			if not same:
+				continue
+			var near := false
+			for t in taken:
+				if int(t[1]) == b and c.distance_to(t[0]) < span * 0.3:
+					near = true
+					break
+			if near:
+				continue
+			taken.append([c, b])
+			var spaced := ""
+			for ch in BIOME_NAMES[b].to_upper():
+				spaced += ch + " "
+			name_spots.append([c, spaced.strip_edges()])
+	return name_spots
 
 func _draw() -> void:
 	var vp := size
@@ -164,14 +269,25 @@ func _draw() -> void:
 	var dst := Rect2(origin + (wmin - vmin) / span * side, (wmax - wmin) / span * side)
 	draw_texture_rect_region(base_tex, dst, src)
 	draw_texture_rect_region(fog_tex, dst, src)
-	draw_rect(rect, Color(0.95, 0.9, 0.75), false, 3.0)
+	draw_border(rect)
 
 	var to_screen := func(w: Vector2) -> Vector2:
 		return origin + (w - vmin) / span * side
 	var inside := func(p: Vector2) -> bool:
 		return rect.grow(-10.0).has_point(p)
 
+	# Large biome names written across their regions when zoomed out, faint, like an old map.
+	if zoom_index >= 2:
+		for bn in biome_name_spots(vc, span):
+			var bp: Vector2 = to_screen.call(bn[0])
+			var text: String = bn[1]
+			var fs := 22 if zoom_index == 2 else 18
+			var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			if rect.grow(-6.0).encloses(Rect2(bp - Vector2(tw * 0.5, fs), Vector2(tw, fs * 1.2))):
+				draw_string(font, bp - Vector2(tw * 0.5, -fs * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.96, 0.9, 0.78, 0.5))
+
 	# Lakes you have spotted, drawn to scale.
+	var lake_marks: Array = []   # lake centres; their tokens go on after the rivers
 	var nearest_lake := -1
 	var nearest_lake_d := INF
 	for i in lakes.size():
@@ -185,11 +301,61 @@ func _draw() -> void:
 			draw_colored_polygon(poly, Color(0.2, 0.5, 0.95, 0.75))
 			poly.append(poly[0])
 			draw_polyline(poly, Color(0.85, 0.95, 1.0), 2.0)
-			labels.append([3, lp + Vector2(-16, 6), "Lake", 18, Color(0.9, 0.97, 1.0)])
+			lake_marks.append(l["pos"])
 		var ld := ppos.distance_to(l["pos"]) - float(l["radius"])
 		if ld < nearest_lake_d:
 			nearest_lake_d = ld
 			nearest_lake = i
+
+	# The rivers, drawn to scale but never thinner than a line you can see.
+	for k in river_lines.size():
+		var line: PackedVector2Array = river_lines[k]
+		var wl: PackedFloat32Array = river_widths[k]
+		var px_w := maxf(2.5, float(wl[wl.size() / 2]) * 2.0 / span * side)
+		var run := PackedVector2Array()   # the stretch of river inside the map frame
+		for wp in line:
+			var sp: Vector2 = to_screen.call(wp)
+			if rect.grow(-2.0).has_point(sp):
+				run.append(sp)
+			else:
+				if run.size() > 1:
+					draw_polyline(run, Color(0.2, 0.5, 0.95, 0.9), px_w)
+				run = PackedVector2Array()
+		if run.size() > 1:
+			draw_polyline(run, Color(0.2, 0.5, 0.95, 0.9), px_w)
+
+	# Lakes: carved ripples on an indigo stamp at the middle of each.
+	var tr: float = [17.0, 14.0, 12.0, 10.0][zoom_index]
+	for lc in lake_marks:
+		var lp: Vector2 = to_screen.call(lc)
+		var rot := MapIcons.tilt_for(lc)
+		MapIcons.token(self, lp, tr * 0.85, MapIcons.INDIGO, rot)
+		MapIcons.ripples(self, lp, tr * 0.85, rot, MapIcons.INDIGO[2])
+		labels.append([3, lp + Vector2(tr + 4, 6), "Lake", 18, Color(0.9, 0.97, 1.0)])
+
+	# Every token is the same carved stamp; its size follows the zoom so the map never clutters.
+
+	# Waterfalls: carved steps on an indigo stamp.
+	for wf in waterfalls:
+		var wp: Vector2 = to_screen.call(wf)
+		if not inside.call(wp):
+			continue
+		var rot := MapIcons.tilt_for(wf)
+		MapIcons.token(self, wp, tr * 0.85, MapIcons.INDIGO, rot)
+		MapIcons.falls(self, wp, tr * 0.85, rot, MapIcons.INDIGO[2])
+		if zoom_index < 2:
+			labels.append([5, wp + Vector2(tr + 4, 5), "Waterfall", 14, Color(0.85, 0.95, 1.0)])
+
+	# Leaf rafts: the Aya fern on a leaf-green stamp (only when zoomed in, there are many).
+	if zoom_index < 2:
+		for rf in rafts:
+			var rp: Vector2 = to_screen.call(rf)
+			if not inside.call(rp):
+				continue
+			var rot := MapIcons.tilt_for(rf)
+			MapIcons.token(self, rp, tr * 0.7, MapIcons.LEAF, rot)
+			MapIcons.aya(self, rp, tr * 0.7, rot, MapIcons.LEAF[2])
+			labels.append([6, rp + Vector2(tr + 2, 5), "Leaf raft", 13, Color(0.7, 1.0, 0.55)])
 
 	# Your pheromone trail.
 	for tp in trail:
@@ -197,7 +363,8 @@ func _draw() -> void:
 		if inside.call(ts):
 			draw_circle(ts, 2.5, Color(0.3, 1.0, 0.25, 0.85))
 
-	# Termite mounds you have spotted: red while the colony lives, grey once it is finished.
+	# Termite mounds you have spotted: the Akoben war horn on terracotta while the colony lives,
+	# a cracked grey stone once it is finished.
 	var nearest := -1
 	var nearest_d := INF
 	for i in mounds.size():
@@ -211,67 +378,91 @@ func _draw() -> void:
 		var np: Vector2 = to_screen.call(mounds[nearest]["pos"])
 		var pp0: Vector2 = to_screen.call(ppos)
 		if inside.call(np) and inside.call(pp0):
-			draw_dashed_line(pp0, np, Color(1, 0.9, 0.3, 0.9), 2.0, 8.0)
+			draw_dashed_line(pp0, np, Color(0.96, 0.75, 0.82, 0.9), 2.0, 8.0)
 	for m in mounds:
 		var mp: Vector2 = to_screen.call(m["pos"])
 		if not inside.call(mp):
 			continue
-		var col := Color(0.6, 0.6, 0.64) if m["dead"] else Color(0.95, 0.2, 0.1)
-		var ts := 1.0 if zoom_index == 0 else (0.7 if zoom_index == 1 else 0.5)
-		var tri := PackedVector2Array([mp + Vector2(0, -15) * ts, mp + Vector2(13, 10) * ts, mp + Vector2(-13, 10) * ts])
-		draw_colored_polygon(tri, col)
-		draw_polyline(PackedVector2Array([tri[0], tri[1], tri[2], tri[0]]), Color(0, 0, 0), 3.0 * ts)
+		var rot := MapIcons.tilt_for(m["pos"])
+		if m["dead"]:
+			MapIcons.token(self, mp, tr, MapIcons.STONE, rot)
+			MapIcons.akoben(self, mp, tr, rot, Color(MapIcons.STONE[2], 0.45))
+			MapIcons.crack(self, mp, tr, rot, MapIcons.STONE[1])
+		else:
+			MapIcons.token(self, mp, tr, MapIcons.TERRACOTTA, rot)
+			MapIcons.akoben(self, mp, tr, rot, MapIcons.TERRACOTTA[2])
 		if zoom_index < 2:
 			var label := "Colony gone" if m["dead"] else "Termite mound"
-			labels.append([4, mp + Vector2(18, 6), label, 18, Color(1, 1, 1)])
+			labels.append([4, mp + Vector2(tr + 6, 6), label, 18, Color(1, 1, 1)])
 
-	# Log cabins.
+	# Biome relics you have seen: the Nyansapo wisdom knot in Ashanti gold.
+	for rl in relics:
+		var lp: Vector2 = to_screen.call(rl["pos"])
+		if not inside.call(lp):
+			continue
+		var rot := MapIcons.tilt_for(rl["pos"])
+		MapIcons.token(self, lp, tr, MapIcons.GOLD, rot)
+		MapIcons.nyansapo(self, lp, tr, rot, MapIcons.GOLD[2])
+		labels.append([2, lp + Vector2(tr + 4, 6), RELIC_NAMES.get(int(rl["biome"]), "Biome relic"), 16, Color(1.0, 0.9, 0.5)])
+
+	# Bosses you have seen and not yet beaten: Akofena, the crossed swords.
+	for bs in bosses:
+		var bp: Vector2 = to_screen.call(bs["pos"])
+		if not inside.call(bp):
+			continue
+		var rot := MapIcons.tilt_for(bs["pos"])
+		MapIcons.token(self, bp, tr * 1.1, MapIcons.TERRACOTTA, rot)
+		MapIcons.akofena(self, bp, tr * 1.1, rot, MapIcons.TERRACOTTA[2])
+		labels.append([1, bp + Vector2(tr + 6, 6), String(bs["name"]), 16, Color(1.0, 0.7, 0.6)])
+
+	# Log cabins: Mframadan, the sturdy house, on a stone slab.
 	for cb in cabins:
 		var cp: Vector2 = to_screen.call(cb)
 		if not inside.call(cp):
 			continue
-		var roof := PackedVector2Array([cp + Vector2(-11, -1), cp + Vector2(0, -11), cp + Vector2(11, -1)])
-		draw_rect(Rect2(cp + Vector2(-8, -1), Vector2(16, 10)), Color(0.55, 0.36, 0.18), true)
-		draw_rect(Rect2(cp + Vector2(-8, -1), Vector2(16, 10)), Color(0, 0, 0), false, 2.0)
-		draw_colored_polygon(roof, Color(0.7, 0.25, 0.15))
-		draw_polyline(PackedVector2Array([roof[0], roof[1], roof[2], roof[0]]), Color(0, 0, 0), 2.0)
-		labels.append([1, cp + Vector2(14, 8), "Cabin", 16, Color(1, 1, 1)])
+		var rot := MapIcons.tilt_for(cb)
+		MapIcons.token(self, cp, tr, MapIcons.STONE, rot)
+		MapIcons.mframadan(self, cp, tr, rot, MapIcons.STONE[2])
+		labels.append([1, cp + Vector2(tr + 4, 8), "Cabin", 16, Color(1, 1, 1)])
 
-	# Corn fields: a golden square with rows of stalks.
+	# Corn fields: Bese saka, the bunch of nuts, plenty.
 	for fm in farms:
 		var fp: Vector2 = to_screen.call(fm)
 		if not inside.call(fp):
 			continue
-		draw_rect(Rect2(fp + Vector2(-10, -10), Vector2(20, 20)), Color(0.86, 0.7, 0.22), true)
-		for i in 4:
-			var lx := -7.0 + float(i) * 4.6
-			draw_line(fp + Vector2(lx, -8), fp + Vector2(lx, 8), Color(0.45, 0.55, 0.15), 2.0)
-		draw_rect(Rect2(fp + Vector2(-10, -10), Vector2(20, 20)), Color(0, 0, 0), false, 2.0)
-		labels.append([1, fp + Vector2(15, 6), "Corn field", 16, Color(1.0, 0.92, 0.5)])
+		var rot := MapIcons.tilt_for(fm)
+		MapIcons.token(self, fp, tr, MapIcons.GOLD, rot)
+		MapIcons.bese_saka(self, fp, tr, rot, MapIcons.GOLD[2])
+		labels.append([1, fp + Vector2(tr + 4, 6), "Corn field", 16, Color(1.0, 0.92, 0.5)])
 
-	# Start.
+	# Spawn Point: Sankofa, go back and fetch it.
 	var sp: Vector2 = to_screen.call(start_pos)
 	if inside.call(sp):
-		draw_rect(Rect2(sp - Vector2(7, 7), Vector2(14, 14)), Color(1, 1, 1), true)
-		draw_rect(Rect2(sp - Vector2(7, 7), Vector2(14, 14)), Color(0, 0, 0), false, 3.0)
-		labels.append([0, sp + Vector2(12, 22), "Start", 16, Color(1, 1, 1)])
+		MapIcons.token(self, sp, tr * 1.15, MapIcons.WINE, -0.05)
+		MapIcons.sankofa(self, sp, tr * 1.15, -0.05, MapIcons.WINE[2])
+		MapIcons.seal(self, sp, tr * 1.15)
+		labels.append([0, sp + Vector2(tr + 8, tr + 12), "Spawn Point", 16, MapIcons.SEAL])
 
-	# Your queen.
+	# Your queen: Adinkrahene, chief of the symbols.
 	if queen_pos != Vector2.INF:
 		var qp: Vector2 = to_screen.call(queen_pos)
 		if inside.call(qp):
-			draw_circle(qp, 9.0, Color(1.0, 0.85, 0.3))
-			draw_arc(qp, 9.0, 0, TAU, 24, Color(0, 0, 0), 3.0)
-			labels.append([0, qp + Vector2(14, -6), "Your queen", 16, Color(1.0, 0.9, 0.5)])
+			MapIcons.token(self, qp, tr * 1.1, MapIcons.WINE, 0.06)
+			MapIcons.adinkrahene(self, qp, tr * 1.1, 0.06, MapIcons.WINE[2])
+			MapIcons.seal(self, qp, tr * 1.1)
+			labels.append([0, qp + Vector2(tr + 8, -6), "Your queen", 16, MapIcons.SEAL])
 
-	# You: a big arrow pointing the way you face.
+	# You: Dwennimmen, the ram's horns, as antennae pointing the way you face.
 	var pp: Vector2 = to_screen.call(ppos)
 	if inside.call(pp):
-		var d := player_dir
-		var sv := Vector2(-d.y, d.x)
-		var arrow := PackedVector2Array([pp + d * 16.0, pp - d * 11.0 + sv * 10.0, pp - d * 5.0, pp - d * 11.0 - sv * 10.0])
-		draw_colored_polygon(arrow, Color(1, 1, 0.2))
-		draw_polyline(PackedVector2Array([arrow[0], arrow[1], arrow[2], arrow[3], arrow[0]]), Color(0, 0, 0), 3.0)
+		var pr := tr * 1.2
+		MapIcons.token(self, pp, pr, MapIcons.WINE, 0.0)
+		draw_arc(pp, pr * 1.3, 0, TAU, 40, Color(0.98, 0.92, 0.94, 0.9), 2.0, true)
+		MapIcons.dwennimmen(self, pp, pr, player_dir, MapIcons.WINE[2])
+
+	# The compass, and the colony's name across the top of the map.
+	MapIcons.compass(self, rect.position + Vector2(side - 34.0, 52.0), 20.0, font)
+	MapIcons.cartouche(self, Vector2(rect.get_center().x, rect.position.y + 8.0), "SPAWN POINT", font, 18)
 
 	# Labels: most important first. A label that would overlap one already placed is left out.
 	labels.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
@@ -296,21 +487,33 @@ func _draw() -> void:
 		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, lb[4])
 
 	# Top line: where you are, and where the nearest living mound is.
-	var top := "Map   [M] close   [Z] zoom   you are at x %d, z %d" % [int(player_pos.x), int(player_pos.z)]
-	draw_string(font, origin + Vector2(0, -34), top, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1, 1, 1))
+	var top := "Map   [M] close   [Z] zoom (%s)   you are at x %d, z %d" % ["whole world" if span >= half * 2.0 else "%d units across" % int(span), int(player_pos.x), int(player_pos.z)]
+	draw_string(font, origin + Vector2(0, -46), top, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1, 1, 1))
 	var info := "No termite mound spotted yet. Explore, then check again."
 	if nearest >= 0:
 		var mpos: Vector2 = mounds[nearest]["pos"]
 		info = "Nearest termite mound: %d units %s" % [int(nearest_d), compass(mpos - ppos)]
-	draw_string(font, origin + Vector2(0, -10), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1.0, 0.85, 0.4))
+	draw_string(font, origin + Vector2(0, -20), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1.0, 0.85, 0.4))
 	var lake_info := "No lake spotted yet. Explore, then check again."
 	if nearest_lake >= 0:
 		var lpos: Vector2 = lakes[nearest_lake]["pos"]
 		lake_info = "Nearest lake: %d units %s" % [maxi(0, int(nearest_lake_d)), compass(lpos - ppos)]
-	draw_string(font, origin + Vector2(0, side + 44.0), lake_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.6, 0.85, 1.0))
-	draw_string(font, origin + Vector2(side - 250.0, side + 44.0), "Window: %d units across" % int(span), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.9, 0.9, 0.9))
+	draw_string(font, origin + Vector2(0, side + 56.0), lake_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.6, 0.85, 1.0))
+	# The nearest river, so you can find one even when it is off the edge of the window.
+	var river_d := INF
+	var river_at := Vector2.ZERO
+	for line in river_lines:
+		for wp: Vector2 in line:
+			var dd := ppos.distance_to(wp)
+			if dd < river_d:
+				river_d = dd
+				river_at = wp
+	if river_d < INF:
+		var river_info := "Nearest river: %d units %s" % [int(river_d), compass(river_at - ppos)] if river_d > 30.0 else "You are at a river"
+		var rw := font.get_string_size(river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_string(font, origin + Vector2(side - rw, side + 56.0), river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.45, 0.7, 1.0))
 	var kx := origin.x
 	for i in 7:
-		draw_rect(Rect2(Vector2(kx, origin.y + side + 8.0), Vector2(14, 14)), BIOME_COLORS[i], true)
-		draw_string(font, Vector2(kx + 20.0, origin.y + side + 21.0), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1))
+		draw_rect(Rect2(Vector2(kx, origin.y + side + 18.0), Vector2(14, 14)), BIOME_COLORS[i], true)
+		draw_string(font, Vector2(kx + 20.0, origin.y + side + 31.0), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1))
 		kx += side / 7.0

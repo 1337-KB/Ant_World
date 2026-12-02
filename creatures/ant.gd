@@ -79,6 +79,10 @@ var role := 0                  # 0 = worker, 1 = soldier
 var max_health := MAX_HEALTH
 var rocks := 0                 # soldiers make these from soil and throw them
 var eat_cd := 0.0
+var eating := 0.0            # seconds of chewing left; 0 when not eating
+var eat_last_health := 0.0   # used to notice that you were hurt mid-meal
+const EAT_TIME := 1.6        # how long one sugar takes to eat
+const EAT_MOVE := 0.3        # walking speed while eating, as a fraction of normal
 var dash_time := 0.0           # time left in the current dash
 var dash_cd := 0.0
 var dash_vec := Vector3.ZERO
@@ -92,6 +96,28 @@ var body_mat: StandardMaterial3D
 var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn pearly when shell armor is worn
 var soldier_parts: Node3D
 var terrain_speed := 1.0       # set by the biome: cold and mud slow the ant
+var trail_boost := 1.0         # set by your pheromone trail: walking a trail is faster (pheromone.gd)
+# Momentum: speed you build up carries on. Landing from a launch or glide, coming out of a forward
+# dash, sprint-hopping and running downhill all add speed on top of your walk or sprint; it bleeds
+# away over a second or two, faster uphill or when you let go of W. In the air you keep your speed
+# and only steer, so a sprint, a jump and a wall climb flow into each other.
+const MOMENTUM_MAX := 12.0      # most extra speed you can carry
+const MOMENTUM_DECAY := 4.0     # extra speed lost per second while you keep running forward
+const MOMENTUM_STOP := 12.0     # ...and while you are not pressing forward (a short skid)
+const LAND_KEEP := 0.9          # share of your air speed kept when you land
+const HOP_BONUS := 1.5          # extra speed for each sprint-jump, while you have less than HOP_CAP
+const HOP_CAP := 6.0
+const DASH_CARRY := 6.0         # extra speed you keep coming out of a forward dash
+const SLOPE_GAIN := 12.0        # speed gained per second running straight down (scaled by the slope)
+const SLOPE_LOSS := 10.0        # speed lost per second running straight up a wall
+const AIR_TURN := 2.5           # how quickly you can steer a fast jump in the air
+var momentum := 0.0
+var mom_dir := Vector3.ZERO     # the way the momentum is carrying you
+var air_speed := 0.0            # how fast you were moving sideways in the air, for the landing
+var flung := false             # true while flying through the air from a spring grass blade (spring_grass.gd)
+var seeds := 0                 # dandelion seeds carried, for gliding (travel.gd)
+var riding: Node3D = null      # the leaf raft you are sitting on: it moves you, not your legs (rafting.gd)
+var current := Vector3.ZERO    # a river's flow, pushing you while you swim (rafting.gd)
 var sprint_cost_mult := 1.0    # set by the biome: heat drains sprint energy faster
 var has_queen := false   # set by main every frame
 var water_surface: Callable   # (position) -> water level there, or a very low number if not in water. Set by main.
@@ -121,7 +147,7 @@ var poison_dps := 0.0
 var poison_tick := 0.0
 
 # Visual model
-var model: Node3D
+var model: AntModel          # the body, legs and their animation: see ant_model.gd
 var legs := []               # each entry: {"node": Node3D, "phase": float}
 var walk_phase := 0.0
 var load_bulge: MeshInstance3D
@@ -170,10 +196,10 @@ func _ready() -> void:
 # ---------- Model ----------
 
 func build_model() -> void:
-	model = Node3D.new()
+	model = AntModel.new()
 	model.position = Vector3(0, 0.4 * BODY_SCALE, 0)
 	model.scale = Vector3.ONE * BODY_SCALE
-	add_child(model)
+	add_child(model)   # builds itself in _ready, so its materials exist from here on
 
 	# A small glow of its own, so the ant stays visible in shadow (under a boss, in a tunnel).
 	var self_light := OmniLight3D.new()
@@ -184,57 +210,9 @@ func build_model() -> void:
 	self_light.position = Vector3(0, 0.9, 0)
 	add_child(self_light)
 
-	var mat := StandardMaterial3D.new()
-	body_mat = mat
-	mat.albedo_color = Color(0.16, 0.07, 0.04)
-	mat.roughness = 0.4
-	mat.metallic = 0.1
-	mat.rim_enabled = true   # a soft edge light so the dark body does not vanish against the ground
-	mat.rim = 0.3
-	mat.rim_tint = 0.4
-
-	# Thorax, head, abdomen. The ant faces -Z.
-	thorax_mat = mat.duplicate() as StandardMaterial3D
-	_blob(thorax_mat, 0.22, Vector3(1.0, 1.0, 1.3), Vector3(0, 0, 0))
-	_blob(mat, 0.20, Vector3(1.0, 0.9, 1.0), Vector3(0, 0.02, -0.5))
-	_blob(mat, 0.32, Vector3(1.0, 0.95, 1.35), Vector3(0, 0, 0.62))
-
-	# Six legs: 0 right-front, 1 left-front, 2 right-mid, 3 left-mid, 4 right-hind, 5 left-hind.
-	for i in 6:
-		var side := 1.0 if i % 2 == 0 else -1.0
-		var row := floori(i / 2.0)
-		var leg := Node3D.new()
-		leg.position = Vector3(side * 0.1, -0.06, -0.18 + row * 0.18)
-		leg.rotation.z = side * 0.9
-		var seg := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.022
-		cyl.bottom_radius = 0.012
-		cyl.height = 0.6
-		seg.mesh = cyl
-		seg.material_override = mat
-		seg.position = Vector3(0, -0.3, 0)
-		leg.add_child(seg)
-		model.add_child(leg)
-		# Tripod gait: three legs swing together while the other three swing opposite.
-		var phase := 0.0 if (i == 0 or i == 3 or i == 4) else PI
-		legs.append({"node": leg, "phase": phase})
-
-	# Two antennae.
-	for s in [-1.0, 1.0]:
-		var ant_pivot := Node3D.new()
-		ant_pivot.position = Vector3(s * 0.07, 0.1, -0.64)
-		ant_pivot.rotation = Vector3(-1.1, 0.0, -s * 0.35)
-		var stalk := MeshInstance3D.new()
-		var sc := CylinderMesh.new()
-		sc.top_radius = 0.008
-		sc.bottom_radius = 0.014
-		sc.height = 0.5
-		stalk.mesh = sc
-		stalk.material_override = mat
-		stalk.position = Vector3(0, 0.25, 0)
-		ant_pivot.add_child(stalk)
-		model.add_child(ant_pivot)
+	# The body: a dark brown carpenter-ant worker with jointed legs that step by inverse kinematics.
+	body_mat = model.body_mat
+	thorax_mat = model.thorax_mat
 
 	# The load carried on the abdomen. Grows with how full your inventory is.
 	load_mat = StandardMaterial3D.new()
@@ -251,40 +229,11 @@ func build_model() -> void:
 	load_bulge.visible = false
 	model.add_child(load_bulge)
 
-	# Soldier gear: a big armored head and long jaws. Hidden for workers.
+	# Soldier gear node, kept for anything that toggles it. Empty.
 	soldier_parts = Node3D.new()
 	soldier_parts.visible = false
 	model.add_child(soldier_parts)
-	var head_mat := StandardMaterial3D.new()
-	head_mat.albedo_color = Color(0.5, 0.1, 0.05)
-	head_mat.roughness = 0.35
-	head_mat.metallic = 0.2
-	var head := MeshInstance3D.new()
-	var hm := SphereMesh.new()
-	hm.radius = 0.27
-	hm.height = 0.54
-	hm.radial_segments = 16
-	hm.rings = 8
-	head.mesh = hm
-	head.material_override = head_mat
-	head.scale = Vector3(1.25, 1.0, 1.15)
-	head.position = Vector3(0, 0.03, -0.52)
-	soldier_parts.add_child(head)
-	for s2 in [-1.0, 1.0]:
-		var jaw_pivot := Node3D.new()
-		jaw_pivot.position = Vector3(s2 * 0.14, -0.04, -0.7)
-		jaw_pivot.rotation.y = -s2 * 0.4
-		var jaw := MeshInstance3D.new()
-		var jm := CylinderMesh.new()
-		jm.top_radius = 0.012
-		jm.bottom_radius = 0.04
-		jm.height = 0.4
-		jaw.mesh = jm
-		jaw.material_override = mat
-		jaw.rotation.x = PI / 2.0
-		jaw.position = Vector3(0, 0, -0.18)
-		jaw_pivot.add_child(jaw)
-		soldier_parts.add_child(jaw_pivot)
+	# (The soldier's bigger head and jaws are part of the model: see AntModel.set_soldier.)
 
 func _blob(mat: StandardMaterial3D, radius: float, squash: Vector3, pos: Vector3) -> void:
 	var mi := MeshInstance3D.new()
@@ -344,14 +293,11 @@ func set_xray(node: Node, mat: Material) -> void:
 		set_xray(child, mat)
 
 func update_model(delta: float) -> void:
-	# Legs swing faster the faster the ant moves.
-	var moving := clampf(velocity.length() / SPEED, 0.0, 1.0)
-	if not attached:
-		moving = 0.15
-	walk_phase += delta * 14.0 * moving
-	for leg in legs:
-		var node: Node3D = leg["node"]
-		node.rotation.x = sin(walk_phase + float(leg["phase"])) * 0.5 * moving
+	# The legs step at the speed the ant really moves: forward, backward, or turning on the spot.
+	var forward_speed := velocity.dot(-global_transform.basis.z) / SPEED
+	var ground_speed := (velocity - global_transform.basis.y * velocity.dot(global_transform.basis.y)).length() / SPEED
+	var signed := signf(forward_speed) * minf(ground_speed, 1.8) if absf(forward_speed) > 0.05 else ground_speed
+	model.animate(delta, signed, key_turn, attached, swimming)
 
 	# Show the load, sized by how full the inventory is, tinted by the main resource.
 	var total := 0
@@ -450,6 +396,7 @@ func _physics_process(delta: float) -> void:
 	detach_timer -= delta
 	eat_cd -= delta
 	dash_cd -= delta
+	update_eating(delta)
 	invuln -= delta
 	webbed_time -= delta
 	if web_cocoon != null:
@@ -462,6 +409,11 @@ func _physics_process(delta: float) -> void:
 		if poison_tick <= 0.0:
 			poison_tick = 1.0
 			take_damage(poison_dps)
+
+	if riding != null:
+		swimming = false
+		attached = false
+		return   # on a leaf raft: rafting.gd moves you
 
 	# Walk relative to where the ant is facing (always along its surface).
 	var input := Vector3.ZERO
@@ -491,7 +443,9 @@ func _physics_process(delta: float) -> void:
 	if webbed_time > 0.0:
 		dir = Vector3.ZERO
 
-	var speed: float = SPEED * stat("speed") * (1.0 - load_slow()) * terrain_speed
+	var speed: float = SPEED * stat("speed") * (1.0 - load_slow()) * terrain_speed * trail_boost
+	if eating > 0.0:
+		speed *= EAT_MOVE   # you slow down to chew
 
 	# Water: wading slows you down, and once your body is under the surface you swim.
 	var surf := -INF
@@ -524,6 +478,9 @@ func _physics_process(delta: float) -> void:
 	dash_key_down = key_now
 	if dash_time > 0.0:
 		dash_time -= delta
+		if dash_time <= 0.0 and dash_forward and input.z < 0.0:
+			momentum = maxf(momentum, DASH_CARRY)   # come out of a forward dash still running fast
+			mom_dir = dash_vec
 		dir = dash_vec
 		# Eased: speeds up smoothly, then slows smoothly into your walking speed, so it never starts or stops with a jolt.
 		var p := clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0)
@@ -533,11 +490,14 @@ func _physics_process(delta: float) -> void:
 			dash_strike()
 
 	if swimming:
+		flung = false
+		momentum = 0.0
 		swim(delta, depth)
 		return
 
 	# 1. Find a surface to stick to. No surface means we're falling.
 	var target_up := Vector3.UP
+	var was_attached := attached
 	attached = false
 	if detach_timer <= 0.0:
 		var n = find_surface(dir)
@@ -551,17 +511,57 @@ func _physics_process(delta: float) -> void:
 
 	# 3. Move.
 	if attached:
-		velocity = dir * speed - basis.y * STICK_FORCE
+		flung = false
+		var forward := input.z < 0.0 and dash_time <= 0.0 and webbed_time <= 0.0
+		if not was_attached:
+			# Landing: keep most of the speed you had in the air.
+			var keep := air_speed * LAND_KEEP - speed
+			if keep > momentum:
+				momentum = minf(MOMENTUM_MAX, keep)
+				mom_dir = Vector3(velocity.x, 0.0, velocity.z)
+		if dir != Vector3.ZERO and forward:
+			mom_dir = dir
+			momentum += (maxf(0.0, -dir.y) * SLOPE_GAIN - maxf(0.0, dir.y) * SLOPE_LOSS) * delta   # downhill speeds you up, uphill slows you
+			momentum = clampf(momentum - MOMENTUM_DECAY * delta, 0.0, MOMENTUM_MAX)
+		else:
+			momentum = maxf(0.0, momentum - MOMENTUM_STOP * delta)
+		var move := dir * speed
+		if momentum > 0.0:
+			if forward:
+				move = dir * (speed + momentum)
+			else:
+				var slide := (mom_dir - basis.y * mom_dir.dot(basis.y)).normalized()   # skid on along the ground
+				move += slide * momentum
+		velocity = move - basis.y * STICK_FORCE
 		if Input.is_key_pressed(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
-			velocity = dir * speed + basis.y * JUMP_SPEED
+			if sprinting and forward and momentum < HOP_CAP:
+				momentum += HOP_BONUS   # sprint-hopping builds speed
+			velocity = move + (dir * HOP_BONUS if sprinting and forward else Vector3.ZERO) + basis.y * JUMP_SPEED
 			detach_timer = 0.25
 	else:
 		velocity.y -= GRAVITY * delta
-		# Limited steering in the air.
 		var flat := Vector3(velocity.x, 0.0, velocity.z)
-		flat = flat.lerp(Vector3(dir.x, 0.0, dir.z) * speed, 4.0 * delta)
+		if flung:
+			# Flung from a grass blade: keep the speed, and steer a little with A, D and the mouse.
+			var fwd := Vector3(-basis.z.x, 0.0, -basis.z.z).normalized()
+			if flat.length() > 0.5 and fwd.length() > 0.5:
+				var turn := clampf(flat.normalized().signed_angle_to(fwd, Vector3.UP), -1.2 * delta, 1.2 * delta)
+				flat = flat.rotated(Vector3.UP, turn)
+		else:
+			var want := Vector3(dir.x, 0.0, dir.z)
+			var fast := flat.length()
+			if fast > speed + 0.5 and want.length() > 0.1:
+				# Moving faster than you can run: keep the speed and only steer.
+				var turned := flat.normalized().slerp(want.normalized(), minf(1.0, AIR_TURN * delta))
+				flat = turned * maxf(speed, fast - 1.0 * delta)
+			elif want.length() <= 0.1:
+				flat = flat.move_toward(Vector3.ZERO, 6.0 * delta)   # let go of W and you slow gently
+			else:
+				# Limited steering in the air.
+				flat = flat.lerp(want * speed, 4.0 * delta)
 		velocity.x = flat.x
 		velocity.z = flat.z
+		air_speed = Vector2(velocity.x, velocity.z).length()
 
 	move_and_slide()
 	collect_nearby()
@@ -704,25 +704,7 @@ func collect_nearby() -> void:
 				r.queue_free()
 				if rocks >= ROCK_CAP:
 					break
-	for node in Registry.of("pickups"):
-		var p := node as Pickup
-		if p.amount <= 0 or p.global_position.distance_to(center) > reach:
-			continue
-		var cap := int(carry_cap(p.kind))
-		if cap <= 0:
-			# This class cannot carry it. A soldier eats sugar on the spot instead.
-			if p.kind == "sugar" and eat_cd <= 0.0 and (health < max_health or poison_time > 0.0):
-				if p.take(1) > 0:
-					eat_cd = 0.3
-					health = minf(max_health, health + SUGAR_HEAL)
-					poison_time = 0.0
-					poison_dps = 0.0
-			continue
-		var have: int = inventory[p.kind]
-		var space := cap - have
-		if space <= 0:
-			continue
-		inventory[p.kind] = have + p.take(space)
+	# Resources and finds are picked up by hand with E (gathering.gd), not by walking over them.
 
 # ---------- Classes ----------
 
@@ -758,9 +740,11 @@ func set_role(new_role: int) -> Dictionary:
 
 func apply_role_look() -> void:
 	var soldier := role == 1
-	body_mat.albedo_color = Color(0.32, 0.07, 0.04) if soldier else Color(0.16, 0.07, 0.04)
+	body_mat.albedo_color = Color(0.33, 0.12, 0.06) if soldier else AntModel.BASE_COLOR   # soldiers are a deeper red-brown
 	update_thorax()
-	soldier_parts.visible = soldier
+	model.set_caste(AntModel.SOLDIER if soldier else AntModel.WORKER)   # majors have a huge head and heavy jaws
+	if xray_mat != null:
+		set_xray(model, xray_mat)   # the rebuilt body needs its see-through-bushes outline again
 	model.scale = Vector3.ONE * BODY_SCALE * (1.18 if soldier else 1.0)
 
 # Total slowdown from everything you're carrying.
@@ -815,23 +799,49 @@ func apply_poison(seconds: float, dps: float) -> void:
 	poison_time = maxf(poison_time, seconds)
 	poison_dps = maxf(poison_dps, dps)
 
-# Eat one sugar from what you carry. Returns true if it worked.
+# Eat one sugar from what you carry. Eating takes a moment: you slow down and chew while the health
+# trickles in (see update_eating). Returns true if it worked or you are already eating.
 func eat_sugar() -> bool:
-	if int(inventory["sugar"]) <= 0 or health >= max_health:
+	if eating > 0.0:
+		return true
+	if int(inventory["sugar"]) <= 0 or (health >= max_health and poison_time <= 0.0):
 		return false
 	inventory["sugar"] = int(inventory["sugar"]) - 1
-	health = minf(max_health, health + SUGAR_HEAL)
-	poison_time = 0.0   # sugar cures poison
-	poison_dps = 0.0
+	start_eating()
 	return true
+
+func start_eating() -> void:
+	eating = EAT_TIME
+	eat_last_health = health
+
+# Called every physics frame. Heals a little each frame while you chew, cures poison at the end,
+# and stops the meal early if something hurts you (the sugar is already gone).
+func update_eating(delta: float) -> void:
+	if eating <= 0.0:
+		return
+	if health < eat_last_health - 0.01:
+		eating = 0.0   # hurt: you stop eating
+		eat_cd = 0.5
+		return
+	eating -= delta
+	health = minf(max_health, health + SUGAR_HEAL * delta / EAT_TIME)
+	eat_last_health = health
+	if eating <= 0.0:
+		eating = 0.0
+		eat_cd = 0.3
+		poison_time = 0.0   # sugar cures poison
+		poison_dps = 0.0
 
 func respawn() -> void:
 	health = (REGEN_CAP if has_queen else NO_QUEEN_RESPAWN_HEALTH) * max_health / MAX_HEALTH
 	poison_time = 0.0
 	poison_dps = 0.0
+	momentum = 0.0
 	global_position = spawn_point
 	basis = Basis.IDENTITY
 	velocity = Vector3.ZERO
+	flung = false
+	riding = null
 
 # How much of a kind of thing you carry: sugar, pebble, fiber, soil, or water.
 func carried(kind: String) -> float:
@@ -878,7 +888,7 @@ func swim(delta: float, depth: float) -> void:
 	if move.length() == 0.0 and vertical == 0.0:
 		target.y = clampf((depth - FLOAT_DEPTH) * 1.5, -1.5, 2.0)   # drift up to the surface
 
-	velocity = velocity.lerp(target, minf(1.0, 5.0 * delta))
+	velocity = velocity.lerp(target + current, minf(1.0, 5.0 * delta))
 	move_and_slide()
 	# Bumping the edge of a lily pad while swimming hops you up onto it.
 	if move.length() > 0.0:

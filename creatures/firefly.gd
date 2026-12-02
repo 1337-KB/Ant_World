@@ -22,6 +22,7 @@ var flash := 0.0              # brief extra glow when hit
 var glow_mat: StandardMaterial3D
 var light: OmniLight3D
 var wings: Array[MeshInstance3D] = []
+var model: FireflyModel
 
 func _ready() -> void:
 	max_health = 30.0
@@ -40,39 +41,18 @@ func on_hurt() -> void:
 	state = State.FLEE
 
 func build_model() -> void:
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.12, 0.1, 0.08)
-	dark.roughness = 0.7
-	glow_mat = StandardMaterial3D.new()
-	glow_mat.albedo_color = Color(0.9, 1.0, 0.4)
-	glow_mat.emission_enabled = true
-	glow_mat.emission = Color(0.7, 1.0, 0.2)
-	glow_mat.emission_energy_multiplier = 2.0
-
-	# Body: a small dark thorax and head, and a glowing abdomen behind them.
-	add_blob(dark, Vector3(0.22, 0.18, 0.34), Vector3(0, 0, 0))
-	add_blob(dark, Vector3(0.16, 0.14, 0.16), Vector3(0, 0.02, -0.28))
-	add_blob(glow_mat, Vector3(0.26, 0.22, 0.4), Vector3(0, -0.02, 0.38))
-
-	# Two thin wings that flap.
-	var wing_mat := StandardMaterial3D.new()
-	wing_mat.albedo_color = Color(0.85, 0.9, 0.8, 0.5)
-	wing_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	for side in [-1.0, 1.0]:
-		var wing := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.55, 0.02, 0.22)
-		wing.mesh = bm
-		wing.material_override = wing_mat
-		wing.position = Vector3(0.3 * side, 0.12, 0.05)
-		add_child(wing)
-		wings.append(wing)
+	# A common eastern firefly in flight (see models/firefly_model.gd). Its lantern material is the one
+	# this script pulses, and its hind wings are the ones it flaps.
+	model = FireflyModel.new()
+	add_child(model)
+	glow_mat = model.glow_mat
+	wings = model.wings
 
 	light = OmniLight3D.new()
 	light.light_color = Color(0.8, 1.0, 0.3)
 	light.omni_range = 7.0
 	light.shadow_enabled = false
-	light.position = Vector3(0, 0, 0.4)
+	light.position = Vector3(0, -0.1, 0.6)
 	add_child(light)
 
 func add_blob(mat: StandardMaterial3D, size: Vector3, pos: Vector3) -> void:
@@ -138,7 +118,11 @@ func pick_target() -> void:
 func move(step: Vector3) -> void:
 	if step.length() < 0.0001:
 		return
-	look_at(global_position + step, Vector3.UP)
+	# Face the way it flies. Far from the middle of the world a tiny step can round away to nothing,
+	# and a straight up or down step has no direction to face, so those keep the old facing.
+	var face := Vector3(step.x, 0.0, step.z)
+	if face.length() > 0.001:
+		basis = Basis.looking_at(face.normalized(), Vector3.UP)
 
 	# Solid things in the way (trunks, boulders, ground) stop it, and it slides along them.
 	var q := PhysicsRayQueryParameters3D.create(global_position, global_position + step + step.normalized() * 0.7)
@@ -162,6 +146,7 @@ func move(step: Vector3) -> void:
 	global_position = p
 
 func animate(delta: float) -> void:
+	model.animate(delta)
 	flash = maxf(0.0, flash - delta * 3.0)
 	var pulse := 0.5 + 0.5 * sin(time * 3.0 + phase)
 	glow_mat.emission_energy_multiplier = 1.0 + 2.0 * pulse + 3.0 * flash

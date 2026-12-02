@@ -26,6 +26,12 @@ uniform sampler2D cells : repeat_enable, filter_linear_mipmap;   // cell edges: 
 uniform float fade_start = 200.0;   // the detailed ground starts to thin out here...
 uniform float fade_end = 262.0;     // ...and is gone here, where the distant land takes over
 uniform float bump_height = 0.16;   // how tall the surface detail is, in world units
+// Woodlands (woodlands.gd): a map of the whole world giving each patch of woodland its own floor colour and a
+// carpet of fallen leaves, needles, moss or petals. Off until the map is made.
+uniform sampler2D wl_tint : hint_default_black, filter_linear, repeat_disable;   // rgb: floor colour / 2, a: how much carpet
+uniform sampler2D wl_over : hint_default_black, filter_linear, repeat_disable;   // rgb: the carpet's colour
+uniform float wl_half = 12000.0;
+uniform float wl_on = 0.0;
 
 varying vec3 wpos;
 varying vec3 wnrm;
@@ -89,6 +95,28 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		ao = 0.93 + 0.07 * smoothstep(0.0, 0.5, c1);   // dark in the seams between moss cushions
 		rough = 0.95;
 		strength = 0.6;
+	} else if (id == 13) {
+		// Meadow turf, painted from the same palette as the blades (hill_grass.gd) so ground and blades read as one
+		// surface: a flat mid green between the blade root and the blade body, with soft clump-sized patches of
+		// lusher and sun-dried grass from two scales of noise. No streaks or fibres: close up the real blades carry
+		// the detail, and the ground only has to be the colour you see between them.
+		float macro = tri_grain(wp * 0.015, w);
+		float patch = tri_grain(wp * 0.07 + 3.1, w);
+		vec3 mid = vec3(0.12, 0.27, 0.05);
+		vec3 lush = vec3(0.09, 0.26, 0.05);
+		vec3 dry = vec3(0.20, 0.31, 0.07);
+		vec3 turf = mix(lush, dry, smoothstep(0.35, 0.75, macro));
+		turf = mix(mid, turf, 0.8);
+		// Only a soft shade between clumps; the real blades carry the detail.
+		float tuft = tri_cells(wp * 0.6, w);
+		turf *= 0.82 + 0.3 * smoothstep(0.1, 0.9, tuft);
+		turf *= 0.94 + 0.12 * patch;
+		base = mix(turf, base * 0.9, 0.04);
+		k = 1.0;
+		h = patch * 0.1;
+		rough = 0.85;
+		spec = 0.1;
+		strength = 0.2;
 	} else if (id == 10) {
 		// Savanna ground: sun-baked earth in big drifting patches of ochre, bleached straw and darker soil, with
 		// dry cracks in the baked areas, scattered pale pebbles, dark specks and bits of straw.
@@ -162,12 +190,35 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		rough = 0.95;
 		strength = 0.85;
 	} else if (id == 6) {
-		// Mud: dark and damp. Only a soft sheen, not a mirror: at a low sun a glossy riverbed lit up like a sheet of metal.
-		k = 0.85 + 0.25 * g1;
-		h = g1 * 0.3 + g3 * 0.1;
-		rough = 0.72;
-		spec = 0.22;
-		strength = 0.6;
+		// Mud: wet, dark, soft and glossy. Mostly smooth slick with soft lumps and slumps, shallow puddles that
+		// shine like glass, a green algae film and bits of rotting plant. Only a few small spots near the edges of
+		// the wet zone have started to dry and crack. The sheen stays moderate: at a low sun a glossy riverbed lit up like metal.
+		float g4 = tri_grain(wp * 0.12, w);
+		float fine = tri_grain(wp * 6.0, w);
+		float lump = smoothstep(0.0, 0.5, c1);                           // soft rounded mounds of mud
+		float dry = smoothstep(0.66, 0.8, g4 * 0.7 + g1 * 0.3);          // a rare drier patch
+		float pm = g4 * 0.45 + g2 * 0.3 + g3 * 0.25;                      // puddle map: three scales, so the shapes are not blobs
+		float puddle = smoothstep(0.42, 0.62, pm) * (1.0 - dry);          // wide, soft edge: water seeps into the mud
+		float rim = smoothstep(0.34, 0.46, pm) * (1.0 - smoothstep(0.46, 0.6, pm)) * (1.0 - dry);   // a dark saturated ring around each puddle
+		float crack = (1.0 - smoothstep(0.02, 0.07, c1 + 0.05 * (g2 - 0.5))) * dry;
+		vec3 slick = mix(vec3(0.075, 0.055, 0.038), vec3(0.15, 0.11, 0.07), lump * (0.3 + 0.7 * g3));
+		vec3 mcol = mix(slick, vec3(0.24, 0.19, 0.13), dry);
+		float algae = smoothstep(0.58, 0.74, g3 * 0.5 + g4 * 0.5);
+		mcol = mix(mcol, vec3(0.11, 0.16, 0.06), algae * 0.5);
+		mcol = mix(mcol, vec3(0.04, 0.03, 0.02), rim * 0.7);              // saturated, dark wet mud around the water
+		mcol = mix(mcol, vec3(0.055, 0.07, 0.04), puddle * 0.85);         // standing water: dark olive, not blue
+		mcol = mix(mcol, vec3(0.05, 0.035, 0.025), crack * 0.8);
+		float debris = step(0.92, fine) * step(0.4, g2) * (1.0 - puddle);
+		float stone = step(0.97, tri_grain(wp * 9.0, w));
+		mcol = mix(mcol, vec3(0.06, 0.045, 0.03), debris * 0.7);
+		mcol = mix(mcol, vec3(0.4, 0.38, 0.34), stone * 0.8);
+		base = mix(base * 0.7, mcol, 0.9);
+		k = 0.92 + 0.14 * fine;
+		h = lump * 0.35 * (1.0 - puddle) + 0.15 * g2 - crack * 0.6 + stone * 0.3 + debris * 0.1;
+		ao = 1.0 - crack * 0.4;
+		rough = mix(mix(0.3, 0.8, dry), 0.12, puddle);
+		spec = mix(mix(0.36, 0.1, dry), 0.4, puddle);
+		strength = 0.7;
 	} else if (id == 9) {
 		// Snow: wide soft drifts, wind-carved ridges that all run the same way, cool bluish hollows, warm lit crests,
 		// and tiny ice crystals that catch the light as sparkles.
@@ -273,6 +324,9 @@ void fragment() {
 			continue;
 		}
 		int idi = dflt[i];
+		if (i == 0 && fid == 13) {
+			idi = 13;   // meadow turf instead of the forest floor
+		}
 		vec3 a_i;
 		float h_i;
 		float r_i;
@@ -288,6 +342,26 @@ void fragment() {
 		strength += t_i * wi;
 	}
 
+	if (fid == 13) {
+		// Grass looks brighter and silkier at a low angle, as in a field seen from a distance.
+		float graze = pow(1.0 - clamp(dot(normalize(NORMAL), VIEW), 0.0, 1.0), 3.0);
+		albedo = mix(albedo, albedo * vec3(1.3, 1.35, 0.8) + vec3(0.03, 0.05, 0.0), graze * 0.65);
+		// Far away the ground drifts toward the colour of the blade bodies, so thinned or missing grass still reads as full.
+		float far_t = smoothstep(35.0, 75.0, length(VERTEX));
+		albedo = mix(albedo, vec3(0.22, 0.40, 0.09) * (0.9 + 0.2 * g3), far_t * 0.7);
+	}
+	{
+		// Woodlands: only on the top of grassy ground, never on tunnel walls or rock. Off (wl_on 0) until the map is made.
+		vec2 wuv = wpos.xz / (2.0 * wl_half) + 0.5;
+		vec4 wt = texture(wl_tint, wuv);
+		vec3 wo = texture(wl_over, wuv).rgb;
+		float top = clamp(fam.x + fam.y, 0.0, 1.0) * smoothstep(0.55, 0.85, wnrm.y) * wl_on;
+		albedo = mix(albedo, albedo * wt.rgb * 2.0, top);
+		// The carpet lies in drifts: thick in some places, thin or bare in others, each leaf-sized fleck a little different.
+		float drift = smoothstep(0.42, 0.68, texture(grain, wpos.xz * 0.11 + 7.0).r * 0.65 + texture(grain, wpos.xz * 0.9).r * 0.35);
+		float fleck = 0.75 + 0.5 * texture(grain, wpos.xz * 3.1).r;
+		albedo = mix(albedo, wo * fleck, clamp(wt.a * drift * 1.4, 0.0, 0.9) * top);
+	}
 	ALBEDO = albedo;
 	ROUGHNESS = rough;
 	SPECULAR = spec;

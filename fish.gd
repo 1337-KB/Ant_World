@@ -31,6 +31,7 @@ var retreat := 0.0
 var wander_wait := 0.0
 var fish_size := 1.0
 var tail: Node3D
+var model: FishModel
 var species := 0
 var tail_rate := 6.0
 
@@ -77,80 +78,15 @@ func make_mat(color: Color, rough: float = 0.4, metal: float = 0.0) -> StandardM
 	return mat
 
 func build_model() -> void:
-	var back: Color
-	var belly: Color
-	var fin: Color
-	if aggressive:
-		back = Color(0.45, 0.07, 0.06)
-		belly = Color(0.85, 0.5, 0.3)
-		fin = Color(0.7, 0.12, 0.08)
-	else:
-		match species:
-			0:
-				back = Color(0.95, 0.5, 0.12)    # orange
-				belly = Color(1.0, 0.85, 0.6)
-				fin = Color(1.0, 0.65, 0.25)
-			1:
-				back = Color(0.35, 0.5, 0.65)    # blue silver
-				belly = Color(0.88, 0.92, 0.95)
-				fin = Color(0.5, 0.65, 0.8)
-			_:
-				back = Color(0.85, 0.75, 0.2)    # yellow
-				belly = Color(1.0, 0.95, 0.7)
-				fin = Color(0.95, 0.85, 0.35)
-	var body_mat := make_mat(back, 0.3, 0.35)
-	var belly_mat := make_mat(belly, 0.35, 0.25)
-	var fin_mat := make_mat(fin, 0.5)
-	fin_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var eye_white := make_mat(Color(0.95, 0.95, 0.9), 0.2)
-	var eye_dark := make_mat(Color(0.03, 0.03, 0.04), 0.1)
-	if aggressive:
-		eye_dark = make_mat(Color(1.0, 0.1, 0.05), 0.2)
-		eye_dark.emission_enabled = true
-		eye_dark.emission = Color(1.0, 0.1, 0.05)
-		eye_dark.emission_energy_multiplier = 1.6
-
+	# A freshwater lake fish (see models/fish_model.gd): pumpkinseed, shiner or yellow perch, or the
+	# toothy redfin pickerel for an aggressive one.
 	var root := Node3D.new()
 	root.scale = Vector3.ONE * fish_size
 	add_child(root)
-	# It swims toward -Z.
-	blob(body_mat, Vector3(0.62, 0.72, 1.7), Vector3.ZERO, root)
-	blob(belly_mat, Vector3(0.5, 0.45, 1.45), Vector3(0, -0.14, 0.02), root)
-	tail = Node3D.new()
-	tail.position = Vector3(0, 0, 0.75)
-	root.add_child(tail)
-	blob(fin_mat, Vector3(0.05, 0.75, 0.55), Vector3(0, 0, 0.32), tail)
-	blob(body_mat, Vector3(0.28, 0.3, 0.5), Vector3(0, 0, 0.0), tail)
-	blob(fin_mat, Vector3(0.05, 0.42, 0.7), Vector3(0, 0.4, -0.55), root)           # back fin
-	for side in [-1.0, 1.0]:
-		var pec := blob(fin_mat, Vector3(0.5, 0.05, 0.3), Vector3(side * 0.36, -0.12, -0.35), root)
-		pec.rotation.z = side * 0.4
-		blob(eye_white, Vector3(0.2, 0.2, 0.2), Vector3(side * 0.24, 0.12, -0.62), root)
-		blob(eye_dark, Vector3(0.11, 0.11, 0.11), Vector3(side * 0.31, 0.12, -0.66), root)
-	if aggressive:
-		# A heavy lower jaw with teeth, and spines along the back.
-		blob(body_mat, Vector3(0.5, 0.25, 0.6), Vector3(0, -0.2, -0.72), root)
-		var tooth_mat := make_mat(Color(0.97, 0.96, 0.9), 0.3)
-		for i in 5:
-			var tooth := MeshInstance3D.new()
-			var tm := CylinderMesh.new()
-			tm.top_radius = 0.0
-			tm.bottom_radius = 0.045
-			tm.height = 0.17
-			tooth.mesh = tm
-			tooth.material_override = tooth_mat
-			tooth.position = Vector3(lerpf(-0.18, 0.18, float(i) / 4.0), -0.07, -0.92)
-			root.add_child(tooth)
-		for i in 4:
-			var spine := MeshInstance3D.new()
-			var sm := CylinderMesh.new()
-			sm.top_radius = 0.0
-			sm.bottom_radius = 0.04
-			sm.height = 0.3
-			spine.mesh = sm
-			spine.material_override = fin_mat
-			spine.position = Vector3(0, 0.42, lerpf(-0.45, 0.3, float(i) / 3.0))
-			root.add_child(spine)
+	model = FishModel.new()
+	model.kind = FishModel.PICKEREL if aggressive else clampi(species, 0, 2)
+	root.add_child(model)
+	tail = model.tail
 
 # ---------- Water ----------
 

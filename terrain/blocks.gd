@@ -15,3 +15,4 @@ const SNOW := 9
 const DRY_GRASS := 10
 const MOUND := 11        # termite mound earth
 const DEAD_MOUND := 12   # a mound whose queen is dead: grey
+const MEADOW := 13       # the short, even turf of the rolling grass hills (plains)

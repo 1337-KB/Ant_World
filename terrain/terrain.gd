@@ -16,8 +16,16 @@ func setup(main: Main) -> void:
 var noise := FastNoiseLite.new()
 var temp_noise := FastNoiseLite.new()    # biomes: hot and cold
 var moist_noise := FastNoiseLite.new()   # biomes: wet and dry
+const HILL_HEIGHT := 22.0   # how far the rolling grass hills rise and fall around the plains level
+var hill_noise := FastNoiseLite.new()    # shapes the big rolling grass hills on the plains
 var ridge_noise := FastNoiseLite.new()   # shapes the rocky highlands
-var open_noise := FastNoiseLite.new()    # where the forest opens up into plains
+var open_noise := FastNoiseLite.new()    # where the forest opens up into plains (no longer used for biomes)
+var biome_cells := FastNoiseLite.new()   # biomes: big regions, one biome each (see biome_weights)
+var biome_warp := FastNoiseLite.new()    # bends the borders between those regions so they wander
+const BIOME_CELL := 2600.0               # roughly how wide one biome region is
+const BIOME_BLEND := 110.0               # biomes blend into each other over about twice this
+var start_cell := 0.0   # the region round the start is always forest, as it has always been
+const BIOME_SHARE := [0.24, 0.12, 0.13, 0.12, 0.12, 0.13, 0.14]   # how much of the land each biome gets: forest, desert, highlands, tundra, swamp, savanna, plains
 var patch_noise := FastNoiseLite.new()
 var pocket_noise := FastNoiseLite.new()
 var patch_noise2 := FastNoiseLite.new()
@@ -26,6 +34,7 @@ var soil_noise2 := FastNoiseLite.new()
 var cave_noise := FastNoiseLite.new()
 var pockets := []   # water pockets: {pos, radii, rmin, level}
 var rivers := []    # the river around the world, in short pieces
+var streams: Streams   # the three long rivers that run from the highlands to the edge (streams.gd)
 var pools := []     # surface pools: {x, z, radius, depth, rim, stock, ...}
 var pool_cells := {}      # Vector2i -> pools in that square (made the first time it is looked at)
 var pocket_cells := {}    # same for underground pockets
@@ -57,11 +66,28 @@ func setup_noise() -> void:
 	moist_noise.frequency = Main.BIOME_FREQ
 	moist_noise.fractal_octaves = 2
 	moist_noise.fractal_gain = 0.2
+	biome_cells.seed = 4010
+	biome_cells.noise_type = FastNoiseLite.TYPE_CELLULAR
+	biome_cells.cellular_return_type = FastNoiseLite.RETURN_CELL_VALUE
+	biome_cells.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	biome_cells.cellular_jitter = 0.85
+	biome_cells.fractal_type = FastNoiseLite.FRACTAL_NONE   # one layer: Godot's default stacks five, which chops the regions small
+	biome_cells.frequency = 1.0 / BIOME_CELL
+	biome_warp.seed = 4011
+	biome_warp.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	biome_warp.frequency = 1.0 / 1100.0
+	biome_warp.fractal_octaves = 2
+	start_cell = region_value(Main.STORAGE_XZ.x, Main.STORAGE_XZ.y)
 	open_noise.seed = 4004
 	open_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	open_noise.frequency = Main.BIOME_FREQ * 1.2
 	open_noise.fractal_octaves = 2
 	open_noise.fractal_gain = 0.2
+	hill_noise.seed = 4010
+	hill_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	hill_noise.frequency = 0.0065   # one swell of the rolling hills is roughly 140 units across
+	hill_noise.fractal_octaves = 2
+	hill_noise.fractal_gain = 0.25
 	ridge_noise.seed = 4003
 	ridge_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	ridge_noise.frequency = 0.03
@@ -94,30 +120,53 @@ func setup_noise() -> void:
 	soil_noise2.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	soil_noise2.frequency = 0.15
 
+	# The long rivers are laid out once, from the same seed, before any ground is made.
+	streams = Streams.new()
+	streams.build(self, noise.seed)
+
 # How much of each biome there is at a spot, as six numbers: desert, highlands, tundra,
 # swamp, savanna, plains. Whatever is left over is forest. The start and the river zone are always
 # forest-like.
+#
+# The land is cut into big regions about BIOME_CELL across (a cellular noise), and each region is one
+# biome, so you walk a good while through a biome before the next one starts. The borders wander
+# (biome_warp bends them) and blend over about 2 * BIOME_BLEND: the weights are the share of four
+# nearby samples that fall in each biome.
 func biome_weights(x: float, z: float) -> PackedFloat32Array:
-	var t := temp_noise.get_noise_2d(x, z)
-	var mnd := moist_noise.get_noise_2d(x, z)
-	var desert := smoothstep(0.12, 0.3, t) * smoothstep(0.08, -0.08, mnd)
-	var tundra := smoothstep(-0.12, -0.3, t)
-	var swamp := smoothstep(0.3, 0.48, mnd) * (1.0 - desert) * (1.0 - tundra)
-	var high := smoothstep(-0.18, -0.36, mnd) * (1.0 - desert) * (1.0 - tundra)
-	var savanna := smoothstep(0.04, 0.16, t) * smoothstep(-0.02, 0.1, mnd) * (1.0 - smoothstep(0.3, 0.42, mnd)) * (1.0 - desert)
-	# Plains open up out of the forest wherever nothing else claims the land.
-	var plains := smoothstep(0.1, 0.28, open_noise.get_noise_2d(x, z)) * (1.0 - desert) * (1.0 - tundra) * (1.0 - swamp) * (1.0 - high) * (1.0 - savanna)
-	var w := PackedFloat32Array([desert, high, tundra, swamp, savanna, plains])
-	var total := 0.0
-	for v in w:
-		total += v
-	var norm := 1.0
-	if total > 1.0:
-		norm = 1.0 / total
-	norm *= smoothstep(320.0, 560.0, Vector2(x - 8.0, z - 8.0).length()) * smoothstep(4.0, 26.0, edge_dist(x, z))
-	for i in w.size():
-		w[i] *= norm
+	var w := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var wx := x + biome_warp.get_noise_2d(x, z) * 420.0
+	var wz := z + biome_warp.get_noise_2d(x + 5003.0, z - 3011.0) * 420.0
+	for o: Vector2 in [Vector2(BIOME_BLEND, 0.0), Vector2(-BIOME_BLEND, 0.0), Vector2(0.0, BIOME_BLEND), Vector2(0.0, -BIOME_BLEND)]:
+		var v := biome_cells.get_noise_2d(wx + o.x, wz + o.y)
+		var b := Main.FOREST if absf(v - start_cell) < 0.000001 else biome_of_cell(v)
+		if b != Main.FOREST:
+			w[b - 1] += 0.25
+	var norm := smoothstep(320.0, 560.0, Vector2(x - 8.0, z - 8.0).length()) * smoothstep(4.0, 26.0, edge_dist(x, z))
+	if norm < 1.0:
+		for i in w.size():
+			w[i] *= norm
 	return w
+
+# Which biome a region is, from its cell value (-1 to 1), by the shares in BIOME_SHARE.
+func biome_of_cell(v: float) -> int:
+	var u := fposmod((v + 1.0) * 0.5 * 5.37, 1.0)   # spread the values, so neighbouring regions differ
+	var acc := 0.0
+	for i in BIOME_SHARE.size():
+		acc += float(BIOME_SHARE[i])
+		if u < acc:
+			return i
+	return Main.PLAINS
+
+# The cell value of the biome region at (x, z), with the same bent borders as biome_weights. Woodlands use it,
+# so one region is one kind of woodland (woodlands.gd).
+func region_value(x: float, z: float) -> float:
+	var wx := x + biome_warp.get_noise_2d(x, z) * 420.0
+	var wz := z + biome_warp.get_noise_2d(x + 5003.0, z - 3011.0) * 420.0
+	return biome_cells.get_noise_2d(wx, wz)
+
+# True anywhere on the plains, which are one wide field of rolling hills. Nothing but short grass grows there (content.gd checks this).
+func on_grass_hill(x: float, z: float) -> bool:
+	return biome_at(x, z) == Main.PLAINS
 
 # Which biome a spot is in.
 func biome_at(x: float, z: float) -> int:
@@ -150,6 +199,8 @@ func base_height(x: float, z: float) -> float:
 	h = lerpf(h, Main.SURFACE_BASE - 4.5, w[3] * 0.85)
 	h = lerpf(h, Main.SURFACE_BASE + 0.5, w[4] * 0.92)   # savanna: very flat, wide plains
 	h = lerpf(h, Main.SURFACE_BASE + 1.0 + n * 3.0, w[5] * 0.85)   # plains: soft, rolling, open ground
+	# Rolling grass hills: a wide field of smooth, overlapping swells all across the plains.
+	h += w[5] * hill_noise.get_noise_2d(x, z) * HILL_HEIGHT
 	return h
 
 # How far inside the world's edge a spot is. 0 at the very edge.
@@ -171,6 +222,10 @@ func ground_height(x: float, z: float) -> float:
 		h = lerpf(h, float(p["rim"]), flat)
 		h -= float(p["depth"]) * (1.0 - smoothstep(r * 0.3, r, d))
 
+	# The long rivers cut their channels through the land.
+	if streams != null:
+		h = streams.carve(x, z, h)
+
 	# The river runs all the way around the edge, with a high wall of ground on its far side.
 	var e := edge_dist(x, z)
 	if e < Main.RIVER_WIDTH + 8.0:
@@ -186,6 +241,10 @@ func surface_kind(x: float, z: float) -> int:
 		return Blocks.MUD    # riverbed
 	if e < Main.RIVER_WIDTH + 6.0:
 		return Blocks.SAND   # banks
+	if streams != null:
+		var sk := streams.surface(x, z)
+		if sk >= 0:
+			return sk   # a long river's bed and banks
 	for p in pools_at(x, z):
 		var px: float = p["x"]
 		var pz: float = p["z"]
@@ -213,7 +272,7 @@ func surface_kind(x: float, z: float) -> int:
 		Main.SAVANNA:
 			return Blocks.CLAY if patch_noise2.get_noise_2d(x, z) > 0.45 else Blocks.DRY_GRASS
 		Main.PLAINS:
-			return Blocks.GRASS   # fresh, green and unbroken
+			return Blocks.MEADOW   # short, fresh turf all over the rolling hills
 	# Forest ground is all grass. Loose sand, clay and gravel patches used to dot it, but their stepped square edges
 	# stood out against the soft green turf, so they were removed. Sand stays at lakes, rivers and in the desert.
 	return Blocks.GRASS
@@ -247,18 +306,30 @@ func shallow_layer(col: Vector2i, cache: Dictionary) -> int:
 		margin = Main.DEEP_NEAR_MOUND
 	return clampi(floori((float(cache["min"]) - margin) / Chunk.SIZE), Main.CY_MIN, Main.HEIGHT_CHUNKS - 1)
 
-# Fills one chunk straight from the height function. Chunks that are all open
-# air are never created, so the empty sky costs nothing.
-func fill_chunk(cpos: Vector3i, cache: Dictionary) -> void:
-	var size := Chunk.SIZE
-	var origin := cpos * size
+# Filling a chunk from the height function is split in three so the heavy middle part can run on a worker thread:
+#   prepare_chunk (main thread): looks up the pockets and mounds that touch the chunk. These use caches that fill in
+#                 the first time they are asked, which is not safe from two threads at once.
+#   compute_chunk (any thread): the voxel loop. It only reads fixed noise and the lists made by prepare_chunk, and builds
+#                 a brand new Chunk, touching nothing shared. Returns [chunk or null, all voxels solid].
+#   commit_chunk  (main thread): puts the finished chunk into the world.
+# Chunks that are all open air are never created, so the empty sky costs nothing.
+func prepare_chunk(cpos: Vector3i, cache: Dictionary) -> Dictionary:
+	var origin := cpos * Chunk.SIZE
 	var near := pockets_near_chunk(cpos)
 	var mound := mounds_near_chunk(cpos)
 	var cones: Array = mound.get("cones", [])
-	var prims: Array = mound.get("prims", [])
 	if cones.is_empty() and float(origin.y) - 1.0 > float(cache["max"]):
-		return   # all open sky
-	var dead_mound: bool = mound.get("dead", false)
+		return {}   # all open sky
+	return {"cpos": cpos, "near": near, "cones": cones, "prims": mound.get("prims", []), "dead": mound.get("dead", false)}
+
+func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
+	var cpos: Vector3i = job["cpos"]
+	var size := Chunk.SIZE
+	var origin := cpos * size
+	var near: Array = job["near"]
+	var cones: Array = job["cones"]
+	var prims: Array = job["prims"]
+	var dead_mound: bool = job["dead"]
 	var chunk: Chunk = null
 	var all_solid := true   # stays true while every voxel in this chunk is fully solid
 	# The deep earth and the caves change slowly, so their noise is sampled once per 2x2x2 block of voxels, not once per voxel.
@@ -281,7 +352,7 @@ func fill_chunk(cpos: Vector3i, cache: Dictionary) -> void:
 			var z := origin.z + lz
 			var h := hs[lx * size + lz]
 			var kind := ks[lx * size + lz]
-			var under := kind if (kind != Blocks.GRASS and kind != Blocks.SNOW and kind != Blocks.DRY_GRASS) else Blocks.DIRT
+			var under := kind if (kind != Blocks.GRASS and kind != Blocks.MEADOW and kind != Blocks.SNOW and kind != Blocks.DRY_GRASS) else Blocks.DIRT
 			for ly in size:
 				var y := origin.y + ly
 				var depth := h - y
@@ -295,7 +366,7 @@ func fill_chunk(cpos: Vector3i, cache: Dictionary) -> void:
 					all_solid = false
 					continue   # open air; a new chunk already starts as air
 				if chunk == null:
-					chunk = world.get_or_create_chunk(cpos)
+					chunk = Chunk.new()
 				var dens := clampf(depth, -1.0, 1.0)
 				var mat := Blocks.AIR
 				var bi := (lx >> 1) + (lz >> 1) * blk + (ly >> 1) * blk * blk
@@ -357,8 +428,22 @@ func fill_chunk(cpos: Vector3i, cache: Dictionary) -> void:
 				var vi := lx + lz * size + ly * size * size   # straight into the chunk's arrays, no bounds checks
 				chunk.density[vi] = dens
 				chunk.material[vi] = mat
-	if all_solid and chunk != null:
+	return [chunk, all_solid and chunk != null]
+
+func commit_chunk(cpos: Vector3i, res: Array) -> void:
+	var chunk: Chunk = res[0]
+	if chunk == null:
+		return
+	if not world.chunks.has(cpos):   # never replace ground that something has already changed
+		world.chunks[cpos] = chunk
+	if res[1]:
 		solid_chunks[cpos] = true
+
+# All three steps in a row on this thread.
+func fill_chunk(cpos: Vector3i, cache: Dictionary) -> void:
+	var job := prepare_chunk(cpos, cache)
+	if not job.is_empty():
+		commit_chunk(cpos, compute_chunk(job, cache))
 
 func is_buried_solid(cpos: Vector3i) -> bool:
 	if not solid_chunks.has(cpos):
@@ -479,6 +564,8 @@ func mound_site(cell: Vector2i) -> Dictionary:
 				rad = 34.0
 			if edge_dist(x, z) < 140.0:
 				continue
+			if streams != null and streams.near(x, z, rad + 70.0):
+				continue   # no termite mounds on the long rivers
 			var wet := false
 			for p in pools_at(x, z):
 				if Vector2(x - float(p["x"]), z - float(p["z"])).length() < float(p["radius"]) * 1.5 + rad + 12.0:
@@ -518,11 +605,24 @@ func far_mounds(center: Vector2, radius: float) -> Array:
 				out.append(st)
 	return out
 
+# The lowest height a flying creature should use here: the ground, or the water surface over a pool or lake,
+# so fireflies and dragonflies never end up under the water.
+func air_floor(x: float, z: float) -> float:
+	var g := ground_height(x, z)
+	for p in pools_at(x, z):
+		if pool_dist(p, x, z) < float(p["radius"]) * 1.05:
+			g = maxf(g, float(p["level0"]))
+	return g
+
 # The water level of a lake at this spot, or a huge negative number when it is not over a lake.
 func far_lake_level(x: float, z: float) -> float:
 	for p in pools_at(x, z):
 		if p.get("lake", false) and pool_dist(p, x, z) < float(p["radius"]) * 0.8:
 			return float(p["level0"])
+	if streams != null:
+		var sm := streams.sample(x, z)
+		if not sm.is_empty() and float(sm["d"]) < float(sm["w"]) * 1.3:
+			return float(sm["level"])   # the rivers, seen from far away
 	return -1.0e9
 
 func gen_mound_cell(cell: Vector2i) -> Dictionary:
@@ -909,7 +1009,7 @@ func glade_site(cell: Vector2i) -> Dictionary:
 		var x := origin.x + rng.randf_range(90.0, float(GLADE_CELL) - 90.0)
 		var z := origin.y + rng.randf_range(90.0, float(GLADE_CELL) - 90.0)
 		var rad := rng.randf_range(45.0, 85.0)
-		if rng.randf() < 0.55 and biome_at(x, z) == Main.FOREST and edge_dist(x, z) > 160.0:
+		if rng.randf() < 0.55 and biome_at(x, z) == Main.FOREST and edge_dist(x, z) > 160.0 and (streams == null or not streams.near(x, z, rad + 40.0)):
 			var wet := false
 			for p in pools_at(x, z):
 				if Vector2(x - float(p["x"]), z - float(p["z"])).length() < float(p["radius"]) * 1.5 + rad:
@@ -979,7 +1079,7 @@ func farm_site(cell: Vector2i) -> Dictionary:
 			for attempt in 40:
 				var x := origin.x + rng.randf_range(120.0, float(FARM_CELL) - 120.0)
 				var z := origin.y + rng.randf_range(120.0, float(FARM_CELL) - 120.0)
-				if edge_dist(x, z) < 200.0 or Vector2(x, z).distance_to(Main.STORAGE_XZ) < 150.0:
+				if edge_dist(x, z) < 200.0 or Vector2(x, z).distance_to(Main.STORAGE_XZ) < 150.0 or (streams != null and streams.near(x, z, FARM_HALF + 60.0)):
 					continue
 				var cb := biome_at(x, z)
 				if cb != Main.PLAINS and not (pass_i == 1 and cb == Main.FOREST):
@@ -1075,11 +1175,29 @@ func lake_outline(p: Dictionary) -> PackedVector2Array:
 		pts.append(Vector2(float(p["x"]) + cos(a) * rr, float(p["z"]) + sin(a) * rr))
 	return pts
 
+# Worker threads read the ground height too (a column's heights are worked out on a worker), so the cache of pools is
+# guarded by a lock. A square's pools are always made on the main thread first (see ready_pools), so a worker only ever
+# reads a finished list.
+var pool_lock := Mutex.new()
+
 func pools_at(x: float, z: float) -> Array:
 	var cell := Vector2i(floori(x / Main.POOL_CELL), floori(z / Main.POOL_CELL))
+	pool_lock.lock()
 	if not pool_cells.has(cell):
 		gen_pool_cell(cell)
-	return pool_cells[cell]
+	var list: Array = pool_cells[cell]
+	pool_lock.unlock()
+	return list
+
+# Makes sure the pools for every square this column touches exist. Main thread only, before a worker measures the column.
+func ready_pools(col: Vector2i) -> void:
+	var x0 := float(col.x * Chunk.SIZE)
+	var z0 := float(col.y * Chunk.SIZE)
+	var s := float(Chunk.SIZE)
+	pools_at(x0, z0)
+	pools_at(x0 + s, z0)
+	pools_at(x0, z0 + s)
+	pools_at(x0 + s, z0 + s)
 
 # A big, deep forest lake with grassy banks. The square holding the start always gets one, a short walk away.
 # It has to sit well inside its square, because ground_height() only looks at the square's own water.
@@ -1098,6 +1216,8 @@ func try_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
 		var z := origin.y + rng.randf_range(margin, Main.POOL_CELL - margin)
 		if edge_dist(x, z) < Main.RIVER_WIDTH + radius * 1.9 + 10.0:
 			continue
+		if streams != null and streams.near(x, z, radius * 1.9 + 30.0):
+			continue   # lakes keep clear of the long rivers
 		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius * 1.5 + 60.0:
 			continue
 		var wb := biome_weights(x, z)
@@ -1136,6 +1256,8 @@ func gen_pool_cell(cell: Vector2i) -> void:
 		var radius := rng.randf_range(5.0, 8.0)
 		var depth := rng.randf_range(5.0, 7.5)   # deep enough to dive in
 		if edge_dist(x, z) < Main.RIVER_WIDTH + 30.0:
+			continue
+		if streams != null and streams.near(x, z, radius * 1.5 + 25.0):
 			continue
 		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius + 14.0:
 			continue
@@ -1204,6 +1326,7 @@ func generate_river() -> void:
 			})
 			water.unbuilt_rivers.append(rivers[rivers.size() - 1])
 			a = b + 1
+	# The long rivers' water is drawn straight from their paths (river_water.gd), so it needs no ground data.
 
 # ---------- Water pockets ----------
 

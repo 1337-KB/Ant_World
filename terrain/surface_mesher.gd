@@ -23,6 +23,7 @@ static func block_color(id: int) -> Color:
 		Blocks.STONE: return Color(0.48, 0.47, 0.45)
 		Blocks.DIRT: return Color(0.40, 0.27, 0.15)
 		Blocks.GRASS: return Color(0.22, 0.68, 0.12)
+		Blocks.MEADOW: return Color(0.24, 0.58, 0.12)
 		Blocks.CLAY: return Color(0.62, 0.38, 0.25)
 		Blocks.SAND: return Color(0.80, 0.72, 0.48)
 		Blocks.MUD: return Color(0.17, 0.12, 0.09)
@@ -45,6 +46,9 @@ static func vertex_color(mat: int, wp: Vector3, normal: Vector3,
 	if mat == Blocks.GRASS:
 		var steep := 1.0 - smoothstep(0.45, 0.75, normal.y)
 		base = base.lerp(block_color(Blocks.DIRT), steep)
+
+	if mat == Blocks.MEADOW:
+		base = base.lerp(block_color(Blocks.DIRT), 1.0 - smoothstep(0.3, 0.55, normal.y))   # only the very steepest slopes show earth
 
 	# Richer ground: patches and layers that differ by material, so no area is one flat colour.
 	var mid := speck_noise.get_noise_3d(wp.x * 0.3, wp.y * 0.3, wp.z * 0.3)     # patches about 10 units wide
@@ -111,7 +115,7 @@ static func _cidx(c: Vector3i) -> int:
 # Which family of ground a material belongs to, so neighbouring families can be blended in the shader:
 # 0 grass, 1 dry grass, 2 rock (stone, gravel, chalk), 3 sand, 4 everything else (snow, dirt, clay, mud, mounds).
 static func family_of(mat: int) -> int:
-	if mat == Blocks.GRASS:
+	if mat == Blocks.GRASS or mat == Blocks.MEADOW:
 		return 0
 	if mat == Blocks.DRY_GRASS:
 		return 1
@@ -347,4 +351,26 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.set_meta("faces", collision_faces(verts, indices))
 	return mesh
+
+# The triangles of this chunk as plain points, three to a triangle, worked out here (on a worker thread) so the main
+# thread never has to read them back from the graphics card to make the collision shape. Empty if no triangle has any area.
+static func collision_faces(verts: PackedVector3Array, indices: PackedInt32Array) -> PackedVector3Array:
+	var faces := PackedVector3Array()
+	faces.resize(indices.size())
+	var real := false
+	var i := 0
+	while i + 2 < indices.size():
+		var a := verts[indices[i]]
+		var b := verts[indices[i + 1]]
+		var c := verts[indices[i + 2]]
+		faces[i] = a
+		faces[i + 1] = b
+		faces[i + 2] = c
+		if not real and (b - a).cross(c - a).length_squared() > 1e-8:
+			real = true
+		i += 3
+	if not real:
+		return PackedVector3Array()
+	return faces

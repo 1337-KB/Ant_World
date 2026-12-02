@@ -290,13 +290,29 @@ func add_mountain_ring(radius: float, max_height: float, strength: float, freq: 
 # ---- Birds ----
 
 func build_birds() -> void:
-	# One simple bird: a diamond body with two broad wings, flying toward -Z.
-	var v := PackedVector3Array([
-		Vector3(0, 0, -1.4), Vector3(-0.3, 0, 0.2), Vector3(0.3, 0, 0.2),           # body front
-		Vector3(-0.3, 0, 0.2), Vector3(0, 0, 1.4), Vector3(0.3, 0, 0.2),            # body back and tail
-		Vector3(-0.25, 0, -0.5), Vector3(-0.25, 0, 0.5), Vector3(-4.6, 0, 0.15),    # left wing
-		Vector3(0.25, 0, -0.5), Vector3(4.6, 0, 0.15), Vector3(0.25, 0, 0.5),       # right wing
+	# A soaring bird of prey seen from below, flying toward -Z: broad wings that end in five spread
+	# "finger" feathers (slotted primaries), a fanned tail, and a small head and hooked beak in front.
+	# Built from its outline (right half, mirrored) and cut into triangles.
+	var right := PackedVector2Array([
+		Vector2(0.12, -1.2), Vector2(0.17, -0.9), Vector2(0.3, -0.42),            # head, neck, shoulder
+		Vector2(1.3, -0.55), Vector2(2.3, -0.64), Vector2(3.2, -0.52),          # leading edge to the wrist
+		Vector2(4.55, -0.32), Vector2(3.92, -0.2), Vector2(4.5, -0.08),          # the five primaries...
+		Vector2(3.86, 0.01), Vector2(4.34, 0.13), Vector2(3.72, 0.18),
+		Vector2(4.08, 0.31), Vector2(3.52, 0.32), Vector2(3.74, 0.46),          # ...with gaps between
+		Vector2(3.2, 0.56), Vector2(2.6, 0.6), Vector2(2.2, 0.66), Vector2(1.7, 0.6), Vector2(1.2, 0.64),   # secondaries
+		Vector2(0.35, 0.56), Vector2(0.26, 0.78),                                # body to the tail base
+		Vector2(0.72, 1.42), Vector2(0.4, 1.55),                                 # the fanned tail
 	])
+	var outline := PackedVector2Array([Vector2(0, -1.47)])                     # beak tip
+	outline.append_array(right)
+	outline.append(Vector2(0, 1.6))
+	for i in range(right.size() - 1, -1, -1):
+		outline.append(Vector2(-right[i].x, right[i].y))
+	var tri := Geometry2D.triangulate_polygon(outline)
+	var v := PackedVector3Array()
+	for idx in tri:
+		var p := outline[idx]
+		v.append(Vector3(p.x, absf(p.x) * 0.06, p.y))                          # a slight upward V (dihedral)
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v

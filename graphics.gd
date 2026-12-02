@@ -17,6 +17,12 @@ extends RefCounted
 
 const DEFAULT_QUALITY := 1
 const NAMES := ["Low", "Medium", "High"]
+# Bounced light is the effect most likely to smear very bright pixels (fireflies, glowing mushrooms) into white dots on High, and it
+# is also very expensive. Set this to true to get it back.
+const HIGH_BOUNCED_LIGHT := false
+# The floating dust and pollen around you. Set to false to remove it.
+const SHOW_DUST := true
+const RENDER_SCALE := [0.67, 0.8, 1.0]   # share of the screen size the 3D picture is drawn at, for Low, Medium and High
 
 static var globals_added := false   # the shader global may only be created once per run
 var m: Main
@@ -41,7 +47,57 @@ func start() -> void:
 func cycle() -> void:
 	quality = (quality + 1) % NAMES.size()
 	apply()
-	m.show_message("Graphics: %s" % NAMES[quality])
+	# Changing edge smoothing, render size and upscaling in one frame can leave stale pixels (white dots with a dark centre)
+	# until the next change, so the settings are applied a second time shortly after, with the screen settled.
+	m.get_tree().create_timer(0.4).timeout.connect(apply_settled)
+	m.show_message("Graphics: %s (drawn at %d%% size)" % [NAMES[quality], int(RENDER_SCALE[quality] * 100.0)])
+
+# Test helper (F4): switches the picture effects off one at a time, each press on top of the last, and says which one
+# was just switched off. Use it to find which effect causes a picture glitch: the press where the glitch disappears
+# names the cause. After the last one the next press puts everything back.
+const PROBES := ["floating dust", "depth of field", "edge smoothing (MSAA)", "reflections", "ambient occlusion", "glow and bloom",
+		"headlamp shadows", "soft sun shadows", "4 shadow slices", "fireflies", "FSR scaling mode"]
+var probe_step := 0
+
+func probe() -> void:
+	probe_step += 1
+	apply()   # start again from the normal settings for this level
+	m.atmos.env.glow_enabled = true
+	for c in Registry.of("creatures"):
+		if c is Firefly:
+			(c as Firefly).visible = true
+	if probe_step > PROBES.size():
+		probe_step = 0
+		m.show_message("Effects back to normal")
+		return
+	var vp := m.get_viewport()
+	for i in probe_step:
+		match i:
+			0:
+				if motes != null:
+					motes.visible = false
+			1: attributes.dof_blur_far_enabled = false
+			2: vp.msaa_3d = Viewport.MSAA_DISABLED
+			3: m.atmos.env.ssr_enabled = false
+			4: m.atmos.env.ssao_enabled = false
+			5: m.atmos.env.glow_enabled = false
+			6: m.atmos.headlamp.shadow_enabled = false
+			7: m.atmos.sun.light_angular_distance = 0.0
+			8: m.atmos.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			9:
+				for c in Registry.of("creatures"):
+					if c is Firefly:
+						(c as Firefly).visible = false
+			10: vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	m.show_message("Switched off so far: " + ", ".join(PROBES.slice(0, probe_step)))
+
+func apply_settled() -> void:
+	apply()
+	var vp := m.get_viewport()
+	# Nudge the render size by a hair and back, which makes the engine rebuild its picture buffers from scratch.
+	vp.scaling_3d_scale = RENDER_SCALE[quality] * 0.99
+	await m.get_tree().process_frame
+	vp.scaling_3d_scale = RENDER_SCALE[quality]
 
 func apply() -> void:
 	var env := m.atmos.env
@@ -54,15 +110,20 @@ func apply() -> void:
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 1 else Viewport.SCREEN_SPACE_AA_DISABLED   # a cheap smoothing pass for Medium
 	vp.use_debanding = true
 
+	# Drawing fewer pixels is the biggest single saving when the graphics card is the slow part. The picture is drawn
+	# smaller and stretched back up with FSR, which keeps edges sharp. High draws at full size.
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+	vp.scaling_3d_scale = RENDER_SCALE[q]
+
 	# Shadows: more detail close up, and soft edges on the higher levels.
 	RenderingServer.directional_shadow_atlas_set_size([2048, 2048, 8192][q], true)
 	RenderingServer.directional_soft_shadow_filter_set_quality(
-		[RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM, RenderingServer.SHADOW_QUALITY_SOFT_HIGH][q])
+		[RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_HIGH][q])
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q < 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_split_1 = 0.06   # the first slice covers only what is right around you
 	sun.directional_shadow_split_2 = 0.2
 	sun.directional_shadow_split_3 = 0.5
-	sun.directional_shadow_blend_splits = q > 0
+	sun.directional_shadow_blend_splits = q > 1   # blending the shadow slices costs extra on every pixel, so only High
 	sun.directional_shadow_fade_start = 0.85
 	sun.light_angular_distance = 0.0 if q < 2 else 0.5   # the sun is a disc, not a point, so shadow edges soften with distance
 
@@ -72,6 +133,12 @@ func apply() -> void:
 
 	# Ambient occlusion: tighter and more detailed. It is off on the lowest level, where speed matters most.
 	env.ssao_enabled = q >= 1
+	# The occlusion pass is the most expensive effect on Medium, so it runs on half the pixels and with few samples there
+	# (the darkening it adds is soft, so the loss is hard to see). High keeps the finer version.
+	if q == 1:
+		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, true, 0.5, 2, 50.0, 300.0)
+	elif q >= 2:
+		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_MEDIUM, true, 0.5, 2, 50.0, 300.0)
 	env.ssao_radius = 1.6
 	env.ssao_intensity = 2.5
 	env.ssao_power = 1.8
@@ -79,7 +146,7 @@ func apply() -> void:
 	env.ssao_light_affect = 0.15
 
 	# Bounced light and reflections (High only).
-	env.ssil_enabled = q >= 2
+	env.ssil_enabled = q >= 2 and HIGH_BOUNCED_LIGHT
 	env.ssil_radius = 4.0
 	env.ssil_intensity = 0.9
 	env.ssr_enabled = q >= 2
@@ -91,6 +158,7 @@ func apply() -> void:
 	# A little more bloom on bright things, and a slightly richer picture.
 	env.glow_bloom = 0.04 if q > 0 else 0.0
 	env.glow_hdr_scale = 2.0
+	env.glow_hdr_luminance_cap = 4.0   # a very bright pixel can no longer swamp the glow blur
 	env.tonemap_white = 6.0
 	env.adjustment_saturation = 0.92 if q == 0 else 0.95
 	env.adjustment_contrast = 1.05 if q == 0 else 1.08
@@ -102,10 +170,13 @@ func apply() -> void:
 	attributes.dof_blur_amount = 0.08
 	attributes.dof_blur_near_enabled = false
 
-	motes.visible = q >= 1
+	if motes != null:
+		motes.visible = q >= 1
 
 # Dust and pollen drifting in the air around you. They ride along with the camera.
 func make_motes() -> void:
+	if not SHOW_DUST:
+		return   # never even created, so nothing can bring it back
 	motes = GPUParticles3D.new()
 	motes.amount = 220
 	motes.lifetime = 16.0

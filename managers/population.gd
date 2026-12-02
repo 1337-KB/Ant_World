@@ -48,7 +48,7 @@ func restore_live_state(list: Array) -> void:
 func spawn_firefly(pos: Vector3) -> void:
 	var f := Firefly.new()
 	f.ant = m.ant
-	f.ground_at = m.terrain.ground_height
+	f.ground_at = m.terrain.air_floor
 	f.is_loaded = m.stream.ground_ready
 	f.home = pos
 	f.died.connect(_on_creature_died)
@@ -59,7 +59,7 @@ func spawn_firefly(pos: Vector3) -> void:
 func spawn_dragonfly(pos: Vector3) -> Creature:
 	var d := Dragonfly.new()
 	d.ant = m.ant
-	d.ground_at = m.terrain.ground_height
+	d.ground_at = m.terrain.air_floor
 	d.is_loaded = m.stream.ground_ready
 	d.home = pos
 	d.died.connect(_on_creature_died)

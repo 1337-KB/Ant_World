@@ -182,6 +182,7 @@ func rebuild_water(p: Dictionary) -> void:
 	var support := ceili(level - floor_y + 1.5)
 
 	# Start from the middle and spread outward over every connected wet cell.
+	var is_stream: bool = p.get("kind", "") == "stream"
 	var queue: Array[Vector2i] = []
 	var seen := {}
 	for dx in range(-1, 2):
@@ -202,6 +203,8 @@ func rebuild_water(p: Dictionary) -> void:
 			seen[n] = true
 			if absi(n.x - cx) > bx or absi(n.y - cz) > bz:
 				continue
+			if is_stream and not m.terrain.streams.owns(p, n.x, n.y):
+				continue   # this water belongs to the next piece of the river
 			if is_water_cell(n.x, n.y, level, support):
 				queue.append(n)
 
@@ -321,7 +324,26 @@ func water_surface_at(pos: Vector3) -> float:
 		var level := float(p["level_now"])
 		if pos.y < level and pos.y > float(cells[cell]) - 1.0:
 			return level
+	var lv := long_river_level(pos)
+	if pos.y < lv:
+		return lv
 	return -INF
+
+# The long rivers (terrain/streams.gd, drawn by river_water.gd): their water level at pos, or -INF
+# when pos is not over one. Worked out from the river's path, so it needs no water cells.
+const RIVER_WET := 1.5   # the water reaches this far past the channel's half-width, up the bank
+var river_source := {"kind": "long_river", "stock": 1.0e12, "stock_max": 1.0e12, "dirty": false}
+func long_river_level(pos: Vector3) -> float:
+	var st: Streams = m.terrain.streams
+	if st == null:
+		return -INF
+	var sm := st.sample(pos.x, pos.z)
+	if sm.is_empty() or float(sm["d"]) > float(sm["w"]) + RIVER_WET:
+		return -INF
+	var lv := float(sm["level"])
+	if pos.y < lv - 9.0:
+		return -INF   # far below, in a tunnel under the river
+	return lv
 
 func camera_underwater() -> bool:
 	var pos := m.ant.camera.global_position
@@ -336,7 +358,7 @@ func camera_underwater() -> bool:
 			continue
 		if pos.y < float(p["level_now"]) and pos.y > float(cells[cell]):
 			return true
-	return false
+	return pos.y < long_river_level(pos)
 
 func mark_water_dirty(point: Vector3, radius: float) -> void:
 	for p in built_water:
@@ -369,6 +391,14 @@ func refresh_water(delta: float) -> void:
 
 func find_water_source() -> Dictionary:
 	var a := m.ant.global_position
+	var st: Streams = m.terrain.streams
+	if st != null:
+		var sm := st.sample(a.x, a.z)
+		if not sm.is_empty() and float(sm["d"]) < float(sm["w"]) + 4.0:
+			var lv := float(sm["level"])
+			if a.y < lv + 2.5 and a.y > lv - 6.0:
+				river_source["stock"] = 1.0e12   # a river never runs dry
+				return river_source
 	for p in built_water:
 		if float(p["stock"]) <= 0.0:
 			continue
@@ -393,6 +423,9 @@ func find_water_source() -> Dictionary:
 			"river":
 				if m.terrain.edge_dist(a.x, a.z) < Main.RIVER_WIDTH and a.y < Main.RIVER_LEVEL + 1.5 and a.y > Main.RIVER_BED_Y - 1.0:
 					return p
+			"stream":
+				if near_water_cell(p, a):
+					return p   # in or beside one of the long rivers
 	return {}
 
 # True when the ant stands within a few units of a cell that really holds water, so you can drink from the bank.

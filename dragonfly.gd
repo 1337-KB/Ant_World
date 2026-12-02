@@ -38,7 +38,9 @@ var dive_dir := Vector3.FORWARD
 var hit_done := false
 var provoked := false          # becomes true when you attack it; it ignores you until then
 var recover_goal := Vector3.ZERO
+var linger := 0.0              # after a dive it hangs low for a moment, catching its breath: your chance to grab it
 var wings: Array = []          # each: {"node": Node3D, "side": float}
+var model: DragonflyModel
 
 func _ready() -> void:
 	max_health = 45.0
@@ -92,40 +94,10 @@ func make_mat(color: Color, rough: float, metal: float = 0.0) -> StandardMateria
 	return mat
 
 func build_model() -> void:
-	var teal := make_mat(Color(0.08, 0.5, 0.62), 0.3, 0.5)
-	var dark := make_mat(Color(0.05, 0.12, 0.18), 0.4, 0.3)
-	var eye := make_mat(Color(0.2, 0.75, 0.55), 0.15)
-	eye.emission_enabled = true
-	eye.emission = Color(0.1, 0.6, 0.4)
-	eye.emission_energy_multiplier = 0.8
-
-	# It flies toward -Z. Thorax, big-eyed head, and a long banded abdomen behind.
-	blob(teal, Vector3(0.95, 0.85, 1.4), Vector3(0, 0, -0.2))
-	blob(dark, Vector3(0.95, 0.8, 0.85), Vector3(0, -0.04, -1.25))
-	for side in [-1.0, 1.0]:
-		blob(eye, Vector3(0.5, 0.55, 0.6), Vector3(side * 0.38, 0.04, -1.38))
-	for i in 7:
-		var t := float(i) / 6.0
-		var r := lerpf(0.34, 0.16, t)
-		blob(teal if i % 2 == 0 else dark, Vector3(r * 2.0, r * 2.0, 0.78), Vector3(0, 0.02, 0.6 + float(i) * 0.62))
-
-	# Four long, clear wings that beat.
-	var wing_mat := make_mat(Color(0.85, 0.95, 1.0, 0.35), 0.2)
-	wing_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	wing_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for z in [-0.55, 0.15]:
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.3, 0.38, z)
-			add_child(pivot)
-			var wing := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(3.4, 0.03, 0.85)
-			wing.mesh = bm
-			wing.material_override = wing_mat
-			wing.position = Vector3(side * 1.7, 0, 0)
-			pivot.add_child(wing)
-			wings.append({"node": pivot, "side": side})
+	# A common green darner (see models/dragonfly_model.gd). This script flaps its four wing pivots.
+	model = DragonflyModel.new()
+	add_child(model)
+	wings = model.wings
 
 # ---------- Behaviour ----------
 
@@ -157,6 +129,12 @@ func cast(from: Vector3, to: Vector3) -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not active:
 		return   # asleep for the night
+	if ridden:
+		# Ridden (creature_rides.gd): it flies where you steer.
+		time += delta
+		fly(ride_dir * ride_speed + Vector3.UP * ride_climb, ACCEL * 2.5, delta, true)
+		animate(delta)
+		return
 	# Patrolling needs no solid ground (only the height, which is known everywhere), so it keeps
 	# flying even where the ground is not drawn yet. Diving and crashing need it, so those wait.
 	if state != State.PATROL and is_loaded.is_valid() and not is_loaded.call(global_position):
@@ -202,6 +180,11 @@ func _physics_process(delta: float) -> void:
 		State.DIVE:
 			dive(delta)
 		State.RECOVER:
+			if linger > 0.0:
+				linger -= delta
+				fly(Vector3.ZERO, ACCEL * 2.0, delta, false)   # hovers low, catching its breath
+				animate(delta)
+				return
 			timer -= delta
 			var off2 := recover_goal - global_position
 			fly(off2.normalized() * 16.0, ACCEL * 2.0, delta, true)
@@ -259,7 +242,8 @@ func end_dive() -> void:
 	if away.length() < 0.5:
 		away = Vector3(cos(circle), 0.0, sin(circle))
 	recover_goal = ant.global_position + away.normalized() * 16.0 + Vector3.UP * (STALK_HEIGHT + 2.0)
-	vel = Vector3.UP * 8.0
+	vel = Vector3.ZERO
+	linger = 1.2
 
 func crash() -> void:
 	set_ring(dive_to, 1.0, false)

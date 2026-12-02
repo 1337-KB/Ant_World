@@ -284,6 +284,8 @@ func make_grain_material(color: Color, uv_scale: Vector3, bump: float) -> Standa
 # What grows at a site depends on the biome: forest trees, willows in the swamp, flat-topped
 # acacias on the savanna, cacti in the desert, bare dead trees and pines in the cold and the hills.
 func add_plant(x: float, z: float, rng: RandomNumberGenerator, biome: int, bark: StandardMaterial3D) -> void:
+	if Woodlands.plant(self, x, z, rng, biome):
+		return   # this patch is a different kind of woodland: birch, maple, cypress, baobab... (woodlands.gd)
 	match biome:
 		Main.SWAMP:
 			add_willow(x, z, rng)
@@ -738,7 +740,9 @@ func nearest_relic(from: Vector2) -> Dictionary:
 # a few milliseconds per frame, so walking into new land never stutters.
 
 func inland(x: float, z: float) -> bool:
-	return terrain.edge_dist(x, z) >= float(Main.HALF - Main.LAND)
+	if terrain.edge_dist(x, z) < float(Main.HALF - Main.LAND):
+		return false
+	return terrain.streams == null or not terrain.streams.near(x, z, 1.6)   # keep the river water clear; grass grows to the edge
 
 func region_step(budget_ms: float) -> void:
 	var start := Time.get_ticks_usec()
@@ -752,7 +756,9 @@ func region_step(budget_ms: float) -> void:
 			region_job = {}
 			continue
 		var item: Array = items.pop_front()
+		var t_item := m.perf.mark()
 		run_region_item(region_job, item)
+		m.perf.add("r:" + str(item[0]), t_item)
 		if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 			return
 
@@ -772,7 +778,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 		items.append(["pebbles", 60])
 	items.append(["build_pebbles"])
 	for i in ceili(Main.FLORA_PATCHES_PER_REGION / 6.0):
-		items.append(["flora", 6])
+		items.append(["flora", 10])   # 6 before woodlands; each try is now kept in proportion to the woodland's undergrowth
 	items.append(["shore", 90])
 	items.append(["glade", 60])
 	items.append(["cabin"])
@@ -781,9 +787,14 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["pickups"])
 	items.append(["lake"])
 	items.append(["relic"])
-	items.append(["creatures"])
+	items.append(["springs"])
+	items.append(["travel"])
+	items.append(["river"])
+	items.append(["woodland"])
+	for part in 6:
+		items.append(["creatures", part])   # one kind of creature per step, so no single step is long
 	items.append(["colony"])
-	return {"key": key, "rng": rng, "items": items, "grass": {}, "pebbles": {}, "flora": {}}
+	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
 	match item[0]:
@@ -819,10 +830,81 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_lake(job)
 		"relic":
 			region_relic(job)
+		"springs":
+			region_springs(job)
+		"travel":
+			region_travel(job)
+		"river":
+			RiverLife.region(self, job)   # rocks, waterfalls, leaf rafts: see river_life.gd
+		"woodland":
+			WoodlandLandmarks.region(self, job)   # a landmark of each forest woodland: see woodland_landmarks.gd
 		"creatures":
-			region_creatures(job)
+			region_creatures(job, int(item[1]))
+		"pickup":
+			spawn_pickup(int(item[1]))
 		"colony":
 			m.pop.region_colony(job)
+
+# Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
+const SPRING_TRIES := 3
+const SPRING_CHANCE := 0.55
+const SPRING_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SWAMP, Main.SAVANNA, Main.PLAINS]
+
+func region_springs(job: Dictionary) -> void:
+	var rng: RandomNumberGenerator = job["rng"]
+	for t in SPRING_TRIES:
+		var p := region_spot(job, 4.0)
+		if rng.randf() > SPRING_CHANCE:
+			continue
+		var biome := terrain.biome_at(p.x, p.y)
+		if not SPRING_BIOMES.has(biome) or not inland(p.x, p.y) or terrain.near_pool(p.x, p.y, 2.5):
+			continue
+		if near_obstacle(p.x, p.y, 3.0) or Vector2(p.x, p.y).distance_to(Main.STORAGE_XZ) < 8.0:
+			continue
+		var k := terrain.surface_kind(p.x, p.y)
+		if k == Blocks.MOUND or k == Blocks.DEAD_MOUND or k == Blocks.STONE or k == Blocks.AIR:
+			continue
+		var sg := SpringGrass.new()
+		sg.biome = biome
+		m.stream.region_node(job["key"]).add_child(sg)
+		sg.global_position = Vector3(p.x, terrain.ground_height(p.x, p.y) - 0.15, p.y)
+		sg.rotation.y = rng.randf() * TAU
+
+# Dandelion seed clocks for gliding (seed_clock.gd) and small finds along the way (find.gd).
+const SEED_CLOCK_CHANCE := 0.6
+const SEED_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SAVANNA, Main.PLAINS]
+const FIND_TRIES := 4
+const APHID_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SWAMP, Main.SAVANNA, Main.PLAINS]
+
+func region_travel(job: Dictionary) -> void:
+	var rng: RandomNumberGenerator = job["rng"]
+	var node: Node3D = m.stream.region_node(job["key"])
+	for t in FIND_TRIES + 1:
+		var p := region_spot(job, 3.0)
+		var biome := terrain.biome_at(p.x, p.y)
+		if not inland(p.x, p.y) or terrain.near_pool(p.x, p.y, 1.5) or near_obstacle(p.x, p.y, 2.0):
+			continue
+		var k := terrain.surface_kind(p.x, p.y)
+		if k == Blocks.MOUND or k == Blocks.DEAD_MOUND or k == Blocks.AIR:
+			continue
+		var y := terrain.ground_height(p.x, p.y)
+		if t == 0:
+			if SEED_BIOMES.has(biome) and rng.randf() < SEED_CLOCK_CHANCE:
+				var sc := SeedClock.new()
+				node.add_child(sc)
+				sc.global_position = Vector3(p.x, y - 0.1, p.y)
+				sc.rotation.y = rng.randf() * TAU
+			continue
+		var kind := "crumb"
+		var roll := rng.randf()
+		if APHID_BIOMES.has(biome) and roll < 0.3:
+			kind = "aphid"
+		elif biome != Main.DESERT and roll < 0.7:
+			kind = "dew"
+		var f := Find.new()
+		f.kind = kind
+		node.add_child(f)
+		f.global_position = Vector3(p.x, y - 0.05, p.y)
 
 # A random spot inside the region, kept this far from its edges.
 func region_spot(job: Dictionary, margin: float) -> Vector2:
@@ -847,8 +929,12 @@ func region_tree(job: Dictionary) -> void:
 		return
 	if terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 6.0):
 		return
+	if terrain.streams != null and terrain.streams.near(x, z, 7.0):
+		return   # trees line the river but stand back from the water
 	if Vector2(x, z).distance_to(Main.STORAGE_XZ) < 14.0:
 		return
+	if terrain.on_grass_hill(x, z):
+		return   # grass hills: short grass only, no trees or bushes
 	var biome := terrain.biome_at(x, z)
 	if rng.randf() > Main.TREE_CHANCE[biome]:
 		return
@@ -864,7 +950,7 @@ func region_boulder(job: Dictionary) -> void:
 	var x := p.x
 	var z := p.y
 	var r := 1.2 + pow(rng.randf(), 2.0) * 3.6
-	if not inland(x, z):
+	if not inland(x, z) or terrain.on_grass_hill(x, z):
 		return
 	if terrain.near_pool(x, z, 1.8) or near_obstacle(x, z, r + 1.5):
 		return
@@ -889,6 +975,7 @@ func region_boulder(job: Dictionary) -> void:
 
 # Grass grows in clumps, thick in some areas and thin or bare in others.
 func region_grass(job: Dictionary, count: int) -> void:
+	return   # all grass is now drawn by hill_grass.gd (real blades in tiles that follow the ant)
 	var rng: RandomNumberGenerator = job["rng"]
 	var buckets: Dictionary = job["grass"]
 	if grass_density_noise == null:
@@ -903,11 +990,13 @@ func region_grass(job: Dictionary, count: int) -> void:
 		if not inland(cx, cz):
 			continue
 		var kind0 := terrain.surface_kind(cx, cz)
-		if kind0 != Blocks.GRASS and kind0 != Blocks.DRY_GRASS:
+		if kind0 != Blocks.GRASS and kind0 != Blocks.MEADOW and kind0 != Blocks.DRY_GRASS:
 			continue
 		if near_obstacle(cx, cz, 2.5):
 			continue
 		var d := grass_density_noise.get_noise_2d(cx, cz)
+		if terrain.on_grass_hill(cx, cz):
+			continue   # the hills get no separate grass: the turf shader paints the whole grass surface (terrain_look.gd)
 		var glade := terrain.glade_at(cx, cz)
 		if glade > 0.0:
 			d = lerpf(d, 0.55, glade)   # a meadow is thick, even grass with no bare patches
@@ -922,7 +1011,7 @@ func region_grass(job: Dictionary, count: int) -> void:
 			var x := cx + rng.randf_range(-1.1, 1.1)
 			var z := cz + rng.randf_range(-1.1, 1.1)
 			var kind1 := terrain.surface_kind(x, z)
-			if kind1 != Blocks.GRASS and kind1 != Blocks.DRY_GRASS:
+			if kind1 != Blocks.GRASS and kind1 != Blocks.MEADOW and kind1 != Blocks.DRY_GRASS:
 				continue
 			var base := Vector3(x, terrain.ground_height(x, z) - 0.1, z)
 			var height := rng.randf_range(Main.GRASS_MIN_HEIGHT, Main.GRASS_MAX_HEIGHT)
@@ -941,6 +1030,7 @@ func region_grass(job: Dictionary, count: int) -> void:
 			buckets[key]["tint"].append(tint)
 
 func build_grass(job: Dictionary) -> void:
+	MeadowGrass.build(job["meadow"], m)
 	var buckets: Dictionary = job["grass"]
 	if grass_mat_shared == null:
 		var shader := Shader.new()
@@ -1001,7 +1091,7 @@ func region_pebbles(job: Dictionary, count: int) -> void:
 		var sp := region_spot(job, 0.0)
 		var x := sp.x
 		var z := sp.y
-		if not inland(x, z):
+		if not inland(x, z) or terrain.on_grass_hill(x, z):
 			continue
 		if Vector2(x - m.storage_pos.x, z - m.storage_pos.z).length() < Main.STORAGE_RADIUS + 1.0:
 			continue
@@ -1165,6 +1255,12 @@ func region_landmark(job: Dictionary) -> void:
 	add_obstacle({"pos": Vector3(x, gy, z), "radius": radius})
 
 # Flowers, mushrooms, cacti and moss. Each patch is one kind, picked from the biome's list (see flora.gd).
+# How much of the original number of plants in each patch is kept: 1.0 is the old thickness. Lower it for fewer flowers,
+# mushrooms and bushes. Glades (the open meadows with lots of flowers and mushrooms) have their own, lower, number.
+const FLORA_DENSITY := 0.7
+const GLADE_DENSITY := 0.4     # plants kept in each cluster
+const GLADE_PATCH_KEEP := 0.6  # and the share of clusters kept
+
 func region_flora(job: Dictionary, count: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	var buckets: Dictionary = job["flora"]
@@ -1179,11 +1275,17 @@ func region_flora(job: Dictionary, count: int) -> void:
 			continue
 		if Vector2(cx - m.storage_pos.x, cz - m.storage_pos.z).length() < Main.STORAGE_RADIUS + 3.0:
 			continue
-		var species := Flora.pick(terrain.biome_at(cx, cz), rng.randf())
+		if terrain.on_grass_hill(cx, cz):
+			continue   # grass hills: no flowers or other plants
+		var biome := terrain.biome_at(cx, cz)
+		# Each woodland has its own undergrowth: thick under spruce and redwood, open in birch woods (woodlands.gd).
+		if rng.randf() > Woodlands.undergrowth(terrain, cx, cz, biome) / 1.6:
+			continue
+		var species := Woodlands.pick_flora(terrain, cx, cz, biome, rng.randf())
 		if species < 0:
 			continue
 		var info: Array = Flora.PATCH[species]
-		var n := rng.randi_range(int(info[0]), int(info[1]))
+		var n := maxi(1, roundi(float(rng.randi_range(int(info[0]), int(info[1]))) * FLORA_DENSITY))
 		var spread := float(info[2])
 		for i in n:
 			var x := cx + rng.randf_range(-spread, spread)
@@ -1192,7 +1294,7 @@ func region_flora(job: Dictionary, count: int) -> void:
 
 # Plants one flora instance if the spot allows it.
 func add_flora_instance(buckets: Dictionary, species: int, x: float, z: float, rng: RandomNumberGenerator, need_dry: bool = true) -> void:
-	if not inland(x, z) or terrain.near_pool(x, z) or near_obstacle(x, z, 0.8):
+	if not inland(x, z) or terrain.near_pool(x, z) or near_obstacle(x, z, 0.8) or terrain.on_grass_hill(x, z):
 		return
 	var k := terrain.surface_kind(x, z)
 	if k == Blocks.MOUND or k == Blocks.DEAD_MOUND or k == Blocks.STONE or k == Blocks.AIR:
@@ -1300,13 +1402,18 @@ func region_glade(job: Dictionary, tries: int) -> void:
 			continue
 		if Vector2(sp.x - m.storage_pos.x, sp.y - m.storage_pos.z).length() < Main.STORAGE_RADIUS + 3.0:
 			continue
+		if rng.randf() > GLADE_PATCH_KEEP:
+			continue   # fewer clusters as well as fewer plants in each
 		var mushroom := rng.randf() < 0.28
 		var species: int = GLADE_MUSHROOMS[rng.randi() % GLADE_MUSHROOMS.size()] if mushroom else GLADE_FLOWERS[rng.randi() % GLADE_FLOWERS.size()]
 		var info: Array = Flora.PATCH[species]
-		var n := rng.randi_range(int(info[0]), int(info[1]))
+		var n := maxi(1, roundi(float(rng.randi_range(int(info[0]), int(info[1]))) * GLADE_DENSITY))
 		var spread := float(info[2])
 		for i in n:
 			add_flora_instance(job["flora"], species, sp.x + rng.randf_range(-spread, spread), sp.y + rng.randf_range(-spread, spread), rng)
+
+const SOLID_BARREL := 7    # flora kinds that are solid (see the list of names in flora.gd)
+const SOLID_SAGUARO := 8
 
 func build_flora(job: Dictionary) -> void:
 	var buckets: Dictionary = job["flora"]
@@ -1330,7 +1437,34 @@ func build_flora(job: Dictionary) -> void:
 			var hidden := []
 			hidden.resize(positions.size())
 			hidden.fill(0)
-			m.stream.decor_sets.append({"mm": mm, "pos": positions, "hidden": hidden, "rect": m.stream.region_rect(key), "species": species})
+			var entry := {"mm": mm, "pos": positions, "hidden": hidden, "rect": m.stream.region_rect(key), "species": species}
+			# Cacti are solid: the barrel cactus and the small saguaro get a body each (gone again if the ground under them is dug away).
+			if species == SOLID_BARREL or species == SOLID_SAGUARO:
+				var bodies := []
+				for i in xforms.size():
+					var xf: Transform3D = xforms[i]
+					var sc := xf.basis.get_scale().y
+					var body := StaticBody3D.new()
+					body.collision_layer = 1
+					body.collision_mask = 0
+					body.set_meta("climbable", true)
+					var cs := CollisionShape3D.new()
+					var cap := CapsuleShape3D.new()
+					if species == SOLID_BARREL:
+						cap.radius = 0.5 * sc
+						cap.height = 1.0 * sc
+						cs.position = Vector3(0, 0.45 * sc, 0)
+					else:
+						cap.radius = 0.34 * sc
+						cap.height = 2.4 * sc
+						cs.position = Vector3(0, 1.2 * sc, 0)
+					cs.shape = cap
+					body.add_child(cs)
+					m.stream.region_node(key).add_child(body)
+					body.global_position = xf.origin
+					bodies.append(body)
+				entry["bodies"] = bodies
+			m.stream.decor_sets.append(entry)
 			recheck_dug_decor(m.stream.decor_sets[m.stream.decor_sets.size() - 1])
 
 # Resources sit at fixed spots. Each spot grows its resource back some time after you take it.
@@ -1450,7 +1584,7 @@ func region_pickups(job: Dictionary) -> void:
 	var rkey: Vector2i = job["key"]
 	if region_sites.has(rkey):
 		for i in region_sites[rkey]:
-			spawn_pickup(i)
+			job["items"].append(["pickup", i])   # each one is made in its own step
 		return
 	region_sites[rkey] = []
 	for i in int(Main.PICKUPS_PER_REGION + rng.randf()):
@@ -1469,7 +1603,7 @@ func region_pickups(job: Dictionary) -> void:
 			"kind": options[rng.randi() % options.size()],
 		})
 		region_sites[rkey].append(pickup_sites.size() - 1)
-		spawn_pickup(pickup_sites.size() - 1)
+		job["items"].append(["pickup", pickup_sites.size() - 1])
 
 # Each region has a fixed boss roll. A boss only spawns in a region whose roll is the lowest among
 # every region within BOSS_SPACING regions that would also hold one, so two bosses are never close.
@@ -1489,41 +1623,50 @@ func boss_allowed(key: Vector2i) -> bool:
 				return false
 	return true
 
-func region_creatures(job: Dictionary) -> void:
+# part 0 fireflies, 1 spiders, 2 beetles, 3 centipedes, 4 dragonflies, 5 the boss roll. Run in that order, so the region's random
+# numbers are used in the same order as before.
+func region_creatures(job: Dictionary, part: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	var rkey: Vector2i = job["key"]
-	for i in int(Main.FIREFLIES_PER_REGION + rng.randf()):
-		var sp := region_spot(job, 3.0)
-		if inland(sp.x, sp.y) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
-			m.pop.spawn_firefly(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 3.0, sp.y))
-	for i in int(Main.SPIDERS_PER_REGION + rng.randf()):
-		var sp := region_spot(job, 4.0)
-		if not inland(sp.x, sp.y):
-			continue
-		if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
-			continue
-		m.pop.spawn_spider(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
-	for i in int(Main.BEETLES_PER_REGION + rng.randf()):
-		var sp := region_spot(job, 4.0)
-		if not inland(sp.x, sp.y) or rng.randf() > Main.BEETLE_CHANCE[terrain.biome_at(sp.x, sp.y)]:
-			continue
-		if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
-			continue
-		m.pop.spawn_beetle(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
-	for i in int(Main.CENTIPEDES_PER_REGION + rng.randf()):
-		var sp := region_spot(job, 4.0)
-		if not inland(sp.x, sp.y) or rng.randf() > Main.CENTIPEDE_CHANCE[terrain.biome_at(sp.x, sp.y)]:
-			continue
-		if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
-			continue
-		m.pop.spawn_centipede(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
-	for i in int(Main.DRAGONFLIES_PER_REGION + rng.randf()):
-		var sp := region_spot(job, 4.0)
-		if not inland(sp.x, sp.y) or rng.randf() > Main.DRAGONFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
-			continue
-		if sp.distance_to(Main.STORAGE_XZ) < 30.0:
-			continue   # none right over the start
-		m.pop.spawn_dragonfly(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + randf_range(7.0, 12.0), sp.y))
+	if part == 0:
+		for i in int(Main.FIREFLIES_PER_REGION + rng.randf()):
+			var sp := region_spot(job, 3.0)
+			if inland(sp.x, sp.y) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+				m.pop.spawn_firefly(Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + 3.0, sp.y))
+	if part == 1:
+		for i in int(Main.SPIDERS_PER_REGION + rng.randf()):
+			var sp := region_spot(job, 4.0)
+			if not inland(sp.x, sp.y):
+				continue
+			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
+				continue
+			m.pop.spawn_spider(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+	if part == 2:
+		for i in int(Main.BEETLES_PER_REGION + rng.randf()):
+			var sp := region_spot(job, 4.0)
+			if not inland(sp.x, sp.y) or rng.randf() > Main.BEETLE_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+				continue
+			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
+				continue
+			m.pop.spawn_beetle(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+	if part == 3:
+		for i in int(Main.CENTIPEDES_PER_REGION + rng.randf()):
+			var sp := region_spot(job, 4.0)
+			if not inland(sp.x, sp.y) or rng.randf() > Main.CENTIPEDE_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+				continue
+			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
+				continue
+			m.pop.spawn_centipede(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+	if part == 4:
+		for i in int(Main.DRAGONFLIES_PER_REGION + rng.randf()):
+			var sp := region_spot(job, 4.0)
+			if not inland(sp.x, sp.y) or rng.randf() > Main.DRAGONFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+				continue
+			if sp.distance_to(Main.STORAGE_XZ) < 30.0:
+				continue   # none right over the start
+			m.pop.spawn_dragonfly(Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + randf_range(7.0, 12.0), sp.y))
+	if part != 5:
+		return
 	# Now and then a region holds a boss: one big, tough creature of the same kinds.
 	var boss_roll := rng.randf()
 	if boss_roll < Main.BOSS_CHANCE and boss_allowed(rkey):

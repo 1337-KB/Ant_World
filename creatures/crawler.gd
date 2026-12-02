@@ -81,7 +81,8 @@ func _physics_process(delta: float) -> void:
 	moving = false
 
 	var to_ant := ant.global_position - global_position
-	if not fire_react(delta):   # near a fire it runs instead of thinking
+	# Near a fire it runs instead of thinking. A raider heads for your queen unless it is fighting you.
+	if not fire_react(delta) and not raid_step(delta, to_ant.length()):
 		think(delta, to_ant, to_ant.length())
 
 	ease_stop(delta)

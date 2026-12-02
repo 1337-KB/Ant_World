@@ -30,6 +30,11 @@ var boss_loot := 40         # how many units of its loot a boss drops
 var intro_done := false     # the camera has already swung to this boss when you first came near
 var ring: MeshInstance3D      # red warning disc on the ground, for boss moves you can dodge
 var enraged := false         # below half health a boss hits harder
+# Ridden by the ant (creature_rides.gd): it goes where the rider steers instead of thinking for itself.
+var ridden := false
+var ride_dir := Vector3.ZERO     # flat direction the rider wants to go
+var ride_speed := 0.0
+var ride_climb := 0.0            # flyers only: up (+) or down (-) speed
 
 func make_boss(title: String, scale_to: float, health_mult: float, damage: float, hue_shift: float = 0.0) -> void:
 	is_boss = true
@@ -227,6 +232,72 @@ func tint_boss(node: Node, hue_shift: float, done: Dictionary) -> void:
 # What this creature drops when it dies ("" for nothing).
 func loot_kind() -> String:
 	return ""
+
+# ---------- Colony raids ----------
+# A raider (sent by raids.gd) follows a path down the breach tunnel to your queen and bites her.
+# When you come close it turns on you with its own fighting moves, and goes back to the raid once
+# you are far enough away. raid_step runs before the creature's own thinking; when it returns false,
+# the creature thinks as usual that frame.
+
+const RAID_FIGHT_RANGE := 8.0      # turns on an ant this close that it can see
+const RAID_DISENGAGE := 15.0       # and goes back to the raid once you are this far away
+const RAID_BITE_INTERVAL := 1.2
+const RAID_QUEEN_REACH := 3.4      # measured to the queen's middle, she is big
+var raid_path: Array = []          # points from the tunnel mouth to the queen. Empty when not raiding.
+var raid_index := 0
+var raid_queen: Node3D = null
+var raid_damage := 3.0             # damage per bite on the queen
+var raid_speed := 4.5
+var raid_fighting := false
+var raid_bite_cd := 0.0
+
+func is_raider() -> bool:
+	return not raid_path.is_empty()
+
+func raid_step(delta: float, dist: float) -> bool:
+	if raid_path.is_empty():
+		return false
+	raid_bite_cd -= delta
+	if raid_fighting:
+		if dist > RAID_DISENGAGE or ant_hidden():
+			raid_fighting = false
+		else:
+			return false   # still fighting you
+	elif dist < RAID_FIGHT_RANGE and bool(call("can_see_ant")):
+		raid_fighting = true
+		return false
+	if not is_instance_valid(raid_queen):
+		return true   # the queen is gone: it waits until raids.gd sends it away
+	var qp := raid_queen.global_position
+	if global_position.distance_to(qp) < RAID_QUEEN_REACH + body_radius * size:
+		call("face", qp - global_position)
+		if raid_bite_cd <= 0.0:
+			raid_bite_cd = RAID_BITE_INTERVAL
+			raid_queen.call("take_damage", raid_damage * damage_mult)
+		return true
+	# Knocked off the path (by a fight or a trap): pick it up again at the nearest point.
+	var cur: Vector3 = raid_path[raid_index]
+	if flat_dist(cur) > 6.0 or absf(cur.y - global_position.y) > 6.0:
+		raid_index = nearest_raid_point()
+		cur = raid_path[raid_index]
+	if flat_dist(cur) < 1.8 and raid_index < raid_path.size() - 1:
+		raid_index += 1
+		cur = raid_path[raid_index]
+	call("walk_toward", cur, raid_speed, delta)
+	return true
+
+func flat_dist(p: Vector3) -> float:
+	return Vector2(p.x - global_position.x, p.z - global_position.z).length()
+
+func nearest_raid_point() -> int:
+	var best := 0
+	var best_d := INF
+	for i in raid_path.size():
+		var d := global_position.distance_to(raid_path[i] as Vector3)
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
 
 # ---------- Spreading out ----------
 # Without this, a group of the same creature all take the exact same path in a single file.

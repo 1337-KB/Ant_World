@@ -45,6 +45,8 @@ var roll_blocked := 0.0
 var roll_spin := 0.0
 var head: Node3D
 var shell: Node3D
+var model: BeetleModel
+var last_pos := Vector3.ZERO
 var legs: Array = []          # each: {"node": Node3D, "side": float, "phase": float}
 
 func _ready() -> void:
@@ -77,41 +79,21 @@ func on_hurt() -> void:
 		timer = WINDUP_TIME
 
 func build_model() -> void:
-	var shell_mat := make_mat(Color(0.07, 0.16, 0.12), 0.25, 0.55)
-	var dark := make_mat(Color(0.06, 0.05, 0.04), 0.5)
-	var eye_mat := make_mat(Color(0.9, 0.8, 0.2))
-
+	# A golden ground beetle (see models/beetle_model.gd). Its shell (the elytra) and head are the
+	# nodes this script lifts, swells, spins and pitches.
 	body_root = Node3D.new()
 	add_child(body_root)
-
-	shell = Node3D.new()
-	shell.position = Vector3(0, 0.95, 0.15)
-	body_root.add_child(shell)
-	add_blob(shell_mat, Vector3(1.9, 1.25, 2.7), Vector3.ZERO, shell)
-	# A seam down the back, where the wing cases meet.
-	var seam := make_segment(Vector3(0, 0.6, -1.2), Vector3(0, 0.55, 1.25), 0.03, dark)
-	shell.add_child(seam)
-
-	head = Node3D.new()
-	head.position = Vector3(0, 0.75, -1.35)
-	body_root.add_child(head)
-	add_blob(dark, Vector3(1.0, 0.7, 0.9), Vector3.ZERO, head)
-	for side in [-1.0, 1.0]:
-		add_blob(eye_mat, Vector3(0.14, 0.14, 0.14), Vector3(side * 0.32, 0.1, -0.35), head)
-		# Two curved jaws.
-		head.add_child(make_segment(Vector3(side * 0.2, -0.05, -0.4), Vector3(side * 0.12, -0.1, -1.0), 0.09, dark))
-
-	# Six short legs.
-	for i in 3:
-		for side in [-1.0, 1.0]:
-			var pivot := Node3D.new()
-			pivot.position = Vector3(side * 0.7, 0.6, -0.7 + i * 0.7)
-			pivot.add_child(make_segment(Vector3.ZERO, Vector3(side * 0.7, -0.15, 0.0), 0.08, dark))
-			pivot.add_child(make_segment(Vector3(side * 0.7, -0.15, 0.0), Vector3(side * 1.0, -0.6, 0.0), 0.07, dark))
-			body_root.add_child(pivot)
-			legs.append({"node": pivot, "side": side, "phase": float(i) * 2.1 + (0.0 if side > 0.0 else PI)})
+	model = BeetleModel.new()
+	body_root.add_child(model)
+	shell = model.shell
+	head = model.head
+	last_pos = global_position
 
 func think(delta: float, to_ant: Vector3, dist: float) -> void:
+	if ridden:
+		if ride_speed > 0.1 and ride_dir != Vector3.ZERO:
+			walk_toward(global_position + ride_dir * 8.0, ride_speed, delta)   # goes where you steer it
+		return
 	if state == State.CURL or state == State.ROLL:
 		roll_think(delta, to_ant, dist)
 		return
@@ -226,12 +208,9 @@ func roll_think(delta: float, to_ant: Vector3, dist: float) -> void:
 				timer = ROLL_DIZZY
 
 func animate(delta: float) -> void:
-	if moving:
-		walk_phase += delta * (16.0 if state == State.CHARGE else 7.0)
-	for leg in legs:
-		var node: Node3D = leg["node"]
-		var swing := sin(walk_phase + float(leg["phase"])) * 0.3 if moving else 0.0
-		node.rotation.y = swing * float(leg["side"])
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	last_pos = global_position
+	model.animate(delta, minf(speed, 14.0) / size)
 	# Rears up while winding up, lowers its head to charge, and opens the shell to rest.
 	var head_pitch := 0.0
 	var shell_open := 0.0
@@ -250,8 +229,7 @@ func animate(delta: float) -> void:
 	var ball_scale := Vector3(1.0, 1.45, 0.75) if ball else Vector3.ONE
 	shell.scale = shell.scale.lerp(ball_scale, minf(1.0, 9.0 * delta))
 	head.visible = not (state == State.ROLL or (state == State.CURL and timer < CURL_TIME * 0.4))
-	for leg in legs:
-		(leg["node"] as Node3D).visible = not ball
+	model.set_legs_visible(not ball)
 	if state == State.ROLL:
 		roll_spin = fposmod(roll_spin - ROLL_SPEED * delta / 0.95, TAU)
 		shell.rotation.x = roll_spin
