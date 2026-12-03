@@ -18,6 +18,9 @@ var dig_lock := false   # after placing or menu use, ignore the held button unti
 var dig_hold := -1.0   # -1 while no button is held
 var has_last_dig := false
 var last_dig_point := Vector3.ZERO
+var shape := 0                 # which tunnel shape you dig: an index into TunnelShapes.NAMES ([=] to change)
+var preview_mat: StandardMaterial3D
+var shape_meshes := {}         # shape name -> the see-through prism shown as its preview (size 1)
 
 func setup(main: Main) -> void:
 	m = main
@@ -33,7 +36,8 @@ func handle_dig(delta: float) -> void:
 			has_last_dig = false
 			return   # still holding the button from placing or a menu click
 		dig_lock = false
-	var active := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.building.build_mode and m.crafting.held_type() == ""
+	var active := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.building.build_mode and m.crafting.held_type() == "" \
+			and (m.mould == null or not m.mould.on) and (m.paint == null or not m.paint.on) and (m.planting == null or not m.planting.on)
 	var digging := active and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var smoothing := active and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
@@ -80,8 +84,26 @@ func handle_dig(delta: float) -> void:
 		var from := point
 		if has_last_dig and last_dig_point.distance_to(point) < 6.0:
 			from = last_dig_point   # connect to the previous point
-		dirty = m.world.dig_capsule(from, point, brush)
-		var gained := m.world.last_removed * Main.SOIL_PER_VOLUME
+		var removed := 0.0
+		if shape == 0:
+			dirty = m.world.dig_capsule(from, point, brush)
+			removed = m.world.last_removed
+		else:
+			# A shaped tunnel: the shape laid across the way you aim (its top toward your back), stamped along the
+			# stroke often enough that the walls come out straight.
+			var aim := -cam.global_transform.basis.z
+			var up := m.ant.global_transform.basis.y
+			var steps := maxi(1, ceili(from.distance_to(point) / (brush * 0.5)))
+			var seen := {}
+			dirty = []
+			for i in steps:
+				var at := from.lerp(point, float(i + 1) / float(steps)) if from != point else point
+				for k in m.world.dig_shape(at, aim, up, brush, TunnelShapes.NAMES[shape]):
+					if not seen.has(k):
+						seen[k] = true
+						dirty.append(k)
+				removed += m.world.last_removed
+		var gained := removed * Main.SOIL_PER_VOLUME
 		if gained > 0.0:
 			if m.ant.soil + gained > m.ant.soil_cap():
 				m.show_message("Soil full. Extra is lost.")
@@ -116,14 +138,16 @@ func update_brush_preview() -> void:
 		mat.albedo_color = Color(1.0, 0.95, 0.7, 0.18)
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mat.no_depth_test = false
-		sm.material = mat
+		preview_mat = mat
+		shape_meshes["round"] = sm
 		brush_preview.mesh = sm
+		brush_preview.material_override = mat
 		brush_preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		brush_preview.visible = false
 		m.add_child(brush_preview)
 	brush_show -= m.get_process_delta_time()
 	var on := brush_show > 0.0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.building.build_mode and m.crafting.held_type() == "" \
-			and not m.ant.controls_locked and not m.ant.swimming
+			and not m.ant.controls_locked and not m.ant.swimming and (m.mould == null or not m.mould.on) and (m.paint == null or not m.paint.on) and (m.planting == null or not m.planting.on)
 	if not on:
 		brush_preview.visible = false
 		return
@@ -136,7 +160,7 @@ func update_brush_preview() -> void:
 	var smoothing := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	var filling := Input.is_key_pressed(KEY_X)
 	var r := brush
-	var mat2 := (brush_preview.mesh as SphereMesh).material as StandardMaterial3D
+	var mat2 := preview_mat
 	if smoothing:
 		r = brush * (Main.SMOOTH_RADIUS / Main.DIG_RADIUS)
 		mat2.albedo_color = Color(0.6, 0.8, 1.0, 0.18)
@@ -148,9 +172,50 @@ func update_brush_preview() -> void:
 		mat2.albedo_color = Color(1.0, 0.95, 0.7, 0.18)
 	var fade := clampf(brush_show / 0.7, 0.0, 1.0)   # fades out over the last 0.7 seconds
 	mat2.albedo_color.a *= fade
-	brush_preview.global_position = point
-	brush_preview.scale = Vector3.ONE * r
+	var name: String = TunnelShapes.NAMES[shape] if not (smoothing or filling) else "round"
+	brush_preview.mesh = shape_mesh(name)
+	if name == "round":
+		brush_preview.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * r), point)
+	else:
+		# Lined up the way dig_shape cuts: across the aim, its top toward the ant's back.
+		var w := (-cam.global_transform.basis.z).normalized()
+		var up := m.ant.global_transform.basis.y
+		var u := up - w * up.dot(w)
+		if u.length() < 0.1:
+			var alt := Vector3.UP if absf(w.y) < 0.9 else Vector3.FORWARD
+			u = alt - w * alt.dot(w)
+		u = u.normalized()
+		var x := u.cross(w).normalized()
+		brush_preview.global_transform = Transform3D(Basis(x, u, w).scaled(Vector3.ONE * r), point)
 	brush_preview.visible = true
+
+# The preview of a tunnel shape: its outline pushed one unit each way, at size 1 (scaled to the dig size).
+func shape_mesh(name: String) -> Mesh:
+	if shape_meshes.has(name):
+		return shape_meshes[name]
+	var o := TunnelShapes.outline(name, 1.0)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := o.size()
+	for i in n:
+		var a := o[i]
+		var b := o[(i + 1) % n]
+		for v in [Vector3(a.x, a.y, -1), Vector3(b.x, b.y, -1), Vector3(b.x, b.y, 1), Vector3(a.x, a.y, -1), Vector3(b.x, b.y, 1), Vector3(a.x, a.y, 1)]:
+			st.add_vertex(v)
+	var tris := Geometry2D.triangulate_polygon(o)
+	for zc in [-1.0, 1.0]:
+		for t in tris:
+			st.add_vertex(Vector3(o[t].x, o[t].y, zc))
+	var mesh := st.commit()
+	shape_meshes[name] = mesh
+	return mesh
+
+# [=]: the next tunnel shape.
+func next_shape() -> void:
+	shape = (shape + 1) % TunnelShapes.NAMES.size()
+	brush_show = BRUSH_SHOW_TIME
+	var tip := "" if shape == 0 else "   It shows best at a bigger dig size (mouse wheel)."
+	m.show_message("Tunnel shape: %s.%s" % [TunnelShapes.LABELS[shape], tip])
 
 func change_brush(amount: float) -> void:
 	brush = clampf(snappedf(brush + amount, 0.1), Main.BRUSH_MIN, m.ant.stat("dig_max"))

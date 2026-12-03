@@ -16,6 +16,12 @@ const EDGES = [
 	[0, 2], [1, 3], [4, 6], [5, 7],
 	[0, 4], [1, 5], [2, 6], [3, 7],
 ]
+const EDGE_A := [0, 2, 4, 6, 0, 1, 4, 5, 0, 1, 2, 3]
+const EDGE_B := [1, 3, 5, 7, 2, 3, 6, 7, 4, 5, 6, 7]
+const CORNERS_F := [
+	Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(1, 1, 0),
+	Vector3(0, 0, 1), Vector3(1, 0, 1), Vector3(0, 1, 1), Vector3(1, 1, 1),
+]
 const AXES = [Vector3i(1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, 0, 1)]
 
 static func block_color(id: int) -> Color:
@@ -40,6 +46,21 @@ static func block_color(id: int) -> Color:
 static func vertex_color(mat: int, wp: Vector3, normal: Vector3,
 		vein_noise: FastNoiseLite, speck_noise: FastNoiseLite,
 		blotch_noise: FastNoiseLite) -> Color:
+	return color_from(mat, wp, normal, noise_at(wp, vein_noise, speck_noise, blotch_noise))
+
+# The noise a vertex's colour needs, sampled once, so blending several earths at one point does not sample it again.
+# [mid, big, blotch, speck, stone layers, stone veins]
+static func noise_at(wp: Vector3, vein_noise: FastNoiseLite, speck_noise: FastNoiseLite, blotch_noise: FastNoiseLite) -> PackedFloat32Array:
+	return PackedFloat32Array([
+		speck_noise.get_noise_3d(wp.x * 0.3, wp.y * 0.3, wp.z * 0.3),
+		blotch_noise.get_noise_3d(wp.x * 2.2 + 40.0, wp.y * 2.2, wp.z * 2.2),
+		blotch_noise.get_noise_3d(wp.x, wp.y, wp.z),
+		speck_noise.get_noise_3d(wp.x, wp.y, wp.z),
+		vein_noise.get_noise_3d(wp.x, 0.0, wp.z),
+		vein_noise.get_noise_3d(wp.x, wp.y, wp.z),
+	])
+
+static func color_from(mat: int, wp: Vector3, normal: Vector3, nz: PackedFloat32Array) -> Color:
 	var base := block_color(mat)
 
 	# Steep grass turns into bare dirt.
@@ -51,8 +72,8 @@ static func vertex_color(mat: int, wp: Vector3, normal: Vector3,
 		base = base.lerp(block_color(Blocks.DIRT), 1.0 - smoothstep(0.3, 0.55, normal.y))   # only the very steepest slopes show earth
 
 	# Richer ground: patches and layers that differ by material, so no area is one flat colour.
-	var mid := speck_noise.get_noise_3d(wp.x * 0.3, wp.y * 0.3, wp.z * 0.3)     # patches about 10 units wide
-	var big := blotch_noise.get_noise_3d(wp.x * 2.2 + 40.0, wp.y * 2.2, wp.z * 2.2)   # a second, different pattern
+	var mid := nz[0]     # patches about 10 units wide
+	var big := nz[1]     # a second, different pattern
 	match mat:
 		Blocks.GRASS:
 			if mid > 0.0:
@@ -73,7 +94,7 @@ static func vertex_color(mat: int, wp: Vector3, normal: Vector3,
 			base = base.lerp(Color(0.90, 0.82, 0.56), ripple * 0.5)
 			base = base.lerp(Color(0.70, 0.60, 0.38), (1.0 - ripple) * 0.35)
 		Blocks.STONE:
-			var layers := sin(wp.y * 1.1 + vein_noise.get_noise_3d(wp.x, 0.0, wp.z) * 3.0) * 0.5 + 0.5
+			var layers := sin(wp.y * 1.1 + nz[4] * 3.0) * 0.5 + 0.5
 			base = base.lerp(Color(0.38, 0.38, 0.40), layers * 0.45)                     # rock strata
 			base = base.lerp(Color(0.58, 0.52, 0.44), smoothstep(0.3, 0.7, big) * 0.35)
 		Blocks.GRAVEL:
@@ -87,18 +108,18 @@ static func vertex_color(mat: int, wp: Vector3, normal: Vector3,
 
 	# Thin, lighter veins running through stone.
 	if mat == Blocks.STONE:
-		var vein := 1.0 - smoothstep(0.0, 0.1, absf(vein_noise.get_noise_3d(wp.x, wp.y, wp.z)))
+		var vein := 1.0 - smoothstep(0.0, 0.1, absf(nz[5]))
 		base = base.lerp(Color(0.72, 0.68, 0.58), vein * 0.8)
 
 	# Large soft patches: some areas stained warm (iron-rich), others cooler and greyer.
-	var blotch := blotch_noise.get_noise_3d(wp.x, wp.y, wp.z)
+	var blotch := nz[2]
 	if blotch > 0.0:
 		base = base.lerp(Color(0.60, 0.38, 0.20), blotch * 0.35)
 	else:
 		base = base.lerp(Color(0.42, 0.45, 0.48), -blotch * 0.3)
 
 	# Fine speckle so no area is a flat color.
-	var shade := 1.0 + speck_noise.get_noise_3d(wp.x, wp.y, wp.z) * 0.18 + blotch * 0.1
+	var shade := 1.0 + nz[3] * 0.18 + blotch * 0.1
 
 	# Deeper ground is darker.
 	var depth := 0.55 + 0.45 * smoothstep(8.0, 44.0, wp.y)
@@ -156,45 +177,68 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	blotch_noise.frequency = 0.05
 	blotch_noise.fractal_octaves = 2
 
-	# 1. Copy samples into local arrays, including a 1-sample border from neighbors.
+	# 1. Copy samples into local arrays, including a 1-sample border from neighbors. Each row of 18 samples is
+	#    one value from the left neighbour, 16 copied in one go from the chunk itself, and one from the right.
 	var dens := PackedFloat32Array()
 	var mats := PackedByteArray()
-	dens.resize(PAD * PAD * PAD)
-	mats.resize(PAD * PAD * PAD)
-	var any_solid := false
-	var any_air := false
-	var i := 0
+	var air_row_d := PackedFloat32Array()
+	air_row_d.resize(SIZE)
+	air_row_d.fill(-1.0)
+	var air_row_m := PackedByteArray()
+	air_row_m.resize(SIZE)
+	air_row_m.fill(Blocks.AIR)
+	# Dye sprayed on the ground (painting.gd): copied the same way, but only if any chunk around has some.
+	var painted := false
+	for nb in near:
+		if nb != null and not (nb.paint as PackedByteArray).is_empty():
+			painted = true
+	var pnt := PackedByteArray()
+	var zero_row := PackedByteArray()
+	zero_row.resize(SIZE)
 	for y in range(-1, SIZE + 1):
 		var cy := 0 if y >= 0 and y < SIZE else (-1 if y < 0 else 1)
 		var ly := y - cy * SIZE
 		for z in range(-1, SIZE + 1):
 			var cz := 0 if z >= 0 and z < SIZE else (-1 if z < 0 else 1)
 			var lz := z - cz * SIZE
-			for x in range(-1, SIZE + 1):
-				var cx := 0 if x >= 0 and x < SIZE else (-1 if x < 0 else 1)
-				var lx := x - cx * SIZE
-				var ch = near[(cx + 1) + (cz + 1) * 3 + (cy + 1) * 9]
-				var d := -1.0
-				var m := Blocks.AIR
-				if ch != null:
-					var ci := lx + lz * SIZE + ly * SIZE * SIZE   # lx, ly, lz are always inside the chunk here
-					d = ch.density[ci]
-					m = ch.material[ci]
-				dens[i] = d
-				mats[i] = m
-				if d > 0.0:
-					any_solid = true
+			var row0 := lz * SIZE + ly * SIZE * SIZE
+			var base3 := (cz + 1) * 3 + (cy + 1) * 9
+			var left = near[base3]
+			if left != null:
+				dens.append(left.density[row0 + SIZE - 1])
+				mats.append(left.material[row0 + SIZE - 1])
+			else:
+				dens.append(-1.0)
+				mats.append(Blocks.AIR)
+			var mid_ch = near[base3 + 1]
+			if mid_ch != null:
+				dens.append_array(mid_ch.density.slice(row0, row0 + SIZE))
+				mats.append_array(mid_ch.material.slice(row0, row0 + SIZE))
+			else:
+				dens.append_array(air_row_d)
+				mats.append_array(air_row_m)
+			var right = near[base3 + 2]
+			if right != null:
+				dens.append(right.density[row0])
+				mats.append(right.material[row0])
+			else:
+				dens.append(-1.0)
+				mats.append(Blocks.AIR)
+			if painted:
+				pnt.append(0 if left == null or left.paint.is_empty() else left.paint[row0 + SIZE - 1])
+				if mid_ch == null or mid_ch.paint.is_empty():
+					pnt.append_array(zero_row)
 				else:
-					any_air = true
-				i += 1
+					pnt.append_array(mid_ch.paint.slice(row0, row0 + SIZE))
+				pnt.append(0 if right == null or right.paint.is_empty() else right.paint[row0])
 
-	# All solid or all air means there is no surface here, so skip the meshing.
-	if not (any_solid and any_air):
-		return null
+	# (Chunks buried in solid ground are skipped before they get here: streaming.gd checks is_buried_solid. A chunk
+	# with no surface in it makes no vertices below and returns null.)
 
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
+	var dye := PackedByteArray()   # per vertex: the dye's colour (rgb) and how much of it there is (a)
 	var fam_a := PackedVector2Array()   # family weights: grass and dry grass (UV), rock and sand (UV2); the rest is snow or earth
 	var fam_b := PackedVector2Array()
 	var indices := PackedInt32Array()
@@ -205,7 +249,10 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	cell_vertex.fill(-1)
 	var cd: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 	var pp := PAD * PAD
-	var offs := [0, 1, pp, pp + 1, PAD, PAD + 1, pp + PAD, pp + PAD + 1]   # the 8 corners as steps in the sample array
+	var offs := PackedInt32Array([0, 1, pp, pp + 1, PAD, PAD + 1, pp + PAD, pp + PAD + 1])   # the 8 corners as steps in the sample array
+	var mix_mats := PackedInt32Array()   # reused for every vertex instead of making new arrays each time
+	var mix_wts := PackedFloat32Array()
+	var fw := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0])
 
 	for cy in range(-1, SIZE):
 		for cz in range(-1, SIZE):
@@ -235,14 +282,14 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 				# Average the points where the surface crosses the cell's edges.
 				var sum := Vector3.ZERO
 				var n := 0
-				for e in EDGES:
-					var ia: int = e[0]
-					var ib: int = e[1]
-					if (cd[ia] > 0.0) != (cd[ib] > 0.0):
-						var t: float = cd[ia] / (cd[ia] - cd[ib])
-						var ca: Vector3i = CORNERS[ia]
-						var cb: Vector3i = CORNERS[ib]
-						sum += Vector3(ca).lerp(Vector3(cb), t)
+				for ei in 12:
+					var ia: int = EDGE_A[ei]
+					var ib: int = EDGE_B[ei]
+					var da := cd[ia]
+					var db := cd[ib]
+					if (da > 0.0) != (db > 0.0):
+						var ca: Vector3 = CORNERS_F[ia]
+						sum += ca + (CORNERS_F[ib] - ca) * (da / (da - db))
 						n += 1
 				var pos := Vector3(cx, cy, cz) + sum / n
 
@@ -268,12 +315,13 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 				verts.append(pos)
 				normals.append(normal)
 				var wp := Vector3(origin) + pos
-				var vc := vertex_color(mat, wp, normal, vein_noise, speck_noise, blotch_noise)
+				var nz := noise_at(wp, vein_noise, speck_noise, blotch_noise)
+				var vc := color_from(mat, wp, normal, nz)
 				# Where two kinds of earth meet (grass and sand, say), blend their colours by how much of each
 				# is around this point. Without this the colour flips from one to the other along the edges of
 				# the triangles, which shows up as a hard zigzag line.
-				var mix_mats: Array = []
-				var mix_wts: Array = []
+				mix_mats.clear()
+				mix_wts.clear()
 				for k in 8:
 					if cd[k] <= 0.0:
 						continue
@@ -283,15 +331,15 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 						mix_mats.append(mk)
 						mix_wts.append(cd[k])
 					else:
-						mix_wts[at] = float(mix_wts[at]) + cd[k]
+						mix_wts[at] = mix_wts[at] + cd[k]
 				if mix_mats.size() > 1:
 					var total := 0.0
 					for wt in mix_wts:
-						total += float(wt)
+						total += wt
 					var blended := Color(0, 0, 0, 1)
 					for q in mix_mats.size():
-						var cq := vc if int(mix_mats[q]) == mat else vertex_color(int(mix_mats[q]), wp, normal, vein_noise, speck_noise, blotch_noise)
-						var wq := float(mix_wts[q]) / maxf(total, 0.0001)
+						var cq := vc if mix_mats[q] == mat else color_from(mix_mats[q], wp, normal, nz)
+						var wq := mix_wts[q] / maxf(total, 0.0001)
 						blended.r += cq.r * wq
 						blended.g += cq.g * wq
 						blended.b += cq.b * wq
@@ -299,18 +347,37 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 				vc.a = float(mat) / 32.0   # the ground shader reads which earth this is from the alpha
 				colors.append(vc)
 				# How much of each family of ground is around this vertex, so the shader can blend their looks smoothly.
-				var fw := [0.0, 0.0, 0.0, 0.0, 0.0]
+				fw.fill(0.0)
 				var ftot := 0.0
 				for k in 8:
 					if cd[k] > 0.0:
 						var fi := family_of(mats[b + int(offs[k])])
-						fw[fi] = float(fw[fi]) + cd[k]
+						fw[fi] += cd[k]
 						ftot += cd[k]
 				if ftot <= 0.0:
 					fw[family_of(mat)] = 1.0
 					ftot = 1.0
-				fam_a.append(Vector2(float(fw[0]) / ftot, float(fw[1]) / ftot))
-				fam_b.append(Vector2(float(fw[2]) / ftot, float(fw[3]) / ftot))
+				fam_a.append(Vector2(fw[0] / ftot, fw[1] / ftot))
+				fam_b.append(Vector2(fw[2] / ftot, fw[3] / ftot))
+				# Dye: the average colour of the painted corners, and how many of the eight are painted, so a
+				# sprayed patch fades out softly at its edge.
+				var dr := 0.0
+				var dg := 0.0
+				var db := 0.0
+				var dn := 0
+				if painted:
+					for k in 8:
+						var pid: int = pnt[b + int(offs[k])]
+						if pid > 0:
+							var pc: Color = Pigments.palette[pid]
+							dr += pc.r
+							dg += pc.g
+							db += pc.b
+							dn += 1
+				if dn > 0:
+					dye.append_array(PackedByteArray([int(dr / dn * 255.0), int(dg / dn * 255.0), int(db / dn * 255.0), int(float(dn) / 8.0 * 255.0)]))
+				else:
+					dye.append_array(PackedByteArray([0, 0, 0, 0]))
 
 	# 3. Connect vertices: each edge where density changes sign becomes one quad
 	#    made from the 4 cells that share that edge.
@@ -347,10 +414,11 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_TEX_UV] = fam_a
 	arrays[Mesh.ARRAY_TEX_UV2] = fam_b
+	arrays[Mesh.ARRAY_CUSTOM0] = dye
 	arrays[Mesh.ARRAY_INDEX] = indices
 
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 	mesh.set_meta("faces", collision_faces(verts, indices))
 	return mesh
 

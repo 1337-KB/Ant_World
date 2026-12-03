@@ -28,50 +28,18 @@ var life := 0.0
 var wet := 0.0
 var spread_timer := 0.0
 var out := false
-var flames: CPUParticles3D       # the bright body of the fire
-var tongues: CPUParticles3D      # taller, dimmer flames
+var flames: Node3D               # the flames and smoke (flame_fx.gd)
 var embers: CPUParticles3D
-var smoke: CPUParticles3D
+var smoulder := 0.0              # once it has burnt out it smoulders this long before only ash is left
+const SMOULDER_TIME := 4.0
 var light: OmniLight3D
 var seed_t := randf() * 100.0
 
 func _ready() -> void:
 	Registry.add(self, "fires")
 
-	# Smoke first so the flames draw over it.
-	smoke = Effects.make(12, 2.6, 1.5, false,
-		[Color(0.12, 0.11, 0.1, 0.0), Color(0.18, 0.16, 0.15, 0.4), Color(0.3, 0.3, 0.3, 0.0)], [0.4, 1.0, 1.9])
-	smoke.direction = Vector3.UP
-	smoke.spread = 14.0
-	smoke.initial_velocity_min = 1.2
-	smoke.initial_velocity_max = 2.2
-	smoke.gravity = Vector3(0.3, 0.7, 0.1)
-	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	smoke.emission_sphere_radius = 0.5
-	smoke.position.y = 1.0
-	add_child(smoke)
-
-	tongues = Effects.make(16, 1.1, 1.5, true,
-		[Color(1.0, 0.6, 0.15, 0.0), Color(1.0, 0.45, 0.08, 0.45), Color(0.7, 0.1, 0.02, 0.0)], [0.7, 1.0, 0.0])
-	tongues.direction = Vector3.UP
-	tongues.spread = 16.0
-	tongues.initial_velocity_min = 1.6
-	tongues.initial_velocity_max = 3.0
-	tongues.gravity = Vector3(0.2, 1.8, 0.0)
-	tongues.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	tongues.emission_sphere_radius = 0.55
-	add_child(tongues)
-
-	flames = Effects.make(22, 0.8, 1.2, true,
-		[Color(1.0, 0.95, 0.6, 0.0), Color(1.0, 0.85, 0.35, 0.85), Color(1.0, 0.4, 0.05, 0.5), Color(0.6, 0.08, 0.02, 0.0)], [0.8, 1.0, 0.6, 0.0])
-	flames.direction = Vector3.UP
-	flames.spread = 12.0
-	flames.initial_velocity_min = 1.0
-	flames.initial_velocity_max = 2.2
-	flames.gravity = Vector3(0.15, 1.4, 0.0)
-	flames.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	flames.emission_sphere_radius = 0.4
-	flames.position.y = 0.1
+	flames = FlameFX.make(2.6, 3.2, 3)
+	FlameFX.set_power(flames, 0.2)
 	add_child(flames)
 
 	embers = Effects.make(10, 1.8, 0.1, true,
@@ -106,17 +74,47 @@ func put_out() -> void:
 	var scorch := get_parent()
 	Effects.ash(scorch, global_position, 2.6)
 	Registry.remove(self, "fires")
-	flames.emitting = false
-	tongues.emitting = false
 	embers.emitting = false
-	smoke.emitting = false
-	light.visible = false
 	if wet >= DOUSE_NEEDED:
-		Effects.steam(get_parent(), global_position)   # water makes steam; a fire that ran out of fuel just fades
-	get_tree().create_timer(2.5).timeout.connect(queue_free)
+		Effects.steam(get_parent(), global_position)   # water makes steam and puts it out at once
+		flames.visible = false
+		light.visible = false
+		get_tree().create_timer(2.5).timeout.connect(queue_free)
+	else:
+		smoulder = SMOULDER_TIME   # a fire that ran out of fuel dies down to a glow first
+		leave_ash()
+
+const ASH_CHANCE := 0.4
+# A fire that burns itself out sometimes leaves a little heap of wood ash, which feeds a garden bed (farm.gd).
+func leave_ash() -> void:
+	if randf() > ASH_CHANCE or GroundCover.current == null:
+		return
+	for pk in Registry.of("pickups"):
+		var other := pk as Pickup
+		if other != null and other.kind == "ash" and other.global_position.distance_to(global_position) < 4.0:
+			return
+	var m: Main = GroundCover.current.m
+	var key := m.stream.region_key(global_position.x, global_position.z)
+	if not m.stream.region_nodes.has(key):
+		return
+	var p := Pickup.new()
+	p.kind = "ash"
+	p.amount = randi_range(1, 3)
+	p.home = global_position + Vector3(0, 0.15, 0)
+	p.freeze = true
+	m.stream.region_node(key).add_child(p)
+	p.global_position = p.home
 
 func _physics_process(delta: float) -> void:
 	if out:
+		if smoulder > 0.0:
+			smoulder -= delta
+			var k := clampf(smoulder / SMOULDER_TIME, 0.0, 1.0)
+			FlameFX.set_power(flames, 0.18 * k)
+			light.light_energy = 0.9 * k * (0.8 + 0.2 * sin(life * 9.0))
+			life += delta
+			if smoulder <= 0.0:
+				queue_free()
 		return
 	life += delta
 	if life >= BURN_TIME:
@@ -134,13 +132,13 @@ func _physics_process(delta: float) -> void:
 	if fuel <= 0.0 and life > MIN_BURN:
 		put_out()
 		return
-	var fade := clampf(fuel / 3.0, 0.35, 1.0)
+	var fade := clampf(fuel / 3.0, 0.35, 1.0) * clampf(life / 1.2, 0.2, 1.0)   # it takes a moment to catch
 	# The glow flickers in a few overlapping rhythms, like a real flame.
 	var t := life * 1.0 + seed_t
 	light.light_energy = (2.1 + sin(t * 17.0) * 0.35 + sin(t * 29.0 + 1.3) * 0.3 + randf() * 0.25) * fade
 	light.position.y = 0.9 + sin(t * 11.0) * 0.08
-	for e in [flames, tongues, embers, smoke]:
-		(e as Node3D).scale = Vector3.ONE * fade
+	FlameFX.set_power(flames, fade)
+	embers.scale = Vector3.ONE * fade
 
 	# Burns what stands in it.
 	if is_instance_valid(ant):

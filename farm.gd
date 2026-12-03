@@ -154,10 +154,17 @@ static func add_plant(parent: Node3D, crop: String, pos: Vector3, s: float, info
 
 # ---------- Growth ----------
 
+const ASH_TIME := 180.0      # how long a dressing of wood ash keeps a bed growing faster
+const ASH_SPEED := 1.75     # and how much faster
+
 static func tick(p: Placeable, delta: float) -> void:
 	if p.crop == "":
 		return
 	var info: Dictionary = CROPS[p.crop]
+	var ash_t := float(p.stock.get("ash_t", 0.0))
+	if ash_t > 0.0:
+		p.stock["ash_t"] = maxf(0.0, ash_t - delta)
+		delta *= ASH_SPEED   # wood ash: potash and lime, so the crop grows faster for a while
 	var changed := false
 	if p.farm_water > 0.0:
 		p.farm_water = maxf(0.0, p.farm_water - float(info["thirst"]) * delta)
@@ -190,8 +197,8 @@ static func nearest_bed(m: Main) -> Placeable:
 
 static func cycle(m: Main) -> void:
 	chosen = (chosen + 1) % ORDER.size()
-	var info: Dictionary = CROPS[ORDER[chosen]]
-	m.show_message("Seed: %s (costs %s). Press E at an empty bed to plant." % [info["label"], cost_text(info["seed"])])
+	# The crop's picture, name and cost show in the middle of the crosshair (vital_arcs.gd).
+	m.show_message("Press E at an empty bed to plant it.")
 
 static func cost_text(cost: Dictionary) -> String:
 	var parts: PackedStringArray = []
@@ -229,6 +236,12 @@ static func tend(m: Main, p: Placeable) -> void:
 		p.growth = 0.0
 		refresh_visual(p)
 		m.show_message("Harvested %d %s." % [n, kind])
+		return
+	if int(m.ant.inventory.get("ash", 0)) > 0 and float(p.stock.get("ash_t", 0.0)) <= 0.0:
+		# A dressing of wood ash: it grows faster for a while. One at a time; more would only sour the soil.
+		m.ant.inventory["ash"] = int(m.ant.inventory["ash"]) - 1
+		p.stock["ash_t"] = ASH_TIME
+		m.show_message("You dug wood ash into the bed. %s grows faster for the next few minutes." % info["label"])
 		return
 	if p.farm_water >= WATER_MAX - 1.0:
 		m.show_message("The bed is already wet. %s is %d%% grown." % [info["label"], roundi(p.growth * 100.0)])

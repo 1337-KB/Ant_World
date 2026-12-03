@@ -17,7 +17,7 @@ const SPAWN_CHECK_SECONDS := 0.5
 var m: Main
 var data := {}                 # what was read from disk. Empty on a new world.
 var has_save := false
-var chunk_cache := {}          # Vector3i -> {"d": density bytes, "m": material bytes}, one per changed chunk
+var chunk_cache := {}          # Vector3i -> one entry per changed chunk (see "Changed ground" below)
 var dirty_chunks := {}         # chunks changed since they were last copied into the cache
 var saved_chunks := {}         # saved chunks waiting for their column to be generated
 var pending_things: Array = [] # saved structures waiting for the ground under them to exist
@@ -64,6 +64,7 @@ func restore_early() -> void:
 			mm["dead"] = true
 			mm["alive"] = false
 	m.pop.restore_live_state(data.get("live_colonies", []))
+	repair_old_ground()   # older saves kept whole chunks, which no longer line up with today's ground: see below
 	m.atmos.day_time = float(data.get("day_time", m.atmos.day_time))
 	m.atmos.day_count = int(data.get("day_count", m.atmos.day_count))
 	m.raids.restore_state(data.get("raids", {}))
@@ -77,17 +78,287 @@ func restore_early() -> void:
 			m.content.relics_taken[k] = true
 		TermiteQueen.ward_up = not m.progression.done.has("relics")
 
-# Called while ground is generated: swaps in your saved version of a chunk. True if it did.
+# ---------- Changed ground ----------
+# A changed chunk is saved as the CHANGE you made to it: how much each sample's density moved away from the
+# ground the world's code makes there ("d", a float per sample, almost all 0), and the material of any sample whose
+# material you changed ("m", NO_CHANGE elsewhere). On loading, the change is laid on the ground as the code makes it
+# today. So when the ground's shape is changed in an update (hills, rivers, woodlands), your tunnels and fills follow
+# the new ground, instead of the saved chunk standing at the old height with cliffs round its edges and plants
+# hanging over it. Entries with "k" are in this form; older saves held the whole chunk and are repaired on loading.
+
+const NO_CHANGE := 255
+var base := {}                 # Vector3i -> [density, material] of the untouched ground there, for working out changes
+var col_caches := {}           # column -> ground heights, while working out untouched ground
+var col_shift := {}            # column -> how far each spot of an old saved column was slid (repair_old_ground)
+
+# The ground as the world's code makes it here, before anyone changed it. [density, material]
+func untouched(cpos: Vector3i) -> Array:
+	if base.has(cpos):
+		return base[cpos]
+	var col := Vector2i(cpos.x, cpos.z)
+	if not col_caches.has(col):
+		if col_caches.size() > 64:
+			col_caches.clear()
+		m.terrain.ready_pools(col)
+		col_caches[col] = m.terrain.gen_column_cache(col)
+	var cache: Dictionary = col_caches[col]
+	var d := PackedFloat32Array()
+	var mt := PackedByteArray()
+	var job := m.terrain.prepare_chunk(cpos, cache)
+	var chunk: Chunk = null
+	if not job.is_empty():
+		chunk = m.terrain.compute_chunk(job, cache)[0]
+	if chunk != null:
+		d = chunk.density
+		mt = chunk.material
+	else:
+		var n := Chunk.SIZE * Chunk.SIZE * Chunk.SIZE
+		d.resize(n)
+		d.fill(-1.0)   # open air
+		mt.resize(n)
+	base[cpos] = [d, mt]
+	return base[cpos]
+
+# What to save for a changed chunk: its change from the untouched ground.
+func change_of(cpos: Vector3i, chunk: Chunk) -> Dictionary:
+	var b := untouched(cpos)
+	var bd: PackedFloat32Array = b[0]
+	var bm: PackedByteArray = b[1]
+	var dd := PackedFloat32Array()
+	dd.resize(bd.size())
+	var mm := PackedByteArray()
+	mm.resize(bd.size())
+	mm.fill(NO_CHANGE)
+	for i in bd.size():
+		dd[i] = chunk.density[i] - bd[i]
+		if chunk.material[i] != bm[i]:
+			mm[i] = chunk.material[i]
+	var e := {"k": 1, "d": dd.to_byte_array(), "m": mm}
+	if not chunk.paint.is_empty():
+		e["p"] = chunk.paint   # dye sprayed on it
+	return e
+
+# Called while ground is generated: puts your changes into a chunk. True if it did.
 func apply_saved_chunk(cpos: Vector3i) -> bool:
 	if not saved_chunks.has(cpos):
 		return false
 	var e: Dictionary = saved_chunks[cpos]
 	saved_chunks.erase(cpos)
 	var chunk := m.world.get_or_create_chunk(cpos)
-	chunk.density = (e["d"] as PackedByteArray).to_float32_array()
-	chunk.material = e["m"]
+	if e.has("k"):
+		var b := untouched(cpos)
+		var bd: PackedFloat32Array = b[0]
+		var bm: PackedByteArray = b[1]
+		var dd := (e["d"] as PackedByteArray).to_float32_array()
+		var mm: PackedByteArray = e["m"]
+		var d := PackedFloat32Array()
+		d.resize(bd.size())
+		var mt := bm.duplicate()
+		for i in bd.size():
+			d[i] = clampf(bd[i] + dd[i], -1.0, 1.0)
+			if mm[i] != NO_CHANGE:
+				mt[i] = mm[i]
+			elif d[i] > 0.0 and bd[i] <= 0.0:
+				mt[i] = Blocks.DIRT   # ground you filled where the untouched ground is open air
+		chunk.density = d
+		chunk.material = mt
+	else:
+		chunk.density = (e["d"] as PackedByteArray).to_float32_array()
+		chunk.material = e["m"]
+	if e.has("p"):
+		chunk.paint = e["p"]
 	m.stream.edited_cols[Vector2i(cpos.x, cpos.z)] = true
 	return true
+
+# Saves from before the change above held each changed chunk whole, shaped by the ground code of the day it was
+# saved. Where the ground code has moved the surface since, those chunks no longer meet the ground around them.
+# This lines them up again, once, column by column: it finds how far the old surface sits above or below today's
+# (using only spots that still have their natural top, so pits you dug are not mistaken for the shift), smooths
+# that, slides the whole saved column up or down by it, and stores the result in the new form.
+const REPAIR_RADIUS := 4
+const TOPSOIL := [Blocks.GRASS, Blocks.MEADOW, Blocks.DRY_GRASS, Blocks.SNOW, Blocks.SAND, Blocks.MUD]   # only ever on top
+
+func repair_old_ground() -> void:
+	var cols := {}
+	for cp in chunk_cache:
+		if not (chunk_cache[cp] as Dictionary).has("k"):
+			if not cols.has(Vector2i(cp.x, cp.z)):
+				cols[Vector2i(cp.x, cp.z)] = []
+			cols[Vector2i(cp.x, cp.z)].append(cp)
+	if cols.is_empty():
+		return
+	var t := Time.get_ticks_msec()
+	var moved := 0
+	for col: Vector2i in cols:
+		if repair_column(col, cols[col]):
+			moved += 1
+	# Whatever stood on the old ground moves with it.
+	for t2 in pending_things:
+		if t2.has("xf"):
+			var xf: Transform3D = t2["xf"]
+			xf.origin.y -= shift_at(xf.origin)
+			t2["xf"] = xf
+	var a: Dictionary = data.get("ant", {})
+	if a.has("xf"):
+		var axf: Transform3D = a["xf"]
+		axf.origin.y -= shift_at(axf.origin)
+		a["xf"] = axf
+	if a.get("spawn") is Vector3:
+		var sp: Vector3 = a["spawn"]
+		sp.y -= shift_at(sp)
+		a["spawn"] = sp
+	saved_chunks = chunk_cache.duplicate()
+	for k in base.keys():
+		if not chunk_cache.has(k):
+			base.erase(k)
+	col_caches.clear()
+	print("Save repair: %d old columns, %d moved to meet today's ground, %d ms" % [cols.size(), moved, Time.get_ticks_msec() - t])
+
+# How far the old ground at this spot was slid down (negative: up) by the repair.
+func shift_at(p: Vector3) -> float:
+	var col := Vector2i(floori(p.x / Chunk.SIZE), floori(p.z / Chunk.SIZE))
+	if not col_shift.has(col):
+		return 0.0
+	var lx := clampi(floori(p.x) - col.x * Chunk.SIZE, 0, Chunk.SIZE - 1)
+	var lz := clampi(floori(p.z) - col.y * Chunk.SIZE, 0, Chunk.SIZE - 1)
+	return (col_shift[col] as PackedFloat32Array)[lx + lz * Chunk.SIZE]
+
+# The density at world height y in this column: the saved chunk where there is one, else the untouched ground.
+func _stack_at(col: Vector2i, saved: Dictionary, lx: int, lz: int, y: int) -> float:
+	var cy := floori(y / float(Chunk.SIZE))
+	if cy < Main.CY_MIN:
+		return 1.0
+	if cy >= Main.HEIGHT_CHUNKS:
+		return -1.0
+	var ly := y - cy * Chunk.SIZE
+	var i := lx + lz * Chunk.SIZE + ly * Chunk.SIZE * Chunk.SIZE
+	if saved.has(cy):
+		return (saved[cy][0] as PackedFloat32Array)[i]
+	# Above the highest saved chunk: if the saved ground was open to the sky there, so was the old ground above it
+	# (the untouched ground there today may have risen since).
+	var top_cy := -999
+	for k in saved:
+		top_cy = maxi(top_cy, int(k))
+	if cy > top_cy and top_cy != -999:
+		var ti := lx + lz * Chunk.SIZE + (Chunk.SIZE - 1) * Chunk.SIZE * Chunk.SIZE
+		if (saved[top_cy][0] as PackedFloat32Array)[ti] <= 0.0:
+			return -1.0
+	return (untouched(Vector3i(col.x, cy, col.y))[0] as PackedFloat32Array)[i]
+
+func _mat_at(col: Vector2i, saved: Dictionary, lx: int, lz: int, y: int) -> int:
+	var cy := clampi(floori(y / float(Chunk.SIZE)), Main.CY_MIN, Main.HEIGHT_CHUNKS - 1)
+	var ly := clampi(y - cy * Chunk.SIZE, 0, Chunk.SIZE - 1)
+	var i := lx + lz * Chunk.SIZE + ly * Chunk.SIZE * Chunk.SIZE
+	if saved.has(cy):
+		return (saved[cy][1] as PackedByteArray)[i]
+	return (untouched(Vector3i(col.x, cy, col.y))[1] as PackedByteArray)[i]
+
+# The top surface at a spot: [height (between samples), material of the top solid sample], or [] if none.
+func _top(col: Vector2i, saved: Dictionary, untouched_only: bool, lx: int, lz: int, from_y: int) -> Array:
+	var none := {}
+	var src := none if untouched_only else saved
+	for y in range(from_y, Main.CY_MIN * Chunk.SIZE - 1, -1):
+		var d0 := _stack_at(col, src, lx, lz, y)
+		if d0 > 0.0:
+			var d1 := _stack_at(col, src, lx, lz, y + 1)
+			return [y + d0 / maxf(d0 - d1, 0.0001), _mat_at(col, src, lx, lz, y)]
+	return []
+
+func repair_column(col: Vector2i, chunks: Array) -> bool:
+	var S := Chunk.SIZE
+	var saved := {}   # layer -> [density, material]
+	for cp in chunks:
+		var e: Dictionary = chunk_cache[cp]
+		saved[cp.y] = [(e["d"] as PackedByteArray).to_float32_array(), e["m"]]
+	# How far the old surface sits from today's, where the old top is still natural ground.
+	var raw := PackedFloat32Array()
+	raw.resize(S * S)
+	var natural := PackedByteArray()
+	natural.resize(S * S)
+	var any := false
+	# Start looking for the surface just above the highest ground there could be, not at the top of the sky.
+	if not col_caches.has(col):
+		m.terrain.ready_pools(col)
+		col_caches[col] = m.terrain.gen_column_cache(col)
+	var from_y := floori(float(col_caches[col]["max"])) + 3
+	for cy in saved:
+		var sd: PackedFloat32Array = saved[cy][0]
+		for i in range(sd.size() - 1, -1, -1):
+			if sd[i] > 0.0:
+				from_y = maxi(from_y, cy * S + i / (S * S) + 1)
+				break
+	from_y = mini(from_y, Main.HEIGHT_CHUNKS * S - 2)
+	for lz in S:
+		for lx in S:
+			var a := _top(col, saved, false, lx, lz, from_y)
+			var b := _top(col, saved, true, lx, lz, from_y)
+			if a.is_empty() or b.is_empty():
+				continue
+			raw[lx + lz * S] = float(a[0]) - float(b[0])
+			if int(a[1]) == int(b[1]) or TOPSOIL.has(int(a[1])):
+				natural[lx + lz * S] = 1   # still the ground's own top, not a floor you dug down to or soil you filled
+				any = true
+	if not any:
+		return _store_column(col, chunks, saved, PackedFloat32Array())
+	# Smooth it: the middle value of the natural spots nearby, so a few odd spots do not count.
+	var shift := PackedFloat32Array()
+	shift.resize(S * S)
+	var moved := false
+	for lz in S:
+		for lx in S:
+			var vals: Array = []
+			var r := REPAIR_RADIUS
+			while vals.size() < 5 and r <= S:
+				vals.clear()
+				for oz in range(maxi(0, lz - r), mini(S, lz + r + 1)):
+					for ox in range(maxi(0, lx - r), mini(S, lx + r + 1)):
+						if natural[ox + oz * S] == 1:
+							vals.append(raw[ox + oz * S])
+				r *= 2
+			if vals.is_empty():
+				continue
+			vals.sort()
+			var v: float = vals[vals.size() / 2]
+			if absf(v) < 0.35:
+				v = 0.0
+			shift[lx + lz * S] = clampf(v, -16.0, 16.0)
+			if v != 0.0:
+				moved = true
+	return _store_column(col, chunks, saved, shift if moved else PackedFloat32Array())
+
+# Slides each saved chunk of the column by the shift (if any) and stores it in the new form.
+func _store_column(col: Vector2i, chunks: Array, saved: Dictionary, shift: PackedFloat32Array) -> bool:
+	var S := Chunk.SIZE
+	if not shift.is_empty():
+		col_shift[col] = shift
+	for cp in chunks:
+		var e: Dictionary = chunk_cache[cp]
+		var chunk := Chunk.new()
+		if shift.is_empty():
+			chunk.density = saved[cp.y][0]
+			chunk.material = saved[cp.y][1]
+		else:
+			for lz in S:
+				for lx in S:
+					var sh := shift[lx + lz * S]
+					for ly in S:
+						var i := lx + lz * S + ly * S * S
+						if sh == 0.0:
+							chunk.density[i] = (saved[cp.y][0] as PackedFloat32Array)[i]
+							chunk.material[i] = (saved[cp.y][1] as PackedByteArray)[i]
+							continue
+						# The old ground that now belongs at this height: from sh higher (or lower) in the old column.
+						var ys := float(cp.y * S + ly) + sh
+						var y0 := floori(ys)
+						var fr := ys - y0
+						var d0 := _stack_at(col, saved, lx, lz, y0)
+						var d1 := _stack_at(col, saved, lx, lz, y0 + 1)
+						chunk.density[i] = lerpf(d0, d1, fr)
+						chunk.material[i] = _mat_at(col, saved, lx, lz, y0 + (1 if fr > 0.5 else 0))
+		if e.has("p"):
+			chunk.paint = e["p"]
+		chunk_cache[cp] = change_of(cp, chunk)
+	return not shift.is_empty()
 
 func restore_ant() -> void:
 	if not has_save:
@@ -105,6 +376,7 @@ func restore_ant() -> void:
 		if ant.inventory.has(k):
 			ant.inventory[k] = int(inv[k])
 	ant.armor = clampi(int(a.get("armor", 0)), 0, Ant.ARMOR_MAX)
+	ant.armor_wear = float(a.get("armor_wear", 0.0))
 	ant.show_armor()
 	ant.soil = float(a.get("soil", 0.0))
 	ant.water = float(a.get("water", 0.0))
@@ -144,6 +416,7 @@ func restore_map() -> void:
 			wm.fog_tex.update(img)
 	wm.lakes = mp.get("lakes", []).duplicate()
 	wm.mounds = mp.get("mounds", []).duplicate()
+	wm.pigments = mp.get("pigments", []).duplicate()
 
 # ---------- Per frame ----------
 
@@ -196,7 +469,7 @@ func capture() -> Dictionary:
 	for c in dirty_chunks:
 		var chunk := m.world.get_chunk(c)
 		if chunk != null:
-			chunk_cache[c] = {"d": chunk.density.to_byte_array(), "m": chunk.material}
+			chunk_cache[c] = change_of(c, chunk)
 	dirty_chunks.clear()
 
 	var things: Array = []
@@ -229,7 +502,7 @@ func capture() -> Dictionary:
 		"ant": {
 			"xf": ant.global_transform, "health": ant.health, "role": ant.role,
 			"inv": ant.inventory.duplicate(), "soil": ant.soil, "water": ant.water,
-			"armor": ant.armor, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
+			"armor": ant.armor, "armor_wear": ant.armor_wear, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
 		},
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,
@@ -239,7 +512,11 @@ func capture() -> Dictionary:
 		"live_colonies": m.pop.live_colony_state(),
 		"raids": m.raids.save_state(),
 		"trail": m.pheromone.save_state(),
-		"map": {"fog": wm.fog_img.save_png_to_buffer(), "lakes": wm.lakes.duplicate(true), "mounds": wm.mounds.duplicate(true)},
+		"sculpt": m.mould.save_state() if m.mould != null else {},
+		"signs": m.paint.save_state() if m.paint != null else {},
+		"cover": m.cover.save_state(),
+		"planting": m.planting.save_state(),
+		"map": {"fog": wm.fog_img.save_png_to_buffer(), "lakes": wm.lakes.duplicate(true), "mounds": wm.mounds.duplicate(true), "pigments": wm.pigments.duplicate(true)},
 	}
 
 # Collecting the data is quick. Compressing and writing it happens on another thread, so there is no hitch.

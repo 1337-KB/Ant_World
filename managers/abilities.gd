@@ -232,7 +232,17 @@ func throw_rock() -> void:
 # Fires only start when the ant lights one with resin (H). They burn, spread over grass,
 # and hurt anything in them. Water (hold J) puts them out.
 
-const FIRE_CAP := 30
+const FIRE_CAP := 60
+# A burning line: hold H and sweep your aim along the ground to pour a line of resin; let go and the whole line
+# catches at once, a wall of flame creatures will not cross. One resin pours LINE_PER_RESIN units of it.
+const LINE_STEP := 1.6          # a fire every this far along the line
+const LINE_PER_RESIN := 4.0
+const LINE_MAX := 40.0
+const LINE_FUEL := 20.0         # seconds each fire of the line burns even on bare ground
+var line_pts: Array[Vector3] = []
+var line_len := 0.0
+var line_marks: Array = []
+var h_down := false
 const FIRE_RANGE := 9.0
 const DOUSE_RANGE := 9.0
 const WATER_DRAIN := 25.0   # water used per second of dousing
@@ -251,9 +261,12 @@ func setup_douse() -> void:
 func handle_fire(delta: float) -> void:
 	fire_cd -= delta
 	var active := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.ant.controls_locked and not m.building.build_mode
-	if active and fire_cd <= 0.0 and Input.is_key_pressed(KEY_H):
-		fire_cd = 0.6
-		light_fire()
+	var h := active and Input.is_key_pressed(KEY_H)
+	if h:
+		trace_line()
+	elif h_down:
+		finish_line()
+	h_down = h
 
 	var dousing := active and Input.is_key_pressed(KEY_J) and m.ant.water > 0.0
 	douse_fx.emitting = dousing
@@ -271,10 +284,84 @@ func handle_fire(delta: float) -> void:
 		if wend != Vector3.INF:
 			Effects.water_splash(m, wend)
 	for f in Registry.of("fires"):
+		if not is_instance_valid(f):
+			continue
 		var to_f: Vector3 = (f as Node3D).global_position - origin
 		var d := to_f.length()
 		if d < DOUSE_RANGE and d > 0.01 and to_f.normalized().dot(aim) > 0.8:
 			(f as Fire).douse(delta)
+
+# While H is held: follow your aim along the ground, marking where the resin goes.
+func trace_line() -> void:
+	var cam := m.ant.camera
+	var hit = m.world.raycast(cam.global_position, -cam.global_transform.basis.z, FIRE_RANGE)
+	if hit == null:
+		return
+	var p: Vector3 = (hit as Vector3) + Vector3(0, 0.15, 0)
+	if line_pts.is_empty():
+		line_pts.append(p)
+		mark(p)
+		return
+	var last: Vector3 = line_pts[line_pts.size() - 1]
+	var d := last.distance_to(p)
+	if d < LINE_STEP:
+		return
+	var resin_len := float(int(m.ant.inventory["resin"])) * LINE_PER_RESIN
+	if line_len + d > minf(LINE_MAX, resin_len):
+		if line_len + LINE_STEP > resin_len:
+			m.show_message("Out of resin for a longer line.")
+		return
+	var steps := int(d / LINE_STEP)
+	for i in range(1, steps + 1):
+		var q := last.lerp(p, float(i) / float(steps))
+		line_pts.append(q)
+		mark(q)
+	line_len += d
+
+# A drop of amber resin on the ground, showing where the line will burn.
+func mark(p: Vector3) -> void:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.22
+	sm.height = 0.18
+	mi.mesh = sm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.55, 0.1)
+	mat.emission_enabled = true
+	mat.emission = Color(0.9, 0.45, 0.05)
+	mat.emission_energy_multiplier = 0.6
+	mat.roughness = 0.15
+	mi.material_override = mat
+	m.add_child(mi)
+	mi.global_position = p - Vector3(0, 0.08, 0)
+	line_marks.append(mi)
+
+# H let go: a short tap lights one fire as before; a line catches all along.
+func finish_line() -> void:
+	var pts := line_pts.duplicate()
+	for mk in line_marks:
+		if is_instance_valid(mk):
+			(mk as Node).queue_free()
+	line_marks.clear()
+	line_pts.clear()
+	var length := line_len
+	line_len = 0.0
+	if pts.size() < 3:
+		if fire_cd <= 0.0:
+			fire_cd = 0.6
+			light_fire()
+		return
+	var cost := maxi(1, ceili(length / LINE_PER_RESIN))
+	if int(m.ant.inventory["resin"]) < cost:
+		m.show_message("A line that long needs %d resin." % cost)
+		return
+	var lit := 0
+	for p in pts:
+		if spawn_fire(p, LINE_FUEL):
+			lit += 1
+	if lit > 0:
+		m.ant.inventory["resin"] = int(m.ant.inventory["resin"]) - cost
+		m.show_message("A line of fire, %d units long (%d resin). Creatures will not cross it." % [roundi(length), cost])
 
 func light_fire() -> void:
 	if int(m.ant.inventory["resin"]) <= 0:
@@ -298,7 +385,7 @@ func spawn_fire(pos: Vector3, start_fuel: float = 3.0) -> bool:
 	if m.water.water_surface_at(pos + Vector3(0, 0.3, 0)) > -1.0e8:
 		return false   # nothing burns in water
 	for f in Registry.of("fires"):
-		if (f as Node3D).global_position.distance_to(pos) < 1.2:
+		if is_instance_valid(f) and (f as Node3D).global_position.distance_to(pos) < 1.2:
 			return false
 	var fire := Fire.new()
 	fire.ant = m.ant
@@ -313,7 +400,7 @@ func spawn_fire(pos: Vector3, start_fuel: float = 3.0) -> bool:
 
 # Burns the grass and flowers around a point and says how many went.
 func burn_plants(pos: Vector3, radius: float) -> int:
-	return m.dig.clear_decor_near(pos, radius, true)
+	return m.cover.burn(pos, radius)   # grass and flowers burn away for good, leaving bare soil (ground_cover.gd)
 
 # The wind that pushes fire along (the same direction as the swaying grass).
 const WIND := Vector2(0.8, 0.6)
@@ -329,7 +416,7 @@ func spread_fire(from: Vector3, reach: float = 1.0) -> void:
 	var z := from.z + sin(ang) * dist
 	if absf(x) > Main.HALF - 1.0 or absf(z) > Main.HALF - 1.0:
 		return
-	if m.dig.fuel_near(Vector3(x, from.y, z), 2.0) < 2:
+	if m.cover.fuel(Vector3(x, from.y, z), 2.0) < 2:
 		return   # bare ground, nothing to burn
 	var hit = m.world.raycast(Vector3(x, from.y + 4.0, z), Vector3.DOWN, 10.0)
 	if hit == null:
@@ -339,8 +426,10 @@ func spread_fire(from: Vector3, reach: float = 1.0) -> void:
 # Fire heats the bushes and trees beside it. After a few seconds of heat they catch.
 func heat_plants(pos: Vector3, seconds: float) -> void:
 	for pl in Registry.of("plants"):
+		if not is_instance_valid(pl):
+			continue
 		var n := pl as Node3D
-		if not is_instance_valid(n) or n.get_meta("burning", false) or n.get_meta("burnt", false):
+		if n.get_meta("burning", false) or n.get_meta("burnt", false):
 			continue
 		var off := n.global_position - pos
 		if Vector2(off.x, off.z).length() > float(n.get_meta("burn_r", 3.0)) + 1.5:

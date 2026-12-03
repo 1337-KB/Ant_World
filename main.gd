@@ -66,7 +66,7 @@ const BOSS_HOMES := {                 # the only biome(s) each boss spawns in
 	"centipede": [SWAMP],             # Elder Centipede: the swamp
 }
 const BOSS_SPACING := 3     # no two bosses within this many regions (about 100 units)
-const REGION_BUDGET_MS := 3.0   # time per frame spent building region content
+const REGION_BUDGET_MS := 4.5   # time per frame spent building region content (trees, grass, flora): the slowest part to catch up
 const ROYAL_WALL := 6.0          # how thick the undiggable walls around a living queen's cell are
 const MOUND_CELL := 320         # the world is split into squares this big; each may hold a termite mound
 const MOUND_CHANCE := [0.35, 0.4, 0.15, 0.0, 0.25, 0.9, 0.35]   # per biome: forest, desert, highlands, tundra, swamp, savanna
@@ -231,9 +231,14 @@ var travel: Travel         # seed gliding, finds along the way, rain and hawks: 
 var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
 var scent: Scent           # [Z] to smell what is nearby: see scent.gd
 var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
+var outposts: Outposts     # satellite nests out in the world: see outposts.gd
 var rides: CreatureRides   # riding a tired beetle or a dazed dragonfly: see creature_rides.gd
 var speed_feel: SpeedFeel   # makes speed feel fast: wider view, footstep bob, dust, wind: see speed_feel.gd
+var mould: Molding         # moulding sculptures out of wet mud (Shift+B): see molding.gd
+var paint: Painting        # dyeing the ground, tunnels and sculptures, and stencilled signs (Shift+P): see painting.gd
 var dig := Digging.new()   # digging, filling, smoothing: see digging.gd
+var planting: Planting   # seeds and planting (Shift+G): see planting.gd
+var cover := GroundCover.new()   # ground you burnt or cleared, and bushes you burnt: see ground_cover.gd
 var targeting := Targeting.new()   # lock-on for fights: see targeting.gd
 var abilities := Abilities.new()   # acid spray, classes, rocks, fire: see abilities.gd
 var building := Building.new()   # placing things, the build ghost, colony storage: see building.gd
@@ -280,6 +285,11 @@ func _ready() -> void:
 	abilities.setup(self)
 	targeting.setup(self)
 	dig.setup(self)
+	add_child(cover)
+	cover.setup(self)
+	planting = Planting.new()
+	add_child(planting)
+	planting.setup(self)
 	disasters.setup(self)
 	raids.setup(self)
 	water.setup(self)
@@ -300,6 +310,9 @@ func _ready() -> void:
 	terrain.setup_noise()
 	save.load_file()      # reads your save, if there is one
 	save.restore_early()  # destroyed colonies, time of day
+	if save.has_save:
+		cover.restore_state(save.data.get("cover", {}))   # before any scenery is built over it
+		planting.restore_state(save.data.get("planting", {}))
 	stream.setup_terrain_material()
 	building.setup_ghost()
 
@@ -311,6 +324,7 @@ func _ready() -> void:
 	add_child(ant)
 	pheromone = Pheromone.new()
 	pheromone.ant = ant
+	pheromone.home_at = func(p: Vector3) -> Vector3: return outposts.home_from(p) if outposts != null else ant.spawn_point
 	add_child(pheromone)
 	springs = Springs.new()
 	springs.setup(self)
@@ -327,12 +341,25 @@ func _ready() -> void:
 	rafting = Rafting.new()
 	add_child(rafting)
 	rafting.setup(self)
+	outposts = Outposts.new()
+	add_child(outposts)
+	outposts.setup(self)
 	rides = CreatureRides.new()
 	add_child(rides)
 	rides.setup(self)
 	speed_feel = SpeedFeel.new()
 	add_child(speed_feel)
 	speed_feel.setup(self)
+	mould = Molding.new()
+	add_child(mould)
+	mould.setup(self)
+	if save.has_save:
+		mould.restore_state(save.data.get("sculpt", {}))
+	paint = Painting.new()
+	add_child(paint)
+	paint.setup(self)
+	if save.has_save:
+		paint.restore_state(save.data.get("signs", {}))
 	Woodlands.setup(self)   # each woodland's own ground, grass and light (woodlands.gd)
 	hiding = Hiding.new()
 	hiding.setup(self, ant)
@@ -361,6 +388,7 @@ func _ready() -> void:
 	stream.preload_world(ant.global_position if save.has_save else Vector3(2, SURFACE_BASE, 8))   # build the ground around you before the game opens
 
 	crafting = Crafting.new()
+	crafting.outposts = outposts
 	crafting.ant = ant
 	add_child(crafting)
 	storage_ui = StorageUI.new()
@@ -373,7 +401,8 @@ func _ready() -> void:
 	abilities.setup_spray()
 	abilities.build_class_menu()
 	abilities.setup_douse()
-	ant.died.connect(func(): show_message("You were killed. Respawned at your queen." if is_instance_valid(queen) else "You were killed. Respawned at the start."))
+	ant.plate_broke.connect(func(): show_message("A shell plate cracked and fell off. %s" % ("%d left." % ant.armor if ant.armor > 0 else "Craft a new one from shells.")))
+	ant.died.connect(func(): show_message("You were killed. You woke at %s." % outposts.last_spot))
 	ant.dash_hit_creature.connect(func(_c): show_message("Dash hit!"))
 	crafting.crafted.connect(func(t: String): show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
 
@@ -394,6 +423,8 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 	ft.glade_fn = terrain.glade_at
 	ft.lake_fn = terrain.far_lake_level
 	ft.mounds_fn = terrain.far_mounds
+	ft.marks_fn = func(cen: Vector2, far: float, near: float) -> Array: return Pigments.far_marks(content, cen, far, near)
+	ft.marks_min = Pigments.FAR_MARK_MIN if hole < 200.0 else 560.0   # the nearer picture covers out to 560
 	ft.river_width = float(RIVER_WIDTH)
 	ft.river_level = RIVER_LEVEL
 	add_child(ft)
@@ -495,41 +526,87 @@ func _unhandled_input(event: InputEvent) -> void:
 			return   # a box is open, so other controls are off
 		if crafting.is_open and event.keycode != KEY_C:
 			return   # the craft menu is open, so other controls are off
+		if paint.text_layer.visible:
+			if event.keycode == KEY_ESCAPE:
+				paint._on_words(paint.words)
+			return   # typing the words for a sign
 		match event.keycode:
+			KEY_ENTER, KEY_KP_ENTER:
+				if mould.on:
+					mould.dry_all()   # bake everything you have moulded near you
+				elif paint.on:
+					paint.ask_words()   # type the words for a sign
+			KEY_X:
+				if paint.on:
+					paint.toggle_tool()   # spray or stencils
 			KEY_B:
 				dig.dig_lock = true
-				building.build_mode = not building.build_mode
-				if building.build_mode:
-					crafting.deselect()
+				if event.shift_pressed:
+					mould.toggle()   # take out mud to mould, or put it away
+					if mould.on:
+						paint.on = false
+				else:
+					building.build_mode = not building.build_mode
+					if building.build_mode:
+						crafting.deselect()
+						mould.on = false
+						paint.on = false
 			KEY_C:
 				dig.dig_lock = true
 				crafting.toggle_menu()
 			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9:
 				dig.dig_lock = true
 				var n: int = event.keycode - KEY_1
-				if building.build_mode:
+				if mould.on:
+					mould.select_tool(n)
+				elif paint.on:
+					paint.select_pigment(n)
+				elif planting.on:
+					planting.select(n)
+				elif building.build_mode:
 					if n < PIECE_ORDER.size():
 						building.selected = n
 				else:
 					crafting.select_slot(n)
+					if crafting.held_type() != "":
+						show_message("Holding %s. Left click to place it." % Crafting.RECIPES[crafting.held_type()]["label"])   # the hotbar shows pictures, so say what it is
 			KEY_R:
 				if building.build_mode or crafting.held_type() != "":
 					building.yaw += PI / 2.0   # turn the piece or item you are placing
 				else:
 					ui.toggle_resources()   # show every resource, or just the last one you used
 			KEY_T:
+				if event.shift_pressed:
+					dig.dig_lock = true
+					planting.toggle()   # take out your seeds, or put them away (planting.gd)
+					if planting.on:
+						paint.on = false
+						mould.on = false
+					return
 				if not ant.eat_sugar():
 					show_message("Nothing to eat, or you are at full health. You need sugar on you.")
 			KEY_Q:
 				building.feed_queen()
 			KEY_MINUS:
 				gfx.cycle()
+			KEY_EQUAL:
+				dig.next_shape()   # round, box, star or moon tunnels
 			KEY_F4:
 				gfx.probe()
 			KEY_BRACKETLEFT:
-				dig.change_brush(-BRUSH_STEP)
+				if mould.on:
+					mould.change_brush(-Molding.BRUSH_STEP)
+				elif paint.on:
+					paint.change_brush(-Painting.BRUSH_STEP)
+				else:
+					dig.change_brush(-BRUSH_STEP)
 			KEY_BRACKETRIGHT:
-				dig.change_brush(BRUSH_STEP)
+				if mould.on:
+					mould.change_brush(Molding.BRUSH_STEP)
+				elif paint.on:
+					paint.change_brush(Painting.BRUSH_STEP)
+				else:
+					dig.change_brush(BRUSH_STEP)
 			KEY_Y:
 				abilities.convert_soil_to_rock()
 			KEY_QUOTELEFT:
@@ -551,6 +628,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				pheromone.clear_trail()
 				show_message("Your trail was wiped away.")
 			KEY_P:
+				if event.shift_pressed:
+					dig.dig_lock = true
+					paint.toggle()   # take out your dye, or put it away
+					return
 				TermiteSoldier.passive = not TermiteSoldier.passive
 				show_message("Termite soldiers are now passive. They will not attack." if TermiteSoldier.passive else "Termite soldiers are hostile again.")
 			KEY_COMMA:
@@ -591,13 +672,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				perf.toggle()
 			KEY_K:
 				ant.respawn()
-				show_message("Respawned at your queen." if is_instance_valid(queen) else "Respawned at the start. Place a queen to set your spawn.")
+				show_message("Respawned at %s." % outposts.last_spot if is_instance_valid(queen) else "Respawned at the start. Place a queen to set your spawn.")
 
 	if event is InputEventMouseButton and event.pressed:
 		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open:
 			return   # a menu is open, so clicks belong to it
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not building.build_mode:
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and mould.on:
+				mould.change_brush(Molding.BRUSH_STEP if event.button_index == MOUSE_BUTTON_WHEEL_UP else -Molding.BRUSH_STEP)
+			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and paint.on:
+				paint.wheel(event.button_index == MOUSE_BUTTON_WHEEL_UP)
+			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and planting.on:
+				planting.wheel(event.button_index == MOUSE_BUTTON_WHEEL_UP)
+			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not building.build_mode:
 				dig.change_brush(BRUSH_STEP if event.button_index == MOUSE_BUTTON_WHEEL_UP else -BRUSH_STEP)
 			return
 		if event.button_index == MOUSE_BUTTON_MIDDLE and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -606,6 +693,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		# First click after pressing Esc just recaptures the mouse.
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			return
+		if planting.on and not building.build_mode and (event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT):
+			planting.click(event.button_index == MOUSE_BUTTON_LEFT)   # plant, or pull up what you planted
 			return
 		if building.build_mode:
 			dig.dig_lock = true
@@ -631,6 +721,17 @@ func _on_deposit() -> void:
 		return   # E got you on or off a beetle or dragonfly
 	if gathering.try_pick():
 		return   # E picked up the resource or find you were next to
+	if planting.pull(gathering.plant_target):
+		gathering.plant_target = {}
+		gathering.plant_t = 0.0
+		return   # E pulled up the plant you were aiming at, and you keep its seeds (planting.gd)
+	for c in Registry.of("campfires"):
+		if not is_instance_valid(c):
+			continue
+		var cf := c as Campfire
+		if cf != null and ant.global_position.distance_to(cf.global_position) < 3.2:
+			cf.feed(self)   # leaf fiber keeps it burning (campfire.gd)
+			return
 	var best: Placeable = null
 	var best_d := 4.5
 	var all_boxes := Registry.of("containers")

@@ -151,6 +151,4 @@ func animate(delta: float) -> void:
 	var pulse := 0.5 + 0.5 * sin(time * 3.0 + phase)
 	glow_mat.emission_energy_multiplier = 1.0 + 2.0 * pulse + 3.0 * flash
 	light.light_energy = 0.4 + 0.9 * pulse + flash
-	var flap := sin(time * 40.0) * 0.6
-	wings[0].rotation.z = flap
-	wings[1].rotation.z = -flap
+	model.flap(time)

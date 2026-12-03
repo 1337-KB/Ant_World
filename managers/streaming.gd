@@ -434,7 +434,7 @@ func stream_world(delta: float) -> void:
 	var frame_ms := delta * 1000.0
 	var share := clampf(remap(frame_ms, 17.0, 40.0, 1.0, 0.35), 0.35, 1.0)
 	if m.ant.velocity.length() < 1.0:
-		share = 1.6
+		share = 2.0   # standing still: catch up faster
 	var t_gen := m.perf.mark()
 	gen_step(Main.GEN_BUDGET_MS * share)
 	m.perf.add("terrain data", t_gen)

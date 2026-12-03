@@ -170,7 +170,10 @@ func on_grass_hill(x: float, z: float) -> bool:
 
 # Which biome a spot is in.
 func biome_at(x: float, z: float) -> int:
-	var w := biome_weights(x, z)
+	return biome_of_weights(biome_weights(x, z))
+
+# The biome with the most weight, from weights already worked out.
+func biome_of_weights(w: PackedFloat32Array) -> int:
 	var best := 0.0
 	var which := -1
 	for i in w.size():
@@ -182,10 +185,11 @@ func biome_at(x: float, z: float) -> int:
 	return which + 1   # weights start at DESERT, which is 1
 
 # The hills before pools are carved into them, shaped further by the biome.
-func base_height(x: float, z: float) -> float:
+func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
 	var n := noise.get_noise_2d(x, z)
 	var h := clampf(Main.SURFACE_BASE + n * absf(n) * 12.0, Main.SURFACE_BASE - 6.0, Main.SURFACE_BASE + 4.0)
-	var w := biome_weights(x, z)
+	if w.is_empty():
+		w = biome_weights(x, z)
 	if w[0] + w[1] + w[2] + w[3] + w[4] + w[5] <= 0.0:
 		return h
 	# Desert: rolling dunes.
@@ -209,8 +213,8 @@ func edge_dist(x: float, z: float) -> float:
 
 # The real ground height. Around each pool the ground is flattened to a level rim,
 # then a shallow bowl is pressed into the middle of it.
-func ground_height(x: float, z: float) -> float:
-	var h := base_height(x, z)
+func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
+	var h := base_height(x, z, w)
 	for p in pools_at(x, z):
 		var px: float = p["x"]
 		var pz: float = p["z"]
@@ -235,7 +239,7 @@ func ground_height(x: float, z: float) -> float:
 	return h
 
 # What the very top layer of ground is made of at this spot.
-func surface_kind(x: float, z: float) -> int:
+func surface_kind(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> int:
 	var e := edge_dist(x, z)
 	if e < Main.RIVER_WIDTH - 1.0:
 		return Blocks.MUD    # riverbed
@@ -260,7 +264,7 @@ func surface_kind(x: float, z: float) -> int:
 			return Blocks.MUD
 		if d < r * 1.5:
 			return Blocks.SAND
-	match biome_at(x, z):
+	match biome_of_weights(w) if not w.is_empty() else biome_at(x, z):
 		Main.DESERT:
 			return Blocks.GRAVEL if patch_noise2.get_noise_2d(x, z) > 0.5 else Blocks.SAND
 		Main.HIGHLANDS:
@@ -290,9 +294,10 @@ func gen_column_cache(col: Vector2i) -> Dictionary:
 		for lz in size:
 			var x := col.x * size + lx
 			var z := col.y * size + lz
-			var gh := ground_height(x, z)
+			var w := biome_weights(x, z)   # the slow part (biome noise), worked out once for both
+			var gh := ground_height(x, z, w)
 			hs[lx * size + lz] = gh
-			ks[lx * size + lz] = surface_kind(x, z)
+			ks[lx * size + lz] = surface_kind(x, z, w)
 			top = maxf(top, gh)
 			low = minf(low, gh)
 	return {"h": hs, "k": ks, "max": top, "min": low}

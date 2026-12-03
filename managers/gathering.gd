@@ -10,10 +10,14 @@ const EXTRA_REACH := 0.6     # a little more than the old automatic reach, so E 
 const LABELS := {
 	"sugar": "Sugar", "pebble": "Pebbles", "fiber": "Leaf fiber", "silk": "Spider silk", "resin": "Resin",
 	"crystal": "Cave crystal", "relic": "Biome relic", "glow": "Firefly glow", "shell": "Pearl shell",
+	"berry": "Elderberries (purple dye)", "petal": "Buttercup petals (yellow dye)", "ochre": "Red ochre (red dye)",
+	"woad": "Woad (blue dye)", "chalk": "Chalk (white dye)", "charcoal": "Charcoal (black dye)", "henna": "Henna (orange dye)", "ash": "Wood ash (feeds a garden bed)",
 }
 
 var m: Main
 var target: Node3D = null    # what E would pick up right now
+var plant_target := {}       # or the plant E would pull up (planting.gd)
+var plant_t := 0.0
 var label: Label3D
 var ring: MeshInstance3D
 var spin := 0.0
@@ -76,8 +80,26 @@ func _process(delta: float) -> void:
 			best = d
 			target = f
 	if target == null:
-		hide_marker()
+		plant_t -= delta
+		if plant_t <= 0.0:
+			plant_t = 0.12
+			plant_target = {}
+			var cam := ant.camera
+			var hit = m.world.raycast(cam.global_position, -cam.global_transform.basis.z, Planting.PULL_FROM + 4.0)
+			if hit != null and (hit as Vector3).distance_to(ant.global_position) < Planting.PULL_FROM:
+				plant_target = m.planting.pull_target(hit)
+		if plant_target.is_empty():
+			hide_marker()
+			return
+		var kind: String = plant_target["kind"]
+		var what := Planting.label(kind)
+		var name := "Grass" if kind == "grass" else ("Bush" if kind == "shrub" else ("Acorn" if kind == "oak" else String(Flora.NAMES[int(kind.substr(1))]).capitalize()))
+		label.text = "%s\n[E] pull up (%s)" % [name, what.to_lower()]
+		label.visible = true
+		label.global_position = (plant_target["pos"] as Vector3) + Vector3(0, 0.6, 0)
+		ring.visible = false
 		return
+	plant_target = {}
 	var size := 0.4
 	var text := ""
 	if target is Pickup:

@@ -152,49 +152,18 @@ func _ready() -> void:
 		health_label.position = Vector3(0, size.y * 0.5 + 0.35, 0)
 		add_child(health_label)
 		update_health_label()
-	elif type == "lamp" or type == "crystal_lamp":
-		var violet := type == "crystal_lamp"
-		# A small stand holding a glowing bead of firefly glow.
-		var base := MeshInstance3D.new()
-		var bm := CylinderMesh.new()
-		bm.top_radius = size.x * 0.32
-		bm.bottom_radius = size.x * 0.32
-		bm.height = size.y * 0.2
-		base.mesh = bm
-		base.material_override = dark
-		base.position.y = -size.y * 0.4
-		add_child(base)
-		var stem := MeshInstance3D.new()
-		var stm := CylinderMesh.new()
-		stm.top_radius = size.x * 0.07
-		stm.bottom_radius = size.x * 0.07
-		stm.height = size.y * 0.5
-		stem.mesh = stm
-		stem.material_override = dark
-		stem.position.y = -size.y * 0.15
-		add_child(stem)
-		var glow_mat := StandardMaterial3D.new()
-		glow_mat.albedo_color = Color(0.7, 0.65, 1.0) if violet else Color(0.9, 1.0, 0.4)
-		glow_mat.emission_enabled = true
-		glow_mat.emission = Color(0.5, 0.4, 1.0) if violet else Color(0.7, 1.0, 0.2)
-		glow_mat.emission_energy_multiplier = 2.5
-		var bead := MeshInstance3D.new()
-		var gm := SphereMesh.new()
-		gm.radius = size.x * 0.4
-		gm.height = size.x * 0.8
-		bead.mesh = gm
-		bead.material_override = glow_mat
-		bead.position.y = size.y * 0.25
-		add_child(bead)
-		var light := OmniLight3D.new()
-		light.light_color = Color(0.6, 0.55, 1.0) if violet else Color(0.8, 1.0, 0.35)
-		light.light_energy = 2.4 if violet else 1.8
-		light.omni_range = 22.0 if violet else 13.0
-		light.shadow_enabled = false   # set true for shadows, but many lamps with shadows gets slow
-		light.position.y = size.y * 0.25
-		add_child(light)
-	elif type == "shell_lamp" or type == "shell_cluster":
-		# Pearly scallops piled together. The lamp has a soft pink light inside.
+	elif type == "campfire":
+		var cf := Campfire.new()
+		add_child(cf)
+		cf.setup(self, size)   # see campfire.gd
+	elif type == "lamp":
+		LampModel.build_glow(self, size)
+	elif type == "crystal_lamp":
+		LampModel.build_crystal(self, size)
+	elif type == "shell_lamp":
+		LampModel.build_shell(self, size)
+	elif type == "shell_cluster":
+		# Pearly scallops piled together.
 		var pearl := StandardMaterial3D.new()
 		pearl.albedo_color = Color(0.97, 0.8, 0.86)
 		pearl.roughness = 0.2
@@ -246,6 +215,8 @@ func _ready() -> void:
 			add_child(light)
 	elif type == "garden_bed":
 		Farm.build_visual(self, size)
+	elif type == "outpost":
+		Outposts.build_model(self, size)
 	elif type == "barrel":
 		look = FurnitureModel.build_barrel(self, size)
 		update_fill()

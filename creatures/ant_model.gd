@@ -77,6 +77,7 @@ var P: Dictionary                    # the shape of the current caste (from CAST
 
 var body_mat: StandardMaterial3D     # head, gaster, legs, antennae
 var thorax_mat: StandardMaterial3D   # the mesosoma, so armour can tint it alone
+var sleeve_mat: StandardMaterial3D   # the femur and tibia of each leg, which armour covers like sleeves
 var eye_mat: StandardMaterial3D
 var hair_mat: StandardMaterial3D
 
@@ -195,6 +196,7 @@ func make_materials() -> void:
 	body_mat.rim = 0.18
 	body_mat.rim_tint = 0.5
 	thorax_mat = body_mat.duplicate() as StandardMaterial3D
+	sleeve_mat = body_mat.duplicate() as StandardMaterial3D
 
 	var facets := FastNoiseLite.new()
 	facets.noise_type = FastNoiseLite.TYPE_CELLULAR
@@ -643,8 +645,8 @@ func build_leg(i: int) -> void:
 	var troch := add_mesh(parts, limb(0.035 * lk, scale_keys([0.0, 0.026, 1.0, 0.024], lk), C_JOINT, C_JOINT, 0, 4, 8), body_mat)
 	place(troch, troch_start, hip)
 
-	var femur := add_mesh(parts, limb(lf, scale_keys([0.0, 0.03, 0.25, 0.04, 0.6, 0.037, 1.0, 0.027], lk), C_LEG, C_JOINT, 0, 14, 10, 0.85, 0.6), body_mat)
-	var tibia := add_mesh(parts, limb(lt, scale_keys([0.0, 0.025, 0.5, 0.023, 1.0, 0.025], lk), C_LEG, C_JOINT, 0, 12, 10, 1.0, 0.6), body_mat)
+	var femur := add_mesh(parts, limb(lf, scale_keys([0.0, 0.03, 0.25, 0.04, 0.6, 0.037, 1.0, 0.027], lk), C_LEG, C_JOINT, 0, 14, 10, 0.85, 0.6), sleeve_mat)
+	var tibia := add_mesh(parts, limb(lt, scale_keys([0.0, 0.025, 0.5, 0.023, 1.0, 0.025], lk), C_LEG, C_JOINT, 0, 12, 10, 1.0, 0.6), sleeve_mat)
 	var tarsus := add_mesh(parts, limb(ltar, scale_keys([0.0, 0.017, 0.4, 0.015, 1.0, 0.011], lk), C_TARSUS, C_JOINT, 5, 25, 8, 1.0, 0.7), body_mat)
 	# A small spur at the end of the tibia, and the two claws at the end of the tarsus.
 	var spur := add_mesh(tibia, limb(0.05, [0.0, 0.007, 1.0, 0.001], C_JOINT, C_JOINT, 0, 4, 6), body_mat, Vector3(0, -0.012, -lt + 0.01))

@@ -52,33 +52,102 @@ var relic_target := {}        # {"pos": Vector2, "dist": float} of the nearest r
 var relic_search := 0.0
 var relic_hint := ""
 var check_timer := 0.0
-var panel: PanelContainer
-var label: Label
+# The goals sheet (Tab): leaf paper on a rope, like the craft menu (ui/parchment_art.gd).
+const Art := preload("res://ui/parchment_art.gd")
+const SHEET_W := 430
+var sheet_parts: Dictionary
+var panel: Control            # the whole sheet with its rope
+var col: VBoxContainer
+var title_label: Label
+var sub_label: Label
+var obj_list: VBoxContainer
+var obj_rows: Array = []      # per objective: {"box": TextureRect, "text": Label, "bar": ProgressBar, "count": Label}
+var notes_label: Label
+var built_tier := -1
 var open := false
 
 func setup(main: Main) -> void:
 	m = main
 	layer = 5
-	panel = PanelContainer.new()
+	sheet_parts = Art.sheet_parts(SHEET_W)
+	panel = sheet_parts["holder"]
 	panel.visible = false
-	panel.anchor_left = 1.0
-	panel.anchor_right = 1.0
-	panel.offset_left = -430.0
-	panel.offset_right = -16.0
-	panel.offset_top = 150.0
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.06, 0.06, 0.05, 0.86)
-	style.border_color = Color(0.8, 0.65, 0.35)
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(6)
-	style.set_content_margin_all(14)
-	panel.add_theme_stylebox_override("panel", style)
-	label = Label.new()
-	label.add_theme_font_size_override("font_size", 17)
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.custom_minimum_size = Vector2(380, 0)
-	panel.add_child(label)
+	var sheet: PanelContainer = sheet_parts["sheet"]
+	col = VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sheet.add_child(col)
+	title_label = Art.ink_label("", Art.CAVEAT, 700, 40, Art.INK)
+	col.add_child(title_label)
+	sub_label = Art.ink_label("", Art.CAVEAT, 500, 21, Art.INK_SOFT)
+	col.add_child(sub_label)
+	col.add_child(Art.rule_rect(41))
+	obj_list = VBoxContainer.new()
+	obj_list.add_theme_constant_override("separation", 10)
+	obj_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_top", 6)
+	pad.add_theme_constant_override("margin_bottom", 6)
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.add_child(obj_list)
+	col.add_child(pad)
+	col.add_child(Art.rule_rect(42))
+	notes_label = Art.ink_label("", Art.LORA_ITALIC, 400, 14, Art.INK_SOFT)
+	notes_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	notes_label.custom_minimum_size = Vector2(SHEET_W - 76, 0)
+	col.add_child(notes_label)
 	add_child(panel)
+	Art.fit_sheet(sheet_parts, 300)
+
+# One row per objective of the tier you are on.
+func build_rows() -> void:
+	built_tier = tier
+	for c in obj_list.get_children():
+		c.queue_free()
+	obj_rows.clear()
+	if tier > FINAL_TIER:
+		return
+	var i := 0
+	for obj in OBJECTIVES[tier]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		obj_list.add_child(row)
+		var box := TextureRect.new()
+		box.custom_minimum_size = Vector2(30, 30)
+		box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(box)
+		var text_col := VBoxContainer.new()
+		text_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text_col.add_theme_constant_override("separation", 3)
+		text_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(text_col)
+		var text := Art.ink_label(obj["text"], Art.LORA, 400, 15, Art.INK)
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.custom_minimum_size = Vector2(SHEET_W - 116, 0)
+		text_col.add_child(text)
+		var bar: ProgressBar = null
+		var count: Label = null
+		if int(obj["goal"]) > 1:
+			var line := HBoxContainer.new()
+			line.add_theme_constant_override("separation", 10)
+			line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			text_col.add_child(line)
+			bar = Art.progress_bar()
+			bar.max_value = int(obj["goal"])
+			bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			line.add_child(bar)
+			count = Art.ink_label("", Art.LORA_ITALIC, 500, 13, Art.INK_SOFT)
+			line.add_child(count)
+		obj_rows.append({"box": box, "text": text, "bar": bar, "count": count, "seed": i})
+		i += 1
+
+func fit_panel() -> void:
+	var h := int(col.get_combined_minimum_size().y) + 52
+	Art.fit_sheet(sheet_parts, h)
+	var view := panel.get_viewport_rect().size
+	panel.position = Vector2(view.x - panel.size.x - 16.0, 150.0)
 
 func toggle() -> void:
 	open = not open
@@ -305,31 +374,47 @@ func hud_line() -> String:
 	return "Tier %d: %s  (%d/%d)   [Tab] goals" % [tier, TIER_NAMES[tier], n, objs.size()]
 
 func refresh() -> void:
-	var t := ""
+	if built_tier != tier:
+		build_rows()
 	if tier > FINAL_TIER:
-		t = "CAMPAIGN WON\n\nYour colony rules the land."
-		label.text = t
+		title_label.text = "Campaign won"
+		sub_label.text = "Colony goals          Tab to close"
+		notes_label.text = "Your colony rules the land. You can keep playing."
+		fit_panel.call_deferred()
 		return
-	t = "TIER %d: %s\n" % [tier, TIER_NAMES[tier]]
-	for obj in OBJECTIVES[tier]:
+	title_label.text = "Tier %d: %s" % [tier, TIER_NAMES[tier]]
+	sub_label.text = "Colony goals, tier %d of %d          Tab to close" % [tier, FINAL_TIER]
+	var objs: Array = OBJECTIVES[tier]
+	for i in objs.size():
+		var obj: Dictionary = objs[i]
+		var r: Dictionary = obj_rows[i]
 		var ok := is_done(obj)
 		var have := mini(value(obj["id"]), int(obj["goal"])) if not ok else int(obj["goal"])
-		t += "\n%s  %s" % ["[x]" if ok else "[ ]", obj["text"]]
-		if int(obj["goal"]) > 1:
-			t += "   %d / %d" % [have, int(obj["goal"])]
+		(r["box"] as TextureRect).texture = Art.checkbox(ok, int(r["seed"]) + tier * 5)
+		(r["text"] as Label).add_theme_color_override("font_color", Art.INK_OK if ok else Art.INK)
+		if r["bar"] != null:
+			(r["bar"] as ProgressBar).value = have
+			(r["count"] as Label).text = "%d / %d" % [have, int(obj["goal"])]
+	var notes: Array[String] = []
 	var next_unlocks: Array[String] = []
-	for r in RECIPE_TIERS:
-		if int(RECIPE_TIERS[r]) == tier + 1:
-			next_unlocks.append(Crafting.RECIPES[r]["label"])
+	for rec in RECIPE_TIERS:
+		if int(RECIPE_TIERS[rec]) == tier + 1:
+			next_unlocks.append(Crafting.RECIPES[rec]["label"])
 	if tier == 3 and not done.has("colony"):
-		t += "\n\nPress U to switch on the termite tracker. It points to the nearest living colony."
+		notes.append("Press U to switch on the termite tracker. It points to the nearest living colony.")
 	if tier == FINAL_TIER:
-		t += "\n\n" + great_mound_hint()
-		t += "\n" + relic_hint_text()
+		notes.append(great_mound_hint())
+		notes.append(relic_hint_text())
 	if tier < FINAL_TIER:
-		t += "\n\nNext tier: %s" % TIER_NAMES[tier + 1]
+		var next := "Next tier: %s." % TIER_NAMES[tier + 1]
 		if not next_unlocks.is_empty():
-			t += "\nUnlocks: " + ", ".join(next_unlocks)
+			next += " Unlocks " + ", ".join(next_unlocks) + "."
+		notes.append(next)
 	else:
-		t += "\n\nFinish this to win the campaign."
-	label.text = t
+		notes.append("Finish this to win the campaign.")
+	var shown: Array[String] = []
+	for n in notes:
+		if n.strip_edges() != "":
+			shown.append(n.strip_edges())
+	notes_label.text = "\n\n".join(shown)
+	fit_panel.call_deferred()

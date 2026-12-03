@@ -137,9 +137,16 @@ func place_item() -> void:
 	if held == "queen" and is_instance_valid(m.queen):
 		m.show_message("Your colony already has a queen. Pick her up to move her.")
 		return
+	if held == "outpost":
+		var why := m.outposts.placement_problem(ghost_xform.origin)
+		if why != "":
+			m.show_message(why)
+			return
 	spawn_placeable(held, ghost_xform)
 	if held == "queen":
 		m.show_message("The queen is placed. You will respawn here.")
+	elif held == "outpost":
+		m.show_message("Outpost built. When you fall nearby you wake here, and resting beside it heals you.")
 	m.crafting.consume_held()
 
 # Makes one placed item (box, barrel, lamp, queen, trap) and wires it up. Used when you place one and when a save loads.

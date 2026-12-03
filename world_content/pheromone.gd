@@ -23,8 +23,8 @@ const BOOST_R := 1.8        # how close to the trail you must be to get its spee
 const BOOST_BASE := 0.15    # speed bonus on any fresh trail...
 const BOOST_PER := 0.08     # ...plus this much for each level of strength (a full highway: +47%)
 const CELL := 1.0           # the size of the grid used to find nearby drops quickly
-const HALF_WIDTH := 0.2     # half the width of the mist ribbon
-const ALPHA := 0.55         # how strong the mist is at its centre
+const HALF_WIDTH := 0.45    # half the width of the mist ribbon
+const ALPHA := 0.6          # how strong the mist is at its centre
 const FADE_UPDATE := 0.5    # how often the fading is refreshed
 const REBUILD_GAP := 0.08   # the ribbon is rebuilt at most this often
 const BREAK_DIST := 4.0     # points farther apart than this are not joined (a teleport or a respawn)
@@ -32,10 +32,14 @@ const SEE_DISTANCE := 130.0 # farther than this is not drawn
 
 const SHADER := """
 shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never, blend_mix;
-uniform float half_width = 0.2;
+render_mode unshaded, cull_disabled, depth_draw_never, blend_mix, fog_disabled;
+uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
+uniform float half_width = 0.45;
 uniform float see_distance = 130.0;
 varying float cam_d;
+varying float view_z;
+varying float head;
+
 void vertex() {
 	// NORMAL holds the direction the trail runs. The ribbon is widened sideways to that and to the camera, so it never turns edge-on.
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -44,22 +48,65 @@ void vertex() {
 	vec3 side = cross(tang, to_cam);
 	float l = length(side);
 	side = l > 0.001 ? side / l : vec3(0.0, 1.0, 0.0);
+	if (dot(side, vec3(0.0, 1.0, 0.0)) < 0.0) {
+		side = -side;   // the same way all along, so it never twists into a bow-tie
+	}
+	head = 1.0 - 0.4 * smoothstep(0.85, 0.98, abs(dot(tang, to_cam)));
 	float w = half_width * UV2.x;
 	wp += side * (UV.x * 2.0 - 1.0) * w;
 	VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
 	cam_d = length(CAMERA_POSITION_WORLD - wp);
+	view_z = -(VIEW_MATRIX * vec4(wp, 1.0)).z;
 }
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * vnoise(p);
+		p = p * 2.03 + vec2(1.7, 9.2);
+		a *= 0.5;
+	}
+	return v;
+}
+
 void fragment() {
-	float edge = 1.0 - abs(UV.x * 2.0 - 1.0);
-	float soft = pow(clamp(edge, 0.0, 1.0), 1.6);
-	float wisp = 0.88 + 0.12 * sin(UV.y * 3.0 + TIME * 0.6);
-	ALBEDO = COLOR.rgb;
-	ALPHA = COLOR.a * soft * wisp * (1.0 - smoothstep(see_distance - 25.0, see_distance, cam_d));   // fades out in the distance
+	// A low ground mist along the trail. It drifts along the trail toward home (UV2.y is +1 or -1:
+	// which way home is), faster and denser on a well-walked highway.
+	float across = UV.x * 2.0 - 1.0;
+	float dense = clamp((UV2.x - 0.6) / 1.6, 0.0, 1.0);   // 0 a fresh trail, 1 a full highway
+	float speed = (0.35 + 0.7 * dense) * UV2.y;
+	float s = UV.y * 0.4;
+	vec2 q = vec2(across * 0.8, s - TIME * speed);
+	float warp = fbm(q * 1.2);
+	float n = fbm(vec2(across * 1.3 + warp * 1.1, s * 1.5 - TIME * speed * 1.5));
+	float n2 = fbm(vec2(across * 2.4, s * 3.0 - TIME * speed * 2.2) + 4.0);
+	float mist = n * 0.75 + n2 * 0.35;
+	float body = 1.0 - across * across;
+	body *= body;
+	// A fresh trail is a thin, broken thread; a highway is a fuller band of fog.
+	float erode = mix(0.42, 0.3, dense);
+	float shape = smoothstep(erode, erode + 0.3, mist * (0.55 + body * 0.8));
+	// Soft where it meets the ground.
+	float scene_d = texture(depth_tex, SCREEN_UV).r;
+	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene_d, 1.0);
+	float scene_z = -sv.z / sv.w;
+	float soft = clamp((scene_z - view_z) / 1.0, 0.0, 1.0);
+	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.1 * shape);
+	ALPHA = clamp(COLOR.a * shape * (0.45 + 0.55 * mist) * soft * head * (1.0 - smoothstep(see_distance - 25.0, see_distance, cam_d)), 0.0, 1.0);
 }
 """
 
 var ant: Ant
 var trail_color := Color(0.3, 1.0, 0.25)
+var home_at: Callable          # (position) -> where home is from there (your queen or nearest outpost): the mist drifts that way
 var laying := false
 
 var drops_pos := PackedVector3Array()
@@ -266,17 +313,32 @@ func refresh() -> void:
 				prev_tan = d.normalized()
 		if k > 0:
 			run += p.distance_to(drops_pos[(i + MAX_DROPS - 1) % MAX_DROPS])
-		var up := p + Vector3.UP * 0.3
-		var tc := trail_color.lerp(Color(1.0, 1.0, 0.85), highway * 0.35)
-		var col := Color(tc.r, tc.g, tc.b, minf(1.0, ALPHA * life * (1.0 + 0.5 * highway)))
+		var tc := trail_color.lerp(Color(1.0, 1.0, 0.85), highway * 0.15)
+		var col := Color(tc.r, tc.g, tc.b, minf(1.0, ALPHA * life * (1.0 + 0.25 * highway)))
 		var wid := (0.6 + 0.4 * life) * (1.0 + 1.2 * highway)
+		var up := p + Vector3.UP * (0.15 + 0.5 * wid * HALF_WIDTH)   # a wider mist sits a little higher, so it lies on the ground, not in it
 		for sidx in 2:
 			verts.append(up)
 			norms.append(prev_tan)
 			cols.append(col)
 			uvs.append(Vector2(float(sidx), run))
-			uv2s.append(Vector2(wid, 0.0))
+			uv2s.append(Vector2(wid, 1.0))
 		joined.append(connected)
+	# Which way home is along each joined stretch: the mist drifts toward whichever end is nearer home.
+	var k0 := 0
+	while k0 < count:
+		var k1 := k0
+		while k1 < count - 1 and joined[k1]:
+			k1 += 1
+		if k1 > k0:
+			var a_pos := verts[k0 * 2]
+			var b_pos := verts[k1 * 2]
+			var home: Vector3 = home_at.call(a_pos) if home_at.is_valid() else Vector3.ZERO
+			var dir := 1.0 if b_pos.distance_to(home) < a_pos.distance_to(home) else -1.0
+			for k in range(k0, k1 + 1):
+				uv2s[k * 2] = Vector2(uv2s[k * 2].x, dir)
+				uv2s[k * 2 + 1] = Vector2(uv2s[k * 2 + 1].x, dir)
+		k0 = k1 + 1
 	for k in count - 1:
 		if not joined[k]:
 			continue

@@ -10,10 +10,13 @@ extends Node3D
 #   wings      the clear, smoky hind wings that do the flying (they flap)
 #   lantern    the last segments under the abdomen: pale yellow, glowing yellow-green
 #
-# Firefly.gd uses glow_mat (it pulses the glow) and wings (it flaps them about their hinges).
+# Firefly.gd uses glow_mat (it pulses the glow) and calls flap() every frame: the hind wings beat about their
+# hinges and the raised wing cases rock with them.
 
 var glow_mat: StandardMaterial3D
 var wings: Array[MeshInstance3D] = []
+var elytra: Array[Node3D] = []      # the wing-case hinges, so they can rock in time with the beat
+var elytra_rest: Array[Vector3] = []
 var shell_mat: StandardMaterial3D
 var soft_mat: StandardMaterial3D
 var eye_mat: StandardMaterial3D
@@ -30,7 +33,12 @@ func _ready() -> void:
 	shell_mat = BugParts.chitin(Color.WHITE, 0.55, 0.15)
 	soft_mat = BugParts.soft(Color.WHITE, 0.5, 0.2)
 	eye_mat = BugParts.eye(Color(0.06, 0.05, 0.05))
-	wing_mat = BugParts.membrane(Color(0.6, 0.55, 0.5), 0.35)
+	# The hind wings: pale smoky gold and fairly solid, faintly lit by the lantern beneath them, so you can see
+	# them beat even at night. (Nearly clear wings were invisible in the dark, so they looked still.)
+	wing_mat = BugParts.membrane(Color(0.86, 0.82, 0.62), 1.0)
+	wing_mat.emission_enabled = true
+	wing_mat.emission = Color(0.42, 0.48, 0.18)
+	wing_mat.emission_energy_multiplier = 0.7
 	glow_mat = StandardMaterial3D.new()
 	glow_mat.albedo_color = Color(0.92, 0.95, 0.55)
 	glow_mat.emission_enabled = true
@@ -96,6 +104,8 @@ func _ready() -> void:
 		hinge.position = Vector3(side * 0.06, 0.05, 0.03)
 		hinge.rotation = Vector3(-0.35, side * 0.35, side * 0.6)
 		add_child(hinge)
+		elytra.append(hinge)
+		elytra_rest.append(hinge.rotation)
 		var el := BugParts.shape(20, 16,
 			func(t: float) -> Vector3: return Vector3(side * 0.1, 0.0, lerpf(0.0, 0.72, t)),
 			func(t: float) -> Vector2:
@@ -114,7 +124,7 @@ func _ready() -> void:
 			outline.append(Vector2(side * (0.03 + 0.7 * sin(u) * (0.55 + 0.45 * sin(u * 0.5))), lerpf(-0.08, 0.32, 0.5 - 0.5 * cos(u)) + 0.12 * sin(u) * sin(u)))
 		var mesh := BugParts.sheet(outline, func(p: Vector2) -> Color:
 			var vein := 1.0 - smoothstep(0.0, 0.05, absf(p.y + 0.02 - 0.1 * absf(p.x)))
-			return Color(0.6, 0.55, 0.5, 0.25).lerp(Color(0.25, 0.2, 0.18, 0.8), vein))
+			return Color(0.8, 0.76, 0.6, 0.6).lerp(Color(0.3, 0.24, 0.18, 0.95), vein))
 		var w := MeshInstance3D.new()
 		w.mesh = mesh
 		w.material_override = wing_mat
@@ -134,6 +144,21 @@ func _ready() -> void:
 			BugParts.place(s1, a, k)
 			var s2 := BugParts.add(self, BugParts.limb(k.distance_to(f), [0.0, 0.02, 1.0, 0.012], BROWN * 1.4), leg_mat)
 			BugParts.place(s2, k, f)
+
+# One beat of the wings at time t. The hind wings sweep well up and down (faster on the downstroke), and the
+# wing cases, held up and out, rock a little with each beat the way a real firefly's do.
+const BEAT := 52.0      # radians per second: about 8 beats a second
+const SWEEP := 0.85     # how far each wing swings up and down (radians)
+func flap(t: float) -> void:
+	var s := sin(t * BEAT)
+	var beat := s * SWEEP + 0.12 * sin(t * BEAT * 2.0)   # a quicker downstroke
+	if wings.size() == 2:
+		wings[0].rotation.z = beat
+		wings[1].rotation.z = -beat
+	for i in elytra.size():
+		var side := -1.0 if i == 0 else 1.0
+		var r: Vector3 = elytra_rest[i]
+		elytra[i].rotation = Vector3(r.x, r.y, r.z + side * s * 0.14)
 
 func animate(delta: float) -> void:
 	time += delta

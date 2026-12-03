@@ -122,6 +122,9 @@ func glide(delta: float, pressed: bool) -> void:
 		var v := ant.velocity
 		v.y += Ant.GRAVITY * GLIDE_LIFT * delta
 		v.y = maxf(v.y, -GLIDE_SINK)
+		var lift := Campfire.updraft_at(ant.global_position)   # hot air rising over a campfire or a grass fire
+		if lift > 0.0:
+			v.y = minf(v.y + lift * delta, 9.0)
 		var flat := Vector3(v.x, 0.0, v.z)
 		var fwd := Vector3(-ant.global_transform.basis.z.x, 0.0, -ant.global_transform.basis.z.z).normalized()
 		var speed := maxf(GLIDE_SPEED, flat.length() * (1.0 - 1.2 * delta))   # fast launches slow down to a glide
@@ -129,7 +132,7 @@ func glide(delta: float, pressed: bool) -> void:
 		ant.velocity = Vector3(flat.x, v.y, flat.z)
 		# The parachute sways a little.
 		chute.rotation = Vector3(sin(Time.get_ticks_msec() * 0.003) * 0.12, 0.0, cos(Time.get_ticks_msec() * 0.0024) * 0.12)
-		hint = "Gliding  ([Space] to let go)"
+		hint = "Riding the hot air  ([Space] to let go)" if lift > 0.0 else "Gliding  ([Space] to let go)"
 		return
 	if not ant.attached and not ant.swimming and ant.seeds > 0:
 		hint = "Dandelion seeds: %d   [Space] glide" % ant.seeds

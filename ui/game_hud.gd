@@ -96,6 +96,12 @@ func update_hud(delta: float) -> void:
 			var marker := ">" if i == m.building.selected else " "
 			text += "%s [%d] %s (%s)\n" % [marker, i + 1, Piece.TYPES[t]["label"], m.building.cost_text(t)]
 		text += "[R] rotate   [Left click] place   [Right click] remove   [B] exit"
+	elif m.mould != null and m.mould.on:
+		text += m.mould.hud_text()
+	elif m.paint != null and m.paint.on:
+		text += m.paint.hud_text()
+	elif m.planting != null and m.planting.on:
+		text += m.planting.hud_text()
 	else:
 		var held := m.crafting.held_type()
 		if m.ant.swimming:
@@ -106,13 +112,13 @@ func update_hud(delta: float) -> void:
 			if m.show_help:
 				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
 				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat sugar   [Q] feed queen\n"
-				text += "[Mouse wheel or [ ]] dig size   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
+				text += "[Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				if m.ant.role == 1:
 					text += "   [Y] soil to rock   [V] throw rock"
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F1] hide help"
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+P] paint   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F1] hide help"
 			else:
-				text += "[F1] controls   [M] map   [C] craft   [B] build"
+				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Shift+P] paint   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
 			var track_line := m.progression.tracker_line()
 			if track_line != "":
@@ -133,6 +139,8 @@ func update_hud(delta: float) -> void:
 				text += "\n" + m.rafting.hint
 			if m.rides != null and m.rides.hint != "":
 				text += "\n" + m.rides.hint
+			if m.outposts != null and m.outposts.hint != "":
+				text += "\n" + m.outposts.hint
 
 	if not m.water.water_source.is_empty():
 		text += "\n[Hold F] drink water"
@@ -151,18 +159,18 @@ func update_hud(delta: float) -> void:
 	water_bar.max_value = m.ant.water_cap()
 	health_bar.max_value = m.ant.max_health
 	soil_bar.value = m.ant.soil
-	(soil_bar.get_child(0) as Label).text = "Soil  %d / %d" % [int(m.ant.soil), int(m.ant.soil_cap())]
+	(soil_bar.get_child(0) as Label).text = "Soil"   # the bar shows how much: no numbers
 	eat_bar.visible = m.ant.eating > 0.0
 	eat_bar.value = Ant.EAT_TIME - m.ant.eating
 	water_bar.value = m.ant.water
-	(water_bar.get_child(0) as Label).text = "Water  %d / %d" % [int(m.ant.water), int(m.ant.water_cap())]
+	(water_bar.get_child(0) as Label).text = "Water"
 	health_bar.value = m.ant.health
 	var armor_note := ""
 	if m.ant.armor > 0:
-		armor_note = "  Shell -%d%%" % int(round(Ant.ARMOR_REDUCTION * float(m.ant.armor) * 100.0))
-	(health_bar.get_child(0) as Label).text = "Health  %d / %d%s" % [int(m.ant.health), int(m.ant.max_health), armor_note]
+		armor_note = "  " + "•".repeat(m.ant.armor)   # one mark per shell plate you wear
+	(health_bar.get_child(0) as Label).text = "Health" + armor_note
 	acid_bar.value = m.ant.acid
-	(acid_bar.get_child(0) as Label).text = "Acid  %d / %d" % [int(m.ant.acid), int(Ant.ACID_MAX)]
+	(acid_bar.get_child(0) as Label).text = "Acid"
 
 
 # The biome and, away from the start, the kind of woodland you are in ("Forest: Birch grove").
@@ -175,7 +183,11 @@ func biome_label() -> String:
 
 func setup_crosshair() -> void:
 	var layer := CanvasLayer.new()
+	var arcs := VitalArcs.new()   # health, acid, water and soil as arcs round the crosshair
+	arcs.main = m
+	layer.add_child(arcs)
 	var label := Label.new()
+	label.visible = false   # the arcs draw the crosshair dot, so it sits exactly in their middle
 	label.text = "+"
 	label.add_theme_font_size_override("font_size", 28)
 	label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -224,6 +236,10 @@ func update_map(delta: float) -> void:
 		m.world_map.queen_pos = Vector2(m.queen.global_position.x, m.queen.global_position.z)
 	else:
 		m.world_map.queen_pos = Vector2.INF
+	if m.outposts != null and m.world_map.visible:
+		m.world_map.outposts.clear()
+		for op: Vector3 in m.outposts.positions():
+			m.world_map.outposts.append(Vector2(op.x, op.z))
 	map_timer -= delta
 	if map_timer > 0.0:
 		return
@@ -367,6 +383,14 @@ func setup_hud() -> void:
 		["relic", "Relics", Pickup.KINDS["relic"]["color"]],
 		["shell", "Shells", Pickup.KINDS["shell"]["color"]],
 		["resin", "Resin", Pickup.KINDS["resin"]["color"]],
+		["berry", "Purple dye", Pickup.KINDS["berry"]["color"]],
+		["petal", "Yellow dye", Pickup.KINDS["petal"]["color"]],
+		["ochre", "Red dye", Pickup.KINDS["ochre"]["color"]],
+		["woad", "Blue dye", Pickup.KINDS["woad"]["color"]],
+		["chalk", "White dye", Pickup.KINDS["chalk"]["color"]],
+		["charcoal", "Black dye", Pickup.KINDS["charcoal"]["color"]],
+		["henna", "Orange dye", Pickup.KINDS["henna"]["color"]],
+		["ash", "Ash", Pickup.KINDS["ash"]["color"]],
 		["soil", "Soil", Color(0.55, 0.36, 0.18)],
 		["water", "Water", Color(0.25, 0.55, 0.9)],
 		["rock", "Rocks", Color(0.55, 0.55, 0.58)],
@@ -404,6 +428,7 @@ func setup_hud() -> void:
 	box.offset_right = 300.0
 	box.offset_top = -300.0
 	box.offset_bottom = -126.0   # sits clear above the hotbar
+	box.visible = false   # the bars are drawn as arcs round the crosshair instead (vital_arcs.gd); kept here for their values
 	box.add_theme_constant_override("separation", 8)
 	layer.add_child(box)
 	soil_bar = make_bar(box, Color(0.55, 0.36, 0.18), Ant.SOIL_CAPACITY * 1.5)

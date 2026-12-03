@@ -18,8 +18,7 @@ var life := 0.0
 var burn_time := BASE_TIME
 var ember_t := 1.0
 var seed_t := randf() * 100.0
-var flames: CPUParticles3D
-var smoke: CPUParticles3D
+var flames: Node3D     # flame_fx.gd
 var embers: CPUParticles3D
 var light: OmniLight3D
 var finished := false
@@ -32,28 +31,10 @@ func _ready() -> void:
 	burn_time = BASE_TIME + height * 0.15
 	var amt := clampi(int(height * 2.5), 18, 80)
 
-	smoke = Effects.make(clampi(int(height), 12, 36), 4.0, 3.2, false,
-		[Color(0.12, 0.11, 0.1, 0.0), Color(0.17, 0.15, 0.14, 0.45), Color(0.3, 0.3, 0.3, 0.0)], [0.5, 1.0, 2.0])
-	smoke.direction = Vector3.UP
-	smoke.spread = 12.0
-	smoke.initial_velocity_min = 2.0
-	smoke.initial_velocity_max = 3.5
-	smoke.gravity = Vector3(0.6, 0.8, 0.2)
-	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	smoke.emission_box_extents = Vector3(radius * 0.7, 0.5, radius * 0.7)
-	smoke.position.y = height * 0.7
-	add_child(smoke)
-
-	flames = Effects.make(amt, 1.1, 2.4, true,
-		[Color(1.0, 0.9, 0.5, 0.0), Color(1.0, 0.6, 0.15, 0.8), Color(0.9, 0.25, 0.05, 0.4), Color(0.5, 0.06, 0.02, 0.0)], [0.7, 1.0, 0.7, 0.0])
-	flames.direction = Vector3.UP
-	flames.spread = 15.0
-	flames.initial_velocity_min = 2.0
-	flames.initial_velocity_max = 4.5
-	flames.gravity = Vector3(0.4, 2.5, 0.1)
-	flames.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	flames.emission_box_extents = Vector3(radius * 0.8, height * 0.3, radius * 0.8)
-	flames.position.y = height * 0.4
+	# The flames climb the whole plant: a wide body of flame round the leaves, rising above the top.
+	flames = FlameFX.make(radius * 1.9, height * 1.15, clampi(int(radius * 2.0), 3, 6))
+	flames.position.y = height * 0.1
+	FlameFX.set_power(flames, 0.05)
 	add_child(flames)
 
 	embers = Effects.make(26, 2.6, 0.14, true,
@@ -100,7 +81,8 @@ func _physics_process(delta: float) -> void:
 		return
 	life += delta
 	var ramp := clampf(life / 1.5, 0.05, 1.0)   # it takes a moment to catch
-	flames.scale = Vector3.ONE * ramp
+	var dying := clampf((burn_time - life) / 2.5, 0.25, 1.0)   # it dies down as the leaves run out
+	FlameFX.set_power(flames, ramp * dying)
 	light.light_energy = (2.6 + sin((life + seed_t) * 15.0) * 0.4 + randf() * 0.4) * ramp
 	ember_t -= delta
 	if ember_t <= 0.0:
@@ -129,10 +111,11 @@ func is_leafy(mi: MeshInstance3D) -> bool:
 
 func finish() -> void:
 	finished = true
-	flames.emitting = false
 	embers.emitting = false
-	smoke.amount = maxi(4, smoke.amount / 3)
 	light.visible = false
+	var tw := create_tween()   # the last flames sink to a smoulder and go out
+	tw.tween_method(func(v: float): FlameFX.set_power(flames, v), 0.25, 0.0, 3.0)
+	tw.tween_callback(func(): flames.visible = false)
 	var bare := true
 	for c in plant.get_children():
 		if c is MeshInstance3D:
@@ -143,6 +126,9 @@ func finish() -> void:
 				mi.material_override = charcoal()
 				bare = false
 	Effects.ash(plant.get_parent(), plant.global_position, clampf(radius * 1.6, 2.5, 7.0))
+	if GroundCover.current != null:
+		GroundCover.current.note_plant(plant, GroundCover.BURNT)   # it stays burnt (ground_cover.gd)
+		GroundCover.current.burn(plant.global_position, clampf(radius, 1.5, 4.0))
 	plant.set_meta("burnt", true)
 	plant.set_meta("burning", false)
 	Registry.remove(plant, "plants")

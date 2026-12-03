@@ -16,7 +16,8 @@ const RECIPES := {
 		"cost": {"fiber": 20},
 		"size": Vector3(1.6, 1.2, 1.6),
 		"color": Color(0.55, 0.36, 0.18),
-		"caps": {"sugar": 100, "pebble": 100, "fiber": 100, "glow": 100, "silk": 100, "resin": 100, "crystal": 100, "relic": 20, "shell": 100, "soil": 150},   # most one box holds of each
+		"caps": {"sugar": 100, "pebble": 100, "fiber": 100, "glow": 100, "silk": 100, "resin": 100, "crystal": 100, "relic": 20, "shell": 100, "soil": 150,
+			"berry": 100, "petal": 100, "ochre": 100, "woad": 100, "chalk": 100, "charcoal": 100, "henna": 100, "ash": 100},   # most one box holds of each
 	},
 	"barrel": {
 		"label": "Water barrel",
@@ -28,17 +29,24 @@ const RECIPES := {
 	},
 	"lamp": {
 		"label": "Glow lamp",
-		"desc": "Glows softly. Place it in tunnels and chambers.",
+		"desc": "A bead of firefly glow in a lace lantern husk, hung from a twig. Glows softly in tunnels and chambers.",
 		"cost": {"glow": 3},
 		"size": Vector3(0.7, 1.0, 0.7),
 		"color": Color(0.85, 1.0, 0.3),
 	},
 	"crystal_lamp": {
 		"label": "Crystal lamp",
-		"desc": "A cool violet light that reaches much farther than a glow lamp. Made from cave crystals.",
+		"desc": "Violet quartz points in a stone cup. A cool light that reaches much farther than a glow lamp.",
 		"cost": {"crystal": 2},
 		"size": Vector3(0.7, 1.0, 0.7),
 		"color": Color(0.55, 0.5, 1.0),
+	},
+	"campfire": {
+		"label": "Campfire",
+		"desc": "A ring of pebbles round a tent of twigs, lit with resin. Lights the night, keeps creatures away and sends up hot air you can glide on. Press E beside it to feed it leaf fiber.",
+		"cost": {"resin": 2, "fiber": 6},
+		"size": Vector3(2.4, 0.6, 2.4),
+		"color": Color(0.9, 0.45, 0.15),
 	},
 	"garden_bed": {
 		"label": "Garden bed",
@@ -53,6 +61,14 @@ const RECIPES := {
 		"cost": {"sugar": 30, "fiber": 20, "pebble": 10},
 		"size": Vector3(2.6, 1.8, 3.2),
 		"color": Color(0.86, 0.76, 0.6),
+	},
+	"outpost": {
+		"label": "Outpost nest",
+		"desc": "A small nest out in the world, at least 120 units from your queen. You respawn at whichever is closer, rest beside it to heal, and keep a small store. Up to 4. Needs a queen.",
+		"cost": {"fiber": 12, "pebble": 8, "sugar": 5},
+		"size": Vector3(2.6, 1.5, 2.6),
+		"color": Color(0.42, 0.3, 0.19),
+		"caps": {"sugar": 30, "pebble": 30, "fiber": 30, "glow": 30, "silk": 30, "resin": 30, "crystal": 30, "shell": 30, "water": 60},
 	},
 	"trap": {
 		"label": "Silk trap",
@@ -84,14 +100,14 @@ const RECIPES := {
 	},
 	"shell_armor": {
 		"label": "Shell plate",
-		"desc": "A pearl plate that you wear at once (not placed). Each plate cuts the damage you take by 12%. Up to 3 plates.",
+		"desc": "A pearl plate that you wear at once (not placed). Each plate cuts the damage you take by 12%, and cracks off after taking 60 damage. Up to 3 plates.",
 		"cost": {"shell": 6},
 		"size": Vector3(0.5, 0.2, 0.5),
 		"color": Color(0.96, 0.78, 0.84),
 	},
 	"shell_lamp": {
 		"label": "Shell lamp",
-		"desc": "A pearl shell that gives off a soft pink glow. A pretty light for tunnels and chambers.",
+		"desc": "An open scallop with a glowing pearl inside. A soft pink light for tunnels and chambers.",
 		"cost": {"shell": 3},
 		"size": Vector3(0.9, 0.6, 0.9),
 		"color": Color(0.96, 0.78, 0.84),
@@ -111,23 +127,32 @@ const RECIPES := {
 		"color": Color(0.55, 0.52, 0.5),
 	},
 }
-const ORDER := ["box", "barrel", "garden_bed", "lamp", "crystal_lamp", "queen", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
+const ORDER := ["box", "barrel", "garden_bed", "campfire", "lamp", "crystal_lamp", "queen", "outpost", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
 
 var ant: Ant
 var progression: Progression   # decides which recipes are unlocked
+var outposts: Outposts         # counts the outposts you own (at most Outposts.MAX)
 var items := {}              # item type -> how many you own
 var slots: Array = []        # hotbar: the item type in each slot, or ""
 var held_slot := -1          # the hotbar slot you are holding, or -1
 var is_open := false
 
-var menu: PanelContainer
+var menu: Control
 var rows := {}               # recipe type -> {"cost": Label, "button": Button}
 var slot_panels: Array = []
-var slot_labels: Array = []
+var slot_labels: Array = []      # the slot number, top left
+var slot_counts: Array = []      # how many you have, bottom right
+var slot_pics: Array = []        # the item's picture
+var icons := ItemIcons.new()     # pictures of the items, from their 3D models (item_icons.gd)
+var menu_pics := {}              # recipe type -> its picture in the craft menu
 
 func _ready() -> void:
 	for i in SLOT_COUNT:
 		slots.append("")
+	add_child(icons)
+	icons.changed.connect(func():
+		refresh_hotbar()
+		refresh_menu_pics())
 	build_menu()
 	build_hotbar()
 	refresh_hotbar()
@@ -146,6 +171,8 @@ func can_craft(type: String) -> bool:
 		return false
 	if type == "shell_armor" and ant.armor >= Ant.ARMOR_MAX:
 		return false
+	if type == "outpost" and outposts != null and outposts.owned() >= Outposts.MAX:
+		return false   # you already have as many as you can
 	var cost: Dictionary = RECIPES[type]["cost"]
 	for k in cost:
 		if ant.inventory[k] < cost[k]:
@@ -205,90 +232,245 @@ func toggle_menu() -> void:
 	menu.visible = is_open
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if is_open else Input.MOUSE_MODE_CAPTURED
 	if is_open:
+		fit_menu()
 		refresh_menu()
 
 # ---------- Craft menu ----------
+# A sheet of aged leaf paper tied to a rope (parchment_art.gd draws the paper, rope and leaf frames).
+
+const Art := preload("res://ui/parchment_art.gd")   # paper, rope and leaf art
+const SHEET := Vector2(600, 660)
+const CAVEAT := "res://ui/fonts/Caveat.ttf"
+const LORA := "res://ui/fonts/Lora.ttf"
+const LORA_ITALIC := "res://ui/fonts/Lora-Italic.ttf"
+
+const RIM := 22   # room on the left for the rope
+var pouch_label: Label
+var sheet: PanelContainer
+var rope_back: TextureRect
+var ties: Array[TextureRect] = []
+var sheet_height := 0
+
+# Size the sheet to the screen, keeping clear of the hotbar along the bottom.
+func fit_menu() -> void:
+	var view := get_viewport().get_visible_rect().size if is_inside_tree() else Vector2(1280, 820)
+	var h := int(clampf(view.y - 130.0, 380.0, SHEET.y))
+	if h != sheet_height:
+		sheet_height = h
+		var paper := StyleBoxTexture.new()
+		paper.texture = Art.paper(int(SHEET.x), h)
+		paper.content_margin_left = 40
+		paper.content_margin_right = 34
+		paper.content_margin_top = 26
+		paper.content_margin_bottom = 30
+		sheet.add_theme_stylebox_override("panel", paper)
+		sheet.custom_minimum_size = Vector2(SHEET.x, h)
+		sheet.size = Vector2(SHEET.x, h)
+		rope_back.size = Vector2(24, h - 20)
+		rope_back.position.y = 10
+		for i in ties.size():
+			ties[i].position = Vector2(-4, 40 + (h - 120) * i / 3.0)
+	menu.size = Vector2(SHEET.x + RIM, h)
+	menu.position = Vector2((view.x - menu.size.x) * 0.5, maxf(16.0, (view.y - 100.0 - h) * 0.5))
 
 func build_menu() -> void:
-	menu = PanelContainer.new()
-	menu.visible = false
-	menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	menu.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	menu.grow_vertical = Control.GROW_DIRECTION_BOTH
-	menu.custom_minimum_size = Vector2(460, 0)
-	menu.add_theme_stylebox_override("panel", box_style(Color(0.08, 0.07, 0.06, 0.92), Color(0.8, 0.65, 0.35), 3))
+	# The sheet with a rope running down its left side, lashed to it in four places.
+	var holder := Control.new()
+	holder.visible = false
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	menu = holder
+	rope_back = TextureRect.new()
+	rope_back.texture = Art.rope(24, 256)
+	rope_back.stretch_mode = TextureRect.STRETCH_TILE
+	rope_back.position = Vector2(6, 0)
+	holder.add_child(rope_back)
 
-	var pad := MarginContainer.new()
-	for side in ["left", "right", "top", "bottom"]:
-		pad.add_theme_constant_override("margin_" + side, 16)
-	menu.add_child(pad)
+	sheet = PanelContainer.new()
+	sheet.position = Vector2(RIM, 0)
+	holder.add_child(sheet)
+
+	for i in 4:
+		var tie := TextureRect.new()
+		tie.texture = Art.tie(64, 26, i)
+		tie.size = Vector2(64, 26)
+		holder.add_child(tie)
+		ties.append(tie)
+	fit_menu()
 
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 12)
-	pad.add_child(col)
+	col.add_theme_constant_override("separation", 2)
+	sheet.add_child(col)
 
-	var title := Label.new()
-	title.text = "Craft   (C to close)"
-	title.add_theme_font_size_override("font_size", 22)
-	col.add_child(title)
-	var note := Label.new()
-	note.text = "Costs come from the resources you are carrying."
-	note.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
-	col.add_child(note)
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var title := ink_label("Things to make", CAVEAT, 700, 52, Art.INK)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := ink_label("C to close", CAVEAT, 500, 22, Art.INK_SOFT)
+	close.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(close)
+	pouch_label = ink_label("", LORA_ITALIC, 400, 14, Art.INK_SOFT)
+	pouch_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col.add_child(pouch_label)
 
-	# The list scrolls, so it never grows taller than the screen however many recipes there are.
+	# The list scrolls, so it never grows taller than the sheet however many recipes there are.
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(500, 360)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	style_scrollbar(scroll.get_v_scroll_bar())
 	col.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 12)
+	list.add_theme_constant_override("separation", 0)
 	scroll.add_child(list)
 
+	var i := 0
 	for type in ORDER:
 		var info: Dictionary = RECIPES[type]
+		var pad := MarginContainer.new()
+		pad.add_theme_constant_override("margin_top", 8)
+		pad.add_theme_constant_override("margin_bottom", 8)
+		pad.add_theme_constant_override("margin_right", 10)
+		list.add_child(pad)
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 12)
-		list.add_child(row)
+		row.add_theme_constant_override("separation", 14)
+		pad.add_child(row)
+
+		var frame := TextureRect.new()   # the leaf the picture sits on
+		frame.texture = Art.leaf(96, i)
+		frame.custom_minimum_size = Vector2(78, 78)
+		frame.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(frame)
+		var pic := TextureRect.new()
+		pic.set_anchors_preset(Control.PRESET_FULL_RECT)
+		pic.offset_left = 8
+		pic.offset_top = 8
+		pic.offset_right = -8
+		pic.offset_bottom = -8
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		frame.add_child(pic)
+		menu_pics[type] = pic
 
 		var text := VBoxContainer.new()
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text.add_theme_constant_override("separation", 0)
 		row.add_child(text)
-		var name_label := Label.new()
-		name_label.text = info["label"]
-		name_label.add_theme_font_size_override("font_size", 18)
-		text.add_child(name_label)
-		var desc := Label.new()
-		desc.text = info["desc"]
+		text.add_child(ink_label(info["label"], CAVEAT, 700, 30, Art.INK))
+		var desc := ink_label(info["desc"], LORA, 400, 13, Art.INK_SOFT)
 		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
 		text.add_child(desc)
-		var cost_label := Label.new()
+		var cost_label := RichTextLabel.new()
+		cost_label.bbcode_enabled = true
+		cost_label.fit_content = true
+		cost_label.scroll_active = false
+		cost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cost_label.add_theme_font_override("normal_font", Art.font(LORA_ITALIC, 500))
+		cost_label.add_theme_font_size_override("normal_font_size", 14)
+		cost_label.add_theme_color_override("default_color", Art.INK_SOFT)
 		text.add_child(cost_label)
 
 		var button := Button.new()
-		button.text = "Craft"
-		button.custom_minimum_size = Vector2(90, 40)
+		button.custom_minimum_size = Vector2(108, 46)
+		button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		style_button(button)
 		button.pressed.connect(craft.bind(type))
 		row.add_child(button)
 		rows[type] = {"cost": cost_label, "button": button}
+
+		if i < ORDER.size() - 1:
+			var rule := TextureRect.new()
+			rule.texture = Art.rule(520, i + 1)
+			rule.stretch_mode = TextureRect.STRETCH_TILE
+			rule.custom_minimum_size = Vector2(0, 6)
+			list.add_child(rule)
+		i += 1
 	add_child(menu)
+	refresh_menu_pics()
+
+func ink_label(text: String, path: String, weight: int, size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_override("font", Art.font(path, weight))
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	return l
+
+# A leaf-shaped tab: two round corners, two sharp ones, thick ink outline.
+func tab_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.border_color = border
+	s.set_border_width_all(4)
+	s.corner_radius_top_left = 22
+	s.corner_radius_bottom_right = 22
+	s.corner_radius_top_right = 4
+	s.corner_radius_bottom_left = 4
+	s.content_margin_left = 12
+	s.content_margin_right = 12
+	return s
+
+func style_button(b: Button) -> void:
+	var leaf := Color(0.31, 0.42, 0.14)
+	b.add_theme_stylebox_override("normal", tab_style(leaf, Art.INK))
+	b.add_theme_stylebox_override("hover", tab_style(leaf.lightened(0.15), Art.INK))
+	b.add_theme_stylebox_override("pressed", tab_style(leaf.darkened(0.25), Art.INK))
+	b.add_theme_stylebox_override("disabled", tab_style(Color(0, 0, 0, 0), Color(Art.INK_SOFT, 0.6)))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_font_override("font", Art.font(CAVEAT, 700))
+	b.add_theme_font_size_override("font_size", 25)
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(state, Color(0.96, 0.92, 0.80))
+	b.add_theme_color_override("font_disabled_color", Color(Art.INK_SOFT, 0.8))
+
+func style_scrollbar(bar: VScrollBar) -> void:
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(Art.INK_SOFT, 0.12)
+	track.set_corner_radius_all(4)
+	track.content_margin_left = 5
+	track.content_margin_right = 5
+	var grab := StyleBoxFlat.new()
+	grab.bg_color = Color(Art.OLIVE, 0.8)
+	grab.set_corner_radius_all(4)
+	bar.add_theme_stylebox_override("scroll", track)
+	bar.add_theme_stylebox_override("grabber", grab)
+	bar.add_theme_stylebox_override("grabber_highlight", grab)
+	bar.add_theme_stylebox_override("grabber_pressed", grab)
+
+func refresh_menu_pics() -> void:
+	for type in menu_pics:
+		(menu_pics[type] as TextureRect).texture = icons.icon(type)
 
 func refresh_menu() -> void:
+	var have: Array[String] = []
+	for k in ant.inventory:
+		if int(ant.inventory[k]) > 0 and Pickup.KINDS.has(k):
+			have.append("%d %s" % [ant.inventory[k], str(Pickup.KINDS[k]["label"]).to_lower()])
+	pouch_label.text = "In the pouch: " + (", ".join(have) if not have.is_empty() else "nothing yet")
 	for type in ORDER:
 		var cost: Dictionary = RECIPES[type]["cost"]
+		var ok := can_craft(type)
 		var parts: Array[String] = []
 		for k in cost:
-			parts.append("%s %d/%d" % [Pickup.KINDS[k]["label"], ant.inventory[k], cost[k]])
-		var ok := can_craft(type)
-		var cost_label: Label = rows[type]["cost"]
-		cost_label.text = "Needs: " + ",  ".join(parts)
+			var got := int(ant.inventory[k])
+			var need := int(cost[k])
+			var kind_name := str(Pickup.KINDS[k]["label"]).to_lower()
+			if got >= need:
+				parts.append("[color=#%s]%d %s[/color]" % [Art.INK_OK.to_html(false), need, kind_name])
+			else:
+				parts.append("[color=#%s]%d %s (have %d)[/color]" % [Art.INK_BAD.to_html(false), need, kind_name, got])
+		var text := " + ".join(parts)
+		var button: Button = rows[type]["button"]
+		button.text = "make it" if ok else "not yet"
 		if not is_unlocked(type):
-			cost_label.text = progression.locked_text(type)
+			text = "[color=#%s]%s[/color]" % [Art.INK_BAD.to_html(false), progression.locked_text(type)]
+			button.text = "locked"
 			ok = false
-		cost_label.add_theme_color_override("font_color", Color(0.5, 1.0, 0.5) if ok else Color(1.0, 0.5, 0.45))
-		(rows[type]["button"] as Button).disabled = not ok
+		var cost_label: RichTextLabel = rows[type]["cost"]
+		if cost_label.text != text:
+			cost_label.text = text
+		button.disabled = not ok
 
 # ---------- Hotbar ----------
 
@@ -306,14 +488,40 @@ func build_hotbar() -> void:
 	for i in SLOT_COUNT:
 		var panel := PanelContainer.new()
 		panel.custom_minimum_size = Vector2(70, 70)
-		var label := Label.new()
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var holder := Control.new()
+		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.add_child(holder)
+		var pic := TextureRect.new()
+		pic.set_anchors_preset(Control.PRESET_FULL_RECT)
+		pic.offset_left = 3
+		pic.offset_top = 3
+		pic.offset_right = -3
+		pic.offset_bottom = -3
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		holder.add_child(pic)
+		var label := Label.new()   # the slot's key
+		label.position = Vector2(5, 1)
 		label.add_theme_font_size_override("font_size", 13)
-		panel.add_child(label)
+		label.add_theme_constant_override("outline_size", 4)
+		label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+		holder.add_child(label)
+		var count := Label.new()   # how many
+		count.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		count.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		count.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		count.offset_right = -5
+		count.offset_bottom = -1
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		count.add_theme_font_size_override("font_size", 14)
+		count.add_theme_constant_override("outline_size", 4)
+		count.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+		holder.add_child(count)
 		bar.add_child(panel)
 		slot_panels.append(panel)
 		slot_labels.append(label)
+		slot_counts.append(count)
+		slot_pics.append(pic)
 
 func refresh_hotbar() -> void:
 	if slot_panels.is_empty():
@@ -321,12 +529,19 @@ func refresh_hotbar() -> void:
 	for i in SLOT_COUNT:
 		var t: String = slots[i]
 		var label: Label = slot_labels[i]
+		var count: Label = slot_counts[i]
+		var pic: TextureRect = slot_pics[i]
+		label.text = str(i + 1)
 		if t == "":
-			label.text = str(i + 1)
 			label.add_theme_color_override("font_color", Color(1, 1, 1, 0.35))
+			count.text = ""
+			pic.texture = null
+			(slot_panels[i] as Control).tooltip_text = ""
 		else:
-			label.text = "%d\n%s\nx%d" % [i + 1, RECIPES[t]["label"], items[t]]
 			label.add_theme_color_override("font_color", Color.WHITE)
+			count.text = "x%d" % items[t]
+			pic.texture = icons.icon(t)   # a picture of the item (item_icons.gd); its name shows when you select it
+			(slot_panels[i] as Control).tooltip_text = RECIPES[t]["label"]
 		var border := Color(1.0, 0.85, 0.3) if i == held_slot else Color(1, 1, 1, 0.35)
 		(slot_panels[i] as PanelContainer).add_theme_stylebox_override(
 			"panel", box_style(Color(0, 0, 0, 0.5), border, 4 if i == held_slot else 2))

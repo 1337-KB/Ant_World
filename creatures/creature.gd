@@ -418,10 +418,12 @@ var fear_from := Vector3.ZERO
 func scorched() -> void:
 	scorch = FIRE_PAIN_TIME
 
-func nearest_fire() -> Fire:
-	var best: Fire = null
+func nearest_fire() -> Node3D:
+	var best: Node3D = null
 	var best_d := FIRE_FEAR + body_radius * size
 	for f in Registry.of("fires"):
+		if not is_instance_valid(f):
+			continue
 		var fire := f as Fire
 		if fire == null or fire.out:
 			continue
@@ -429,6 +431,16 @@ func nearest_fire() -> Fire:
 		if d < best_d:
 			best_d = d
 			best = fire
+	# A lit campfire keeps everything well away (campfire.gd).
+	for c in Registry.of("campfires"):
+		if not is_instance_valid(c):
+			continue
+		var cf := c as Campfire
+		if cf == null or not cf.lit():
+			continue
+		var d2 := cf.global_position.distance_to(global_position)
+		if d2 < Campfire.FEAR + body_radius * size and d2 - Campfire.FEAR < best_d - FIRE_FEAR:
+			best = cf
 	return best
 
 # True while the ant is hiding in a bush and this creature is too far away to find it (see hiding.gd).

@@ -200,6 +200,15 @@ func invalidate(chunks: Array) -> void:
 					if tiles.has(key):
 						dirty[key] = true
 
+# Called when ground cover is burnt or cleared in a circle (ground_cover.gd): the tiles there are rebuilt.
+func invalidate_area(center: Vector3, radius: float) -> void:
+	for tx in range(floori((center.x - radius) / TILE), floori((center.x + radius) / TILE) + 1):
+		for tz in range(floori((center.z - radius) / TILE), floori((center.z + radius) / TILE) + 1):
+			for tier in 2:
+				var key := Vector3i(tx, tz, tier)
+				if tiles.has(key):
+					dirty[key] = true
+
 # Works out which tiles should exist around the ant, frees the ones that do not, and queues the new ones nearest first.
 func rescan(p: Vector3) -> void:
 	var want := {}
@@ -294,6 +303,11 @@ func build_tile(key: Vector3i) -> void:
 				var under := m.world.sample_density(Vector3(ox + sx, gh - 0.5, oz + sz)) > 0.0
 				var above := m.world.sample_density(Vector3(ox + sx, gh + 0.7, oz + sz)) <= 0.0
 				solid[ci * 17 + cj] = 1 if (under and above) else 0
+	var cleared := false   # whether any of this tile's ground was burnt or cleared
+	for cx in range(floori(ox), floori(ox + TILE)):
+		for cz in range(floori(oz), floori(oz + TILE)):
+			if m.cover.cells.has(Vector2i(cx, cz)):
+				cleared = true
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(key)
 	var density := NEAR_DENSITY if tier == 0 else FAR_DENSITY
@@ -361,6 +375,8 @@ func build_tile(key: Vector3i) -> void:
 		buf[o + 15] = float(style) + rng.randf() * 0.99
 		if edited and solid[mini(int(lx * 2.0 + 0.5), 16) * 17 + mini(int(lz * 2.0 + 0.5), 16)] == 0:
 			continue   # no grass over a hole (or under soil piled on top). Skipped after all the random numbers are drawn, so the other blades stay put.
+		if cleared and m.cover.is_cleared(x, z):
+			continue   # burnt or pulled up (ground_cover.gd)
 		k += 1
 	var old_inst = tiles.get(key)
 	if old_inst != null and is_instance_valid(old_inst):

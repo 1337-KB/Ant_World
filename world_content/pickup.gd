@@ -12,6 +12,15 @@ const KINDS := {
 	"relic": {"label": "Biome relic", "color": Color(1.0, 0.88, 0.45), "size": 0.4, "slow": 0.0},
 	"glow":   {"label": "Firefly glow", "color": Color(0.85, 1.0, 0.3), "size": 0.22, "slow": 0.0},
 	"shell":  {"label": "Pearl shell", "color": Color(0.96, 0.78, 0.84), "size": 0.3, "slow": 0.12},
+	# Dye pigments (pigments.gd), one per biome.
+	"berry":    {"label": "Elderberries", "color": Color(0.42, 0.06, 0.46), "size": 0.28, "slow": 0.05},
+	"petal":    {"label": "Buttercup petals", "color": Color(1.0, 0.86, 0.0), "size": 0.28, "slow": 0.0},
+	"ochre":    {"label": "Red ochre", "color": Color(0.86, 0.22, 0.06), "size": 0.28, "slow": 0.15},
+	"woad":     {"label": "Woad", "color": Color(0.14, 0.3, 0.72), "size": 0.26, "slow": 0.05},
+	"chalk":    {"label": "Chalk", "color": Color(0.96, 0.96, 0.94), "size": 0.28, "slow": 0.15},
+	"charcoal": {"label": "Charcoal", "color": Color(0.12, 0.11, 0.11), "size": 0.28, "slow": 0.08},
+	"henna":    {"label": "Henna", "color": Color(0.95, 0.5, 0.08), "size": 0.26, "slow": 0.02},
+	"ash":      {"label": "Ash", "color": Color(0.55, 0.53, 0.5), "size": 0.3, "slow": 0.05},
 }
 
 signal depleted   # emitted when the last of it is taken
@@ -66,10 +75,30 @@ func _build_look() -> void:
 	var p := global_position.snapped(Vector3.ONE)
 	var built := ResourceModel.build(kind, biome, s, hash(Vector3i(p)) ^ hash(kind))
 	visual.add_child(built["root"])
+	if kind != "relic":
+		_lighten(built["root"])
 	pieces = built["pieces"]
 	full = maxi(amount, 1)
 	shown = pieces.size()
 	update_look()
+
+# A pile is a dozen or more small pieces, and hundreds of piles are loaded at once, so they were thousands of
+# separate things to draw, twice over with their shadows. The pieces cast no shadow of their own (the soft patch
+# under the pile does that job) and are not drawn past PILE_SEE units, where they would be a few pixels anyway.
+const PILE_SEE := 90.0
+func _lighten(n: Node) -> void:
+	if n is GeometryInstance3D:
+		var g := n as GeometryInstance3D
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		g.visibility_range_end = PILE_SEE
+		g.visibility_range_end_margin = 10.0
+		g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	elif n is Decal:
+		(n as Decal).distance_fade_enabled = true
+		(n as Decal).distance_fade_begin = PILE_SEE - 20.0
+		(n as Decal).distance_fade_length = 20.0
+	for c in n.get_children():
+		_lighten(c)
 
 # The pile loses its top pieces as it is taken, so a half-eaten heap of sugar looks half eaten.
 func update_look() -> void:

@@ -165,6 +165,23 @@ static func build(kind: String, biome: int, s: float, seed_v: int) -> Dictionary
 				pieces.append(piece)
 		"relic":
 			pieces = build_relic(root, biome, s, ground, rng)
+		"berry", "petal", "ochre", "woad", "chalk", "charcoal", "henna":
+			pieces = Pigments.build(root, kind, s, ground, rng)   # dye pigments: see pigments.gd
+		"ash":
+			# A soft grey heap of wood ash with a few black bits of charcoal in it.
+			BugParts.begin("res_ash")
+			var heap := Pigments.lump_mesh(1, Color(0.6, 0.58, 0.55), 0.12)
+			var heap2 := Pigments.lump_mesh(2, Color(0.5, 0.49, 0.47), 0.1)
+			var bit := Pigments.lump_mesh(3, Color(0.07, 0.065, 0.06), 0.3)
+			BugParts.end()
+			for p in pile_spots(9, s * 0.95, s * 0.5, rng):
+				var a := BugParts.add(root, heap if rng.randf() < 0.6 else heap2, Pigments.mat("powder"), Vector3(p.x, ground + p.y + s * 0.12, p.z), Vector3(0, rng.randf() * TAU, 0))
+				a.scale = Vector3(s * rng.randf_range(0.8, 1.1), s * rng.randf_range(0.35, 0.5), s * rng.randf_range(0.8, 1.1))
+				pieces.append(a)
+			for k in 4:
+				var b := BugParts.add(root, bit, Pigments.mat("powder"), Vector3(rng.randf_range(-0.5, 0.5) * s, ground + s * 0.35, rng.randf_range(-0.5, 0.5) * s), Vector3(rng.randf(), rng.randf() * TAU, 0))
+				b.scale = Vector3.ONE * s * 0.25
+				pieces.append(b)
 		_:
 			# Leaf fiber.
 			BugParts.begin("res_fiber_%d" % biome)

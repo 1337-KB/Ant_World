@@ -325,6 +325,7 @@ func new_plant_body(x: float, z: float, burns: bool = true, burn_r: float = 2.5)
 	if burns:
 		body.set_meta("burn_r", burn_r)
 		Registry.add(body, "plants")   # fire can catch it
+	m.cover.check_plant(body, x, z)   # burnt or pulled up earlier? (ground_cover.gd)
 	return body
 
 func plant_mat(color: Color) -> StandardMaterial3D:
@@ -417,14 +418,15 @@ func add_acacia(x: float, z: float, rng: RandomNumberGenerator) -> void:
 			add_shrub(x + cos(ang) * d, z + sin(ang) * d, rng)
 
 # A low, dark green bush made of a few overlapping lumps. Decoration only: you walk through it.
-func add_shrub(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	if terrain.near_pool(x, z, 1.6) or near_obstacle(x, z, 1.5):
-		return
+func add_shrub(x: float, z: float, rng: RandomNumberGenerator, planted: bool = false) -> Node3D:
+	if not planted and (terrain.near_pool(x, z, 1.6) or near_obstacle(x, z, 1.5)):
+		return null
 	var root := Node3D.new()
 	m.stream.region_node(m.stream.region_key(x, z)).add_child(root)
 	root.global_position = Vector3(x, terrain.ground_height(x, z) - 0.3, z)
 	root.set_meta("burn_r", 2.2)
 	Registry.add(root, "plants")
+	m.cover.check_plant(root, x, z)
 	# The same leaf-card bush as the hedge bush in flora.gd, a little bigger or smaller and turned a random way.
 	var mi := MeshInstance3D.new()
 	mi.mesh = Flora.get_mesh(27)
@@ -438,6 +440,8 @@ func add_shrub(x: float, z: float, rng: RandomNumberGenerator) -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	fade_far(mi)
 	root.add_child(mi)
+	root.set_meta("seed_kind", "shrub")   # pulled up, it gives a bush seed (planting.gd)
+	return root
 
 static var shrub_mat: ShaderMaterial
 func shrub_material() -> ShaderMaterial:
@@ -787,6 +791,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["pickups"])
 	items.append(["lake"])
 	items.append(["relic"])
+	items.append(["pigment"])
 	items.append(["springs"])
 	items.append(["travel"])
 	items.append(["river"])
@@ -794,6 +799,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	for part in 6:
 		items.append(["creatures", part])   # one kind of creature per step, so no single step is long
 	items.append(["colony"])
+	items.append(["planted"])
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
@@ -830,6 +836,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_lake(job)
 		"relic":
 			region_relic(job)
+		"pigment":
+			Pigments.region(self, job)   # a rare patch of dye pigment: see pigments.gd
 		"springs":
 			region_springs(job)
 		"travel":
@@ -844,6 +852,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			spawn_pickup(int(item[1]))
 		"colony":
 			m.pop.region_colony(job)
+		"planted":
+			m.planting.region(job)   # what you planted here (planting.gd)
 
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
@@ -1064,6 +1074,7 @@ func build_grass(job: Dictionary) -> void:
 
 # Scenery rebuilt over ground you dug earlier must not float in the air.
 func recheck_dug_decor(decor: Dictionary) -> void:
+	m.cover.recheck_decor(decor)   # and ground you burnt or cleared stays bare (ground_cover.gd)
 	var rect: Rect2 = decor["rect"]
 	var c0 := m.stream.col_of(Vector3(rect.position.x, 0, rect.position.y))
 	var dug := false

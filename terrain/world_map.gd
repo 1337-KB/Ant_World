@@ -42,12 +42,14 @@ var queen_pos := Vector2.INF
 var mounds: Array = []         # {"pos": Vector2, "dead": bool}
 var trail := PackedVector2Array()   # your pheromone drops, as world (x, z)
 var lakes: Array = []          # {"pos": Vector2, "radius": float, "outline": PackedVector2Array}
+var outposts: Array = []       # world (x, z) of your outposts (outposts.gd)
 var cabins: Array = []         # world (x, z) of log cabins you have come near
 var farms: Array = []          # world (x, z) of corn fields you have come near
 var river_lines: Array = []    # PackedVector2Array of world (x, z) per river (terrain/streams.gd)
 var river_widths: Array = []   # PackedFloat32Array of half-widths, one per point
 var waterfalls: Array = []     # world (x, z) of river waterfalls you have come near
 var rafts: Array = []          # world (x, z) of leaf rafts you have seen
+var pigments: Array = []       # {"pos": Vector2, "kind": String} for dye stones you have come near (pigments.gd)
 var relics: Array = []         # {"pos": Vector2, "biome": int} for biome relics you have seen
 var bosses: Array = []         # {"pos": Vector2 (where you saw it), "name": String, "node": Node}
 const RELIC_NAMES := {1: "Desert rose", 2: "Amethyst geode", 3: "Ice crystals", 4: "Amber relic", 5: "Ammonite fossil"}
@@ -132,6 +134,12 @@ func note_farm(pos: Vector2) -> void:
 		if (f as Vector2).distance_to(pos) < 1.0:
 			return
 	farms.append(pos)
+
+func note_pigment(pos: Vector2, kind: String) -> void:
+	for p in pigments:
+		if (p["pos"] as Vector2).distance_to(pos) < 1.0:
+			return
+	pigments.append({"pos": pos, "kind": kind})
 
 func note_lake(pos: Vector2, radius: float, outline: PackedVector2Array) -> void:
 	for l in lakes:
@@ -435,6 +443,23 @@ func _draw() -> void:
 		MapIcons.bese_saka(self, fp, tr, rot, MapIcons.GOLD[2])
 		labels.append([1, fp + Vector2(tr + 4, 6), "Corn field", 16, Color(1.0, 0.92, 0.5)])
 
+	# Dye stones: small stamps in the pigment's own colour, with a drop of dye cut into them.
+	for pg in pigments:
+		var gp: Vector2 = to_screen.call(pg["pos"])
+		if not inside.call(gp):
+			continue
+		var c := Pigments.pickup_colour(pg["kind"])
+		var r := tr * 0.7
+		var ink := Color(1, 1, 1) if c.get_luminance() < 0.6 else Color(0.1, 0.08, 0.06)
+		MapIcons.token(self, gp, r, [c, c.darkened(0.6), ink], MapIcons.tilt_for(pg["pos"]))
+		var drop := PackedVector2Array([gp + Vector2(0, -0.6) * r])   # a teardrop: the point up, round below
+		for i in 11:
+			var a := deg_to_rad(-60.0 + 300.0 * float(i) / 10.0)
+			drop.append(gp + (Vector2(0, 0.12) + Vector2(cos(a), sin(a)) * 0.32) * r)
+		draw_colored_polygon(drop, ink)
+		if zoom_index == 0:
+			labels.append([2, gp + Vector2(r + 4, 5), String(Pigments.COLOUR_NAMES[pg["kind"]]).capitalize() + " dye", 14, c.lightened(0.3)])
+
 	# Spawn Point: Sankofa, go back and fetch it.
 	var sp: Vector2 = to_screen.call(start_pos)
 	if inside.call(sp):
@@ -442,6 +467,17 @@ func _draw() -> void:
 		MapIcons.sankofa(self, sp, tr * 1.15, -0.05, MapIcons.WINE[2])
 		MapIcons.seal(self, sp, tr * 1.15)
 		labels.append([0, sp + Vector2(tr + 8, tr + 12), "Spawn Point", 16, MapIcons.SEAL])
+
+	# Your outposts: Fihankra, the walled compound.
+	for op in outposts:
+		var opp: Vector2 = to_screen.call(op)
+		if not inside.call(opp):
+			continue
+		var orot := MapIcons.tilt_for(op)
+		MapIcons.token(self, opp, tr, MapIcons.WINE, orot)
+		MapIcons.fihankra(self, opp, tr, orot, MapIcons.WINE[2])
+		MapIcons.seal(self, opp, tr)
+		labels.append([1, opp + Vector2(tr + 6, 6), "Outpost", 16, MapIcons.SEAL])
 
 	# Your queen: Adinkrahene, chief of the symbols.
 	if queen_pos != Vector2.INF:

@@ -37,12 +37,14 @@ varying vec3 wpos;
 varying vec3 wnrm;
 varying flat float mat_id;
 varying vec4 fam;   // weights of the ground families: forest grass, dry grass, rock, sand (the rest is snow or earth)
+varying vec4 dye;   // sprayed dye (painting.gd): its colour, and how much of it there is
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	mat_id = floor(COLOR.a * 32.0 + 0.5);
 	fam = vec4(UV, UV2);
+	dye = CUSTOM0;
 }
 
 vec3 blend_weights(vec3 n) {
@@ -361,6 +363,15 @@ void fragment() {
 		float drift = smoothstep(0.42, 0.68, texture(grain, wpos.xz * 0.11 + 7.0).r * 0.65 + texture(grain, wpos.xz * 0.9).r * 0.35);
 		float fleck = 0.75 + 0.5 * texture(grain, wpos.xz * 3.1).r;
 		albedo = mix(albedo, wo * fleck, clamp(wt.a * drift * 1.4, 0.0, 0.9) * top);
+	}
+	if (dye.a > 0.004) {
+		// Sprayed dye soaks into the ground: it follows the grain of the surface, thin and speckled at the
+		// edge of a patch, deeper in the hollows of the texture.
+		float speck = texture(grain, wpos.xz * 1.7 + wpos.y * 0.9).r * 0.6 + texture(grain, wpos.zy * 3.1 + wpos.x * 0.7).r * 0.4;
+		float amt = smoothstep(0.05, 0.55, dye.a + (speck - 0.5) * 0.45);
+		vec3 tint = pow(dye.rgb, vec3(2.2)) * (0.8 + 0.35 * speck) * mix(1.0, 0.85, h);
+		albedo = mix(albedo, tint, amt * 0.92);
+		rough = mix(rough, 0.9, amt);
 	}
 	ALBEDO = albedo;
 	ROUGHNESS = rough;

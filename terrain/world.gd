@@ -4,6 +4,10 @@ extends RefCounted
 # Nothing below this height can be dug or smoothed, so the world has a floor.
 const BEDROCK_Y := -77
 
+# Ground was taken away somewhere in this box (by digging, a raid tunnel or smoothing). Moulded mud listens, so a
+# sculpture whose ground was dug out from under it can fall.
+signal carved(lo: Vector3, hi: Vector3)
+
 var chunks := {}
 var last_removed := 0.0   # volume of ground removed by the latest dig
 var last_added := 0.0     # volume of ground added by the latest fill
@@ -87,6 +91,7 @@ func dig_capsule(a: Vector3, b: Vector3, radius: float) -> Array[Vector3i]:
 	if not changed:
 		var empty: Array[Vector3i] = []
 		return empty
+	carved.emit(Vector3(lo), Vector3(hi))
 	return _chunks_touching(lo, hi)
 
 # Build up solid ground in a sphere (the opposite of digging). New ground is dirt.
@@ -113,6 +118,83 @@ func fill_sphere(center: Vector3, radius: float) -> Array[Vector3i]:
 					set_voxel(x, y, z, new_d, mat)
 					changed = true
 					last_added += clampf(new_d * 0.5 + 0.5, 0.0, 1.0) - clampf(old_d * 0.5 + 0.5, 0.0, 1.0)
+	if not changed:
+		var empty: Array[Vector3i] = []
+		return empty
+	return _chunks_touching(lo, hi)
+
+# Carve a shaped hole (see tunnel_shapes.gd): the shape's outline, at size r, laid across the direction `axis`
+# (the way you aim) with its top toward `up`, and pushed r deep each way along the axis. Digging a stroke of
+# these as you go makes a tunnel with that cross-section. Returns the chunks whose meshes need rebuilding;
+# last_removed is set as for dig_capsule.
+func dig_shape(center: Vector3, axis: Vector3, up: Vector3, r: float, shape: String) -> Array[Vector3i]:
+	var w := axis.normalized()
+	var u := up - w * up.dot(w)
+	if u.length() < 0.1:
+		var alt := Vector3.UP if absf(w.y) < 0.9 else Vector3.FORWARD
+		u = alt - w * alt.dot(w)
+	u = u.normalized()
+	var x := u.cross(w).normalized()
+	var pad := int(ceil(r * 1.6)) + 1
+	var c := Vector3i(floori(center.x), floori(center.y), floori(center.z))
+	var lo := c - Vector3i.ONE * pad
+	var hi := c + Vector3i.ONE * pad
+	var changed := false
+	last_removed = 0.0
+	for gx in range(lo.x, hi.x + 1):
+		for gy in range(lo.y, hi.y + 1):
+			if gy < BEDROCK_Y:
+				continue
+			for gz in range(lo.z, hi.z + 1):
+				var d := Vector3(gx, gy, gz) - center
+				var along := absf(d.dot(w)) - r
+				if along > 1.0:
+					continue
+				var flat := TunnelShapes.sdf(shape, d.dot(x), d.dot(u), r)
+				if flat > 1.0:
+					continue
+				var dist := maxf(flat, along)
+				var old_d := get_density(gx, gy, gz)
+				var new_d := maxf(minf(old_d, dist), -1.0)
+				if new_d < old_d:
+					var chunk := get_or_create_chunk(world_to_chunk(gx, gy, gz))
+					var l := world_to_local(gx, gy, gz)
+					chunk.set_density(l.x, l.y, l.z, new_d)
+					changed = true
+					last_removed += clampf(old_d * 0.5 + 0.5, 0.0, 1.0) - clampf(new_d * 0.5 + 0.5, 0.0, 1.0)
+	if not changed:
+		var empty: Array[Vector3i] = []
+		return empty
+	carved.emit(Vector3(lo), Vector3(hi))
+	return _chunks_touching(lo, hi)
+
+# Sprays dye (colour number id, or 0 to wash it off) on the ground's surface within radius of center: every
+# sample close to the surface, inside or out, so the colour shows wherever the surface passes. Returns the
+# chunks whose meshes need rebuilding.
+func paint_sphere(center: Vector3, radius: float, id: int) -> Array[Vector3i]:
+	var pad := int(ceil(radius)) + 1
+	var c := Vector3i(floori(center.x), floori(center.y), floori(center.z))
+	var lo := c - Vector3i.ONE * pad
+	var hi := c + Vector3i.ONE * pad
+	var changed := false
+	var r2 := radius * radius
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				if Vector3(x, y, z).distance_squared_to(center) > r2:
+					continue
+				var chunk := get_chunk(world_to_chunk(x, y, z))
+				if chunk == null:
+					continue
+				var l := world_to_local(x, y, z)
+				if absf(chunk.get_density(l.x, l.y, l.z)) > 1.0:
+					continue
+				var i := l.x + l.z * Chunk.SIZE + l.y * Chunk.SIZE * Chunk.SIZE
+				var old := 0 if chunk.paint.is_empty() else int(chunk.paint[i])
+				if old == id:
+					continue
+				chunk.set_paint(l.x, l.y, l.z, id)
+				changed = true
 	if not changed:
 		var empty: Array[Vector3i] = []
 		return empty
@@ -154,6 +236,8 @@ func smooth_sphere(center: Vector3, radius: float, strength: float = 0.5) -> Arr
 			continue
 		var l := world_to_local(pos.x, pos.y, pos.z)
 		chunk.set_density(l.x, l.y, l.z, edits[pos])
+	if not edits.is_empty():
+		carved.emit(Vector3(lo), Vector3(hi))
 	return _chunks_touching(lo, hi)
 
 # Every existing chunk whose mesh could change when samples in lo..hi change.

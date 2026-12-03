@@ -28,6 +28,8 @@ var glade_fn: Callable         # (x, z) -> how much of a meadow this is (0 to 1)
 var biome_fn: Callable         # (x, z) -> biome number
 var lake_fn: Callable          # (x, z) -> lake water level, or a huge negative number when not over a lake
 var mounds_fn: Callable        # (center, radius) -> mounds as {x, z, gh, R, H}
+var marks_fn: Callable         # (center, far, near) -> dye stones as [x, ground, z, colour] (pigments.gd)
+var marks_min := 0.0           # dye stones closer than this are left to the real ones
 var river_width := 17.0
 var river_level := 37.5
 
@@ -40,6 +42,7 @@ var colors_cache := {}
 var trees_node: MultiMeshInstance3D
 var bare_node: MultiMeshInstance3D
 var mounds_node: MultiMeshInstance3D
+var marks_node: MultiMeshInstance3D
 
 
 func _ready() -> void:
@@ -76,6 +79,15 @@ func _ready() -> void:
 	mounds_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mounds_node.extra_cull_margin = 2000.0
 	add_child(mounds_node)
+	# Dye stones, in their own bright colours, so a pigment patch can be spotted across the land.
+	var mark_mat := StandardMaterial3D.new()
+	mark_mat.vertex_color_use_as_albedo = true
+	mark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	marks_node = MultiMeshInstance3D.new()
+	marks_node.material_override = mark_mat
+	marks_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	marks_node.extra_cull_margin = 2000.0
+	add_child(marks_node)
 	# The triangles never change (the hole is always in the middle of the grid), so make them once.
 	var mid := float(n - 1) * 0.5
 	for r in n - 1:
@@ -268,3 +280,16 @@ func build_props(cen: Vector2, trees: Array) -> void:
 		var r: float = float(m["R"]) * 0.9     # a little inside the real mound, so the real one covers it up close
 		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(r, float(m["H"]) * 0.97, r)), Vector3(m["x"], float(m["gh"]) - 8.0, m["z"])))
 	mounds_node.multimesh = mm
+
+	var ks: Array = marks_fn.call(cen, radius, marks_min) if marks_fn.is_valid() else []
+	var km := MultiMesh.new()
+	km.transform_format = MultiMesh.TRANSFORM_3D
+	km.use_colors = true
+	km.mesh = lathe([Vector2(1.3, 0.0), Vector2(1.1, 0.5), Vector2(0.8, 0.92), Vector2(0.0, 1.0)], 6)
+	km.instance_count = ks.size()
+	for i in ks.size():
+		var k: Array = ks[i]
+		# A little bigger than the real stone, so it still shows as a speck far off.
+		km.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(1.4, Pigments.MARK_HEIGHT * 1.4, 1.4)), Vector3(k[0], float(k[1]) - sink * 0.5, k[2])))
+		km.set_instance_color(i, k[3])
+	marks_node.multimesh = km

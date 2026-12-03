@@ -156,7 +156,51 @@ func quick_lake_mesh(p: Dictionary, level: float) -> ArrayMesh:
 	out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return out_mesh
 
+const BUILD_SLICE_MS := 1.5   # a big lake's water is worked out a slice at a time, this long per frame, so it never hitches
+
+# All water builds share one slice of each frame (BUILD_SLICE_MS). Each call adds the time used since the last
+# one; once the frame's slice is spent, the build waits for a frame that still has room. Returns the new start time.
+var slice_frame := -1
+var slice_spent := 0.0
+func _spend(start: int) -> void:
+	if Engine.get_process_frames() != slice_frame:
+		slice_frame = Engine.get_process_frames()
+		slice_spent = 0.0
+	slice_spent += (Time.get_ticks_usec() - start) / 1000.0
+
+func slice_left() -> bool:
+	return Engine.get_process_frames() != slice_frame or slice_spent < BUILD_SLICE_MS
+
+func _yield_if_late(start: int) -> int:
+	_spend(start)
+	while slice_spent >= BUILD_SLICE_MS:
+		await get_tree().process_frame
+		if Engine.get_process_frames() != slice_frame:
+			slice_frame = Engine.get_process_frames()
+			slice_spent = 0.0
+	return Time.get_ticks_usec()
+
+# Rebuilds a body of water from the ground around it. Runs across several frames for big lakes; if it is asked
+# for again while already running, it simply runs once more when the current build finishes.
 func rebuild_water(p: Dictionary) -> void:
+	if p.get("rebuilding", false):
+		p["again"] = true
+		return
+	p["rebuilding"] = true
+	await _rebuild_water(p)
+	_spend(int(p.get("slice", Time.get_ticks_usec())))   # the last stretch of the build counts against this frame too
+	p["rebuilding"] = false
+	if p.get("again", false) and p.has("mesh"):
+		p["again"] = false
+		rebuild_water(p)
+
+func _rebuild_water(p: Dictionary) -> void:
+	var slice := Time.get_ticks_usec()
+	slice = await _yield_if_late(slice)   # waits here if other builds already used this frame's slice
+	p["slice"] = slice
+	var body0 = p.get("mesh")
+	if body0 == null or not is_instance_valid(body0):
+		return
 	p["dirty"] = false
 	var body: MeshInstance3D = p["mesh"]
 	var fill := float(p["stock"]) / float(p["stock_max"])
@@ -196,6 +240,9 @@ func rebuild_water(p: Dictionary) -> void:
 	while i < queue.size():
 		var c := queue[i]
 		i += 1
+		if i % 24 == 0:
+			slice = await _yield_if_late(slice)
+			p["slice"] = slice
 		for d in steps:
 			var n: Vector2i = c + d
 			if seen.has(n):
@@ -208,6 +255,8 @@ func rebuild_water(p: Dictionary) -> void:
 			if is_water_cell(n.x, n.y, level, support):
 				queue.append(n)
 
+	if not is_instance_valid(body) or p.get("mesh") != body:
+		return   # the water was put away while it was being built
 	if queue.is_empty():
 		body.mesh = null    # the floor was dug out, or the ground is not loaded yet
 		p["cells"] = {}
@@ -217,7 +266,12 @@ func rebuild_water(p: Dictionary) -> void:
 	# Find the ground under every wet cell, so the water can be drawn as a solid body.
 	var floors := {}
 	var y0 := floori(level)
+	var fi := 0
 	for c in queue:
+		fi += 1
+		if fi % 16 == 0:
+			slice = await _yield_if_late(slice)
+			p["slice"] = slice
 		var fl := floor_y
 		for k in range(0, support + 2):
 			var dd := world.get_density(c.x, y0 - k, c.y)
@@ -239,9 +293,16 @@ func rebuild_water(p: Dictionary) -> void:
 	# On a gently sloping beach the real waterline lies well past the last whole wet square, so keep
 	# spreading over squares where the ground is still just below the water line.
 	var front: Array[Vector2i] = queue.duplicate()
+	var tick := 0
 	for round_i in 6:
 		var next: Array[Vector2i] = []
+		slice = await _yield_if_late(slice)
+		p["slice"] = slice
 		for c in front:
+			tick += 1
+			if tick % 48 == 0:
+				slice = await _yield_if_late(slice)
+				p["slice"] = slice
 			for d in steps:
 				var nb2: Vector2i = c + d
 				if surface.has(nb2):
@@ -256,6 +317,10 @@ func rebuild_water(p: Dictionary) -> void:
 	# ground meets the water and never the straight edge of a square.
 	var ring := {}
 	for c in surface:
+		tick += 1
+		if tick % 96 == 0:
+			slice = await _yield_if_late(slice)
+			p["slice"] = slice
 		for dx in range(-1, 2):
 			for dz in range(-1, 2):
 				var nb3 := Vector2i(c.x + dx, c.y + dz)
@@ -268,6 +333,10 @@ func rebuild_water(p: Dictionary) -> void:
 	var norms := PackedVector3Array()
 	var idx := PackedInt32Array()
 	for c in surface:
+		tick += 1
+		if tick % 256 == 0:
+			slice = await _yield_if_late(slice)
+			p["slice"] = slice
 		var b0 := verts.size()
 		verts.append(Vector3(c.x - 0.5, level, c.y - 0.5))
 		verts.append(Vector3(c.x + 0.5, level, c.y - 0.5))
@@ -309,6 +378,8 @@ func rebuild_water(p: Dictionary) -> void:
 	arrays[Mesh.ARRAY_INDEX] = idx
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	if not is_instance_valid(body) or p.get("mesh") != body:
+		return   # the water was put away while it was being built
 	body.mesh = mesh
 
 func water_surface_at(pos: Vector3) -> float:
@@ -469,6 +540,8 @@ func stream(center: Vector3) -> void:
 		candidates = unbuilt_water + unbuilt_rivers
 	var water_built := 0
 	for p in candidates:
+		if not slice_left():
+			break   # water builds already used this frame's share
 		var seed_v: Vector2 = p["seed"]
 		var bound: Vector2 = p["bound"]
 		var is_lake: bool = p.get("lake", false)
@@ -477,6 +550,9 @@ func stream(center: Vector3) -> void:
 			continue
 		if is_lake:
 			add_water_body(p)   # drawn at once from its shape, refined when the ground arrives
+			water_built += 1
+			if water_built >= 1:
+				break   # one lake per update: building a big lake's water takes a while, so they are spread out
 			continue
 		if p.get("kind", "") == "pocket" and int(m.stream.col_deep_from.get(m.stream.col_of(Vector3(seed_v.x, 0, seed_v.y)), Main.CY_MIN)) > Main.CY_MIN:
 			continue   # the deep ground around an underground pool is not generated yet

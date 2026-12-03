@@ -473,7 +473,9 @@ const HEAP_COLOURS := {
 	"sugar": Color(0.96, 0.9, 0.7), "pebble": Color(0.6, 0.58, 0.55), "fiber": Color(0.4, 0.58, 0.25),
 	"soil": Color(0.36, 0.25, 0.15), "silk": Color(0.95, 0.95, 0.95), "resin": Color(0.85, 0.5, 0.12),
 	"crystal": Color(0.7, 0.62, 1.0), "glow": Color(0.8, 1.0, 0.4), "shell": Color(0.95, 0.85, 0.85),
-	"relic": Color(1.0, 0.8, 0.35),
+	"berry": Color(0.42, 0.06, 0.46), "petal": Color(1.0, 0.86, 0.0), "ochre": Color(0.86, 0.22, 0.06), "woad": Color(0.14, 0.3, 0.72),
+	"chalk": Color(0.96, 0.96, 0.94), "charcoal": Color(0.12, 0.11, 0.11), "henna": Color(0.95, 0.5, 0.08),
+	"ash": Color(0.55, 0.53, 0.5), "relic": Color(1.0, 0.8, 0.35),
 }
 
 # Sets the crate's heap: fill 0 to 1, coloured like what there is most of.

@@ -59,7 +59,7 @@ static func warm(kinds: Array) -> void:
 			list.append(make_variant(str(kind), rng, Color.WHITE))
 		cache[key] = list
 
-static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> void:
+static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> Node3D:
 	var key := kind + leaf.to_html()
 	var list: Array = cache.get(key, [])
 	var v: Dictionary
@@ -92,7 +92,7 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		c.fade_far(mi)
 		body.add_child(mi)
 	if v.get("no_collide", false):
-		return   # knee-high scrub: you walk through it
+		return body   # knee-high scrub: you walk through it
 	for pair: Array in v["shapes"]:
 		var cs := CollisionShape3D.new()
 		cs.shape = pair[0]
@@ -103,6 +103,7 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 	tcs.position = v["trunk_pos"]
 	body.add_child(tcs)
 	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4))})
+	return body
 
 # Turn the finished wood and leaves into shareable resources.
 static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, shapes: Array, radial: bool = false) -> Dictionary:

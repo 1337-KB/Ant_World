@@ -97,6 +97,9 @@ func die() -> void:
 		return
 	dead = true
 	climbing = false   # a spider that dies up a tree falls out of it
+	# Far from you, a creature's whole region is asleep (not processed), which froze it mid-death until you came
+	# close. It now finishes dying on its own, wherever it is.
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	Registry.remove(self, "creatures")   # can't be hit or counted any more
 	died.emit(self)
 

@@ -3,6 +3,7 @@ extends CharacterBody3D
 
 signal deposit_requested
 signal died
+signal plate_broke   # a shell plate wore out and fell off
 
 const BODY_SCALE := 0.65     # overall ant size. Lower = smaller ant (1.0 was the old size)
 const SPEED := 6.0
@@ -51,6 +52,7 @@ const ROLES := [
 ]
 const ARMOR_MAX := 3            # pearl shell plates you can wear
 const ARMOR_REDUCTION := 0.12   # damage each plate takes off every hit
+const PLATE_LIFE := 60.0        # damage a plate can take before it cracks and falls off (the outermost plate wears first)
 const WADE_SLOW := 0.6       # walking speed in water, as a fraction of normal
 const SWIM_SPEED := 3.6      # swimming speed
 const FLOAT_DEPTH := 0.35    # how far under the surface the body rests when you just float
@@ -74,6 +76,7 @@ var look_yaw := 0.0          # mouse turning waiting to be applied
 var look_pitch := 0.0        # mouse tilting waiting to be applied
 var key_turn := 0.0          # current A/D turning speed
 var spawn_point := Vector3(0, 70, 0)   # where you respawn (the queen, once placed)
+var pick_spawn: Callable   # (where you fell) -> where to wake up: the queen or the nearest outpost (outposts.gd)
 var health := MAX_HEALTH
 var role := 0                  # 0 = worker, 1 = soldier
 var max_health := MAX_HEALTH
@@ -93,7 +96,8 @@ var dash_key_down := false
 signal dashed(forward: bool)
 signal dash_hit_creature(c: Node)
 var body_mat: StandardMaterial3D
-var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn pearly when shell armor is worn
+var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn to metal when shell armor is worn
+var sleeve_mat: StandardMaterial3D   # the middle of each leg (femur and tibia), armoured like sleeves
 var soldier_parts: Node3D
 var terrain_speed := 1.0       # set by the biome: cold and mud slow the ant
 var trail_boost := 1.0         # set by your pheromone trail: walking a trail is faster (pheromone.gd)
@@ -123,6 +127,7 @@ var has_queen := false   # set by main every frame
 var water_surface: Callable   # (position) -> water level there, or a very low number if not in water. Set by main.
 var swimming := false
 var armor := 0               # pearl shell plates worn (crafted from shells)
+var armor_wear := 0.0        # damage the outermost plate has taken so far (it breaks at PLATE_LIFE)
 var acid := ACID_MAX          # fuel for the acid spray
 var acid_locked := false      # true after running dry, until it refills a bit
 var energy := ENERGY_MAX      # sprint energy
@@ -139,7 +144,9 @@ var focus_time := 0.0
 var webbed_time := 0.0          # stuck in web (a boss spider's shot): cannot walk, jump or dash
 var web_cocoon: MeshInstance3D
 var controls_locked := false   # true while a menu is open: no walking, jumping, or depositing
-var inventory := {"sugar": 0, "pebble": 0, "fiber": 0, "glow": 0, "silk": 0, "resin": 0, "crystal": 0, "relic": 0, "shell": 0}
+var inventory := {"sugar": 0, "pebble": 0, "fiber": 0, "glow": 0, "silk": 0, "resin": 0, "crystal": 0, "relic": 0, "shell": 0,
+	"berry": 0, "petal": 0, "ochre": 0, "woad": 0, "chalk": 0, "charcoal": 0, "henna": 0,   # those seven are dye pigments
+	"ash": 0}   # wood ash from burnt-out fires, which feeds a garden bed (farm.gd)
 var soil := 0.0              # filled by digging
 var water := 0.0             # filled by drinking at pools
 var poison_time := 0.0        # seconds of poison left. Eating sugar cures it.
@@ -213,6 +220,7 @@ func build_model() -> void:
 	# The body: a dark brown carpenter-ant worker with jointed legs that step by inverse kinematics.
 	body_mat = model.body_mat
 	thorax_mat = model.thorax_mat
+	sleeve_mat = model.sleeve_mat
 
 	# The load carried on the abdomen. Grows with how full your inventory is.
 	load_mat = StandardMaterial3D.new()
@@ -763,11 +771,21 @@ func take_damage(amount: float) -> void:
 	if invuln > 0.0:
 		return   # dodging
 	health -= amount * (1.0 - ARMOR_REDUCTION * float(armor))
+	if armor > 0:
+		# The plates take the hit too, and wear out: one breaks after PLATE_LIFE damage, then the next starts wearing.
+		armor_wear += amount
+		while armor > 0 and armor_wear >= PLATE_LIFE:
+			armor_wear -= PLATE_LIFE
+			armor -= 1
+			show_armor()
+			plate_broke.emit()
+		if armor == 0:
+			armor_wear = 0.0
 	if health <= 0.0:
-		died.emit()
 		respawn()
+		died.emit()   # after respawning, so the message can say where you woke
 
-# Wears one more pearl plate. Worn armor shows as the thorax turning pearly pink: the more plates, the paler and shinier.
+# Wears one more shell plate. Worn armour shows as steel on the thorax and the leg sleeves: the more plates, the shinier.
 func add_armor() -> void:
 	if armor >= ARMOR_MAX:
 		return
@@ -777,23 +795,37 @@ func add_armor() -> void:
 func show_armor() -> void:
 	update_thorax()
 
+# Armour turns the thorax and the middle of each leg (the femur and tibia, like sleeves) to polished steel.
+# Each plate you wear makes the metal brighter and shinier.
+const ARMOR_METAL := Color(0.66, 0.68, 0.72)
+
 func update_thorax() -> void:
 	if thorax_mat == null:
 		return
-	var base: Color = body_mat.albedo_color
+	for mat: StandardMaterial3D in [thorax_mat, sleeve_mat]:
+		if mat != null:
+			armor_look(mat)
+
+func armor_look(mat: StandardMaterial3D) -> void:
 	var k := float(armor) / float(ARMOR_MAX)
+	mat.emission_enabled = false
 	if armor <= 0:
-		thorax_mat.albedo_color = base
-		thorax_mat.metallic = body_mat.metallic
-		thorax_mat.roughness = body_mat.roughness
-		thorax_mat.emission_enabled = false
+		mat.albedo_color = body_mat.albedo_color
+		mat.vertex_color_use_as_albedo = body_mat.vertex_color_use_as_albedo
+		mat.metallic = body_mat.metallic
+		mat.roughness = body_mat.roughness
+		mat.metallic_specular = body_mat.metallic_specular
+		mat.rim = body_mat.rim
+		mat.backlight_enabled = body_mat.backlight_enabled
 		return
-	thorax_mat.albedo_color = base.lerp(Color(0.95, 0.78, 0.86), 0.45 + 0.45 * k)
-	thorax_mat.metallic = 0.35
-	thorax_mat.roughness = 0.22
-	thorax_mat.emission_enabled = true
-	thorax_mat.emission = Color(0.55, 0.32, 0.42)
-	thorax_mat.emission_energy_multiplier = 0.25 + 0.3 * k
+	# One even metal colour (not the body's painted browns), keeping the pitted surface for texture.
+	mat.vertex_color_use_as_albedo = false
+	mat.albedo_color = ARMOR_METAL.darkened(0.18 * (1.0 - k))
+	mat.metallic = lerpf(0.7, 0.85, k)
+	mat.roughness = lerpf(0.42, 0.26, k)
+	mat.metallic_specular = 0.7
+	mat.rim = 0.35   # a bright edge, so the metal still reads in dark tunnels with nothing to reflect
+	mat.backlight_enabled = false
 
 func apply_poison(seconds: float, dps: float) -> void:
 	poison_time = maxf(poison_time, seconds)
@@ -837,7 +869,7 @@ func respawn() -> void:
 	poison_time = 0.0
 	poison_dps = 0.0
 	momentum = 0.0
-	global_position = spawn_point
+	global_position = pick_spawn.call(global_position) if pick_spawn.is_valid() else spawn_point
 	basis = Basis.IDENTITY
 	velocity = Vector3.ZERO
 	flung = false
