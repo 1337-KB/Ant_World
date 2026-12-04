@@ -364,6 +364,9 @@ func _ready() -> void:
 	hiding = Hiding.new()
 	hiding.setup(self, ant)
 	add_child(hiding)
+	var rustle = preload("res://managers/bush_rustle.gd").new()   # leaves rustling as you push through bushes
+	rustle.setup(self, ant)
+	add_child(rustle)
 	sky_life = SkyLife.new()
 	add_child(sky_life)
 	# The detailed ground only reaches about 210 units. Past that, a medium-detail picture (grid of 8)

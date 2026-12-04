@@ -41,19 +41,13 @@ func make_boss(title: String, scale_to: float, health_mult: float, damage: float
 	nocturnal = false   # bosses are out day and night
 	diurnal = false
 	boss_name = title
-	size = scale_to
 	max_health *= health_mult
 	health = max_health
 	damage_mult = damage
-	var br = get("body_root")
-	if br is Node3D:
-		(br as Node3D).scale = Vector3.ONE * size
 	if hit_radius <= 0.0:
 		hit_radius = 1.3
 		hit_offset = Vector3(0, 0.9, 0)
-	hit_radius *= size
-	hit_offset *= size
-	bar_height *= size
+	resize(size * scale_to)   # a boss is this many times its kind's usual size
 	if hue_shift != 0.0:
 		tint_boss(self, hue_shift, {})
 
@@ -63,6 +57,17 @@ func hit_center() -> Vector3:
 func _ready() -> void:
 	Registry.add(self, "creatures")
 	health = max_health
+
+# Grows (or shrinks) the creature to a new size, with its body, hit zone and health bar.
+func resize(to: float) -> void:
+	var k := to / size
+	size = to
+	var br = get("body_root")
+	if br is Node3D:
+		(br as Node3D).scale = Vector3.ONE * size
+	hit_radius *= k
+	hit_offset *= k
+	bar_height *= k
 
 func set_active(value: bool) -> void:
 	active = value
@@ -514,6 +519,42 @@ func water_float(delta: float) -> bool:
 	if g > surf - body * 0.8:
 		floating = false
 	return true
+
+# Spiders, beetles, centipedes and termites keep out of deep water: they stop at the edge (so
+# swimming away is a real escape) and go round lakes and rivers. One that ends up in the water
+# anyway (knocked in, or the ground dug out under it) paddles toward the shore and nowhere else.
+
+# How deep the water is over the ground at (x, z), or 0 where it is dry.
+func water_depth_at(x: float, z: float) -> float:
+	if ant == null or not ant.water_surface.is_valid() or not ground_at.is_valid():
+		return 0.0
+	var g: float = ground_at.call(x, z)
+	var surf: float = ant.water_surface.call(Vector3(x, g + 0.05, z))
+	if surf < -1.0e8:
+		return 0.0
+	return maxf(0.0, surf - g)
+
+# True if walking this way would take it into water deeper than it can wade.
+func water_blocks(dir: Vector3, length: float) -> bool:
+	if not ground_at.is_valid():
+		return false
+	if global_position.y < float(ground_at.call(global_position.x, global_position.z)) - 2.0:
+		return false   # down in a tunnel: the water above does not matter
+	var p := global_position + dir * length
+	var deep := water_depth_at(p.x, p.z)
+	if floating:
+		return deep > water_depth_at(global_position.x, global_position.z) + 0.05   # only toward shallower water
+	return deep > 0.5 * maxf(size, 1.0)
+
+# A wander spot on dry ground near home (a few tries, then home itself).
+func dry_spot(near: Vector3, r_min: float, r_max: float) -> Vector3:
+	for i in 6:
+		var a := randf() * TAU
+		var r := randf_range(r_min, r_max)
+		var p := near + Vector3(cos(a) * r, 0, sin(a) * r)
+		if water_depth_at(p.x, p.z) < 0.3:
+			return p
+	return near
 
 var up := Vector3.UP
 var forward := Vector3.FORWARD

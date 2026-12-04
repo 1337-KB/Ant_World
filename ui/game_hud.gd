@@ -442,14 +442,26 @@ func setup_hud() -> void:
 	eat_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	eat_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(eat_root)
-	eat_bar = make_bar(eat_root, Color(1.0, 0.85, 0.3), Ant.EAT_TIME)
+	# Eating: a thin golden line under the crosshair that fills as you chew. No words.
+	eat_bar = ProgressBar.new()
+	eat_bar.max_value = Ant.EAT_TIME
+	eat_bar.show_percentage = false
+	eat_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var eat_fill := StyleBoxFlat.new()
+	eat_fill.bg_color = Color(1.0, 0.85, 0.3, 0.95)
+	eat_fill.set_corner_radius_all(2)
+	var eat_back := StyleBoxFlat.new()
+	eat_back.bg_color = Color(0, 0, 0, 0.35)
+	eat_back.set_corner_radius_all(2)
+	eat_bar.add_theme_stylebox_override("fill", eat_fill)
+	eat_bar.add_theme_stylebox_override("background", eat_back)
+	eat_bar.custom_minimum_size = Vector2(110, 4)
 	eat_bar.set_anchors_preset(Control.PRESET_CENTER)
-	eat_bar.offset_left = -110.0
-	eat_bar.offset_right = 110.0
-	eat_bar.offset_top = 60.0
-	eat_bar.offset_bottom = 84.0
-	eat_bar.custom_minimum_size = Vector2(220, 24)
-	(eat_bar.get_child(0) as Label).text = "Eating sugar..."
+	eat_bar.offset_left = -55.0
+	eat_bar.offset_right = 55.0
+	eat_bar.offset_top = 124.0
+	eat_bar.offset_bottom = 128.0
+	eat_root.add_child(eat_bar)
 	eat_bar.visible = false
 	flash_rect = ColorRect.new()
 	flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)

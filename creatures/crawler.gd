@@ -132,6 +132,8 @@ func pick_target() -> void:
 	var a := randf() * TAU
 	var r := randf_range(wander_min, wander_radius)
 	target = home + Vector3(cos(a) * r, 0, sin(a) * r)
+	if water_depth_at(target.x, target.z) > 0.3:
+		target = dry_spot(home, wander_min, wander_radius)
 
 func face(dir: Vector3) -> void:
 	var flat := dir - up * dir.dot(up)
@@ -188,6 +190,8 @@ func cast(from: Vector3, to: Vector3) -> Dictionary:
 # A narrow check (middle ray only) is the fallback when the wide check finds no way through.
 func blocked(dir: Vector3, length: float, narrow: bool = false) -> bool:
 	var r := (reach_radius if reach_radius > 0.0 else body_radius) * size
+	if not ghost and water_blocks(dir, length + r):
+		return true   # deep water: it will not walk in
 	var from := global_position + up * (0.8 * maxf(size, 1.0))
 	var offsets := [0.0] if narrow else [0.0, -r * 0.5, r * 0.5, -r * 0.95, r * 0.95]
 	var side := dir.cross(up).normalized()

@@ -18,7 +18,10 @@ const STALK_RADIUS := 12.0     # how wide it circles above you
 const STALK_HEIGHT := 9.0      # how high above you it circles
 const TELL_TIME := 1.2         # how long it hovers and marks you before the dive
 const DIVE_SPEED := 26.0
-const DIVE_RADIUS := 2.4       # a dive hits you if you are this close when it passes
+const DIVE_RADIUS := 3.0       # a dive hits you if you are this close when it passes
+# A green darner is about 6 ant lengths long with a 9 ant-length wingspan: GROW scales the model
+# (built at about half that) up to it.
+const GROW := 1.8
 const DIVE_DAMAGE := 18.0
 const RECOVER_TIME := 1.5
 const CRASH_TIME := 2.6
@@ -45,9 +48,9 @@ var model: DragonflyModel
 func _ready() -> void:
 	max_health = 45.0
 	solid = false                # flyers pass through others
-	hit_radius = 2.2             # a fast flyer is hit anywhere close to its middle
-	bar_height = 2.2
-	bar_scale = 1.2
+	hit_radius = 2.2 * 1.5       # a fast flyer is hit anywhere close to its middle
+	bar_height = 2.2 * GROW
+	bar_scale = 1.5
 	super()
 	diurnal = true
 	# Regions far from you are switched off to save work (streaming.gd), but a dragonfly is up in the sky where you can
@@ -96,6 +99,7 @@ func make_mat(color: Color, rough: float, metal: float = 0.0) -> StandardMateria
 func build_model() -> void:
 	# A common green darner (see models/dragonfly_model.gd). This script flaps its four wing pivots.
 	model = DragonflyModel.new()
+	model.scale = Vector3.ONE * GROW
 	add_child(model)
 	wings = model.wings
 
@@ -207,12 +211,12 @@ func dive(delta: float) -> void:
 	set_ring(dive_to, DIVE_RADIUS + 0.4, true)
 	vel = dive_dir * DIVE_SPEED
 	var step := vel * delta
-	var hit := cast(global_position, global_position + step + dive_dir * 0.8)
+	var hit := cast(global_position, global_position + step + dive_dir * 0.8 * GROW)
 	if not hit.is_empty():
 		var hp: Vector3 = hit["position"]
 		var n: Vector3 = hit["normal"]
 		if hp.distance_to(ant.global_position) < 3.5 or n.y > 0.5:
-			global_position = hp + n * 0.5   # reached you, or the ground: the dive is over
+			global_position = hp + n * 0.5 * GROW   # reached you, or the ground: the dive is over
 			check_dive_hit()
 			end_dive()
 		else:
@@ -253,7 +257,7 @@ func crash() -> void:
 	cd = randf_range(5.0, 8.0)
 
 func crash_fall(delta: float) -> void:
-	var floor_y := ground_y(global_position) + 0.6
+	var floor_y := ground_y(global_position) + 0.6 * GROW
 	if global_position.y > floor_y + 0.05:
 		vel.y -= 35.0 * delta
 		global_position.y = maxf(floor_y, global_position.y + vel.y * delta)
@@ -273,7 +277,7 @@ func fly(want: Vector3, accel: float, delta: float, avoid: bool) -> void:
 		return
 	var step := vel * delta
 	if avoid:
-		var hit := cast(global_position, global_position + step + vel.normalized() * 2.0)
+		var hit := cast(global_position, global_position + step + vel.normalized() * 2.0 * GROW)
 		if not hit.is_empty():
 			var n: Vector3 = hit["normal"]
 			vel = vel.slide(n)
@@ -283,7 +287,7 @@ func fly(want: Vector3, accel: float, delta: float, avoid: bool) -> void:
 	var p := global_position
 	p.x = clampf(p.x, -FIELD_LIMIT, FIELD_LIMIT)
 	p.z = clampf(p.z, -FIELD_LIMIT, FIELD_LIMIT)
-	p.y = maxf(p.y, ground_y(p) + 1.2)
+	p.y = maxf(p.y, ground_y(p) + 1.2 * GROW)
 	global_position = p
 	if vel.length() > 1.5:
 		face(vel, delta)

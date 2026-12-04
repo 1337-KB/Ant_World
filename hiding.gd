@@ -54,7 +54,8 @@ func _process(delta: float) -> void:
 	ant.hidden = now_hidden
 
 # Is this point inside any bush? Looks at the single plants first, then the batches of bushes.
-func is_inside_bush(p: Vector3) -> bool:
+# frac: how far toward the middle counts (INSIDE_FRACTION to hide; about 1 just to be touching it).
+func is_inside_bush(p: Vector3, frac: float = INSIDE_FRACTION) -> bool:
 	for b in Registry.of("bushes"):
 		if not is_instance_valid(b):
 			continue   # already freed: check before casting, or Godot reports a cast of a freed object
@@ -66,7 +67,7 @@ func is_inside_bush(p: Vector3) -> bool:
 			if leaf != null and not leaf.visible:
 				continue   # burned away
 		var r := float(root.get_meta("bush_r", 1.5))
-		if covers(root.global_position, r, p):
+		if covers(root.global_position, r, p, frac):
 			return true
 	var flat := Vector2(p.x, p.z)
 	for d in m.stream.decor_sets:
@@ -90,14 +91,14 @@ func is_inside_bush(p: Vector3) -> bool:
 			if absf(bp.x - p.x) > 3.5 or absf(bp.z - p.z) > 3.5:
 				continue
 			var sc := mm.get_instance_transform(i).basis.get_scale().x
-			if covers(bp, base_r * sc, p):
+			if covers(bp, base_r * sc, p, frac):
 				return true
 	return false
 
-func covers(centre: Vector3, radius: float, p: Vector3) -> bool:
+func covers(centre: Vector3, radius: float, p: Vector3, frac: float = INSIDE_FRACTION) -> bool:
 	var dx := p.x - centre.x
 	var dz := p.z - centre.z
-	if dx * dx + dz * dz > radius * INSIDE_FRACTION * radius * INSIDE_FRACTION:
+	if dx * dx + dz * dz > radius * frac * radius * frac:
 		return false
 	var dy := p.y - centre.y
 	return dy > -1.0 and dy < BUSH_HEIGHT * maxf(1.0, radius * 0.6)

@@ -18,7 +18,9 @@ const FAST_FROM := 5.0         # below this speed nothing changes (walking speed
 const FAST_AT := 22.0          # at this speed every effect is at full strength
 const BOB_HEIGHT := 0.035      # how far the camera bobs while walking (more when sprinting)
 const BOB_STEP := 1.15         # bob cycles per unit walked
-const WIND_VOLUME := 0.32      # loudest the wind gets
+const WIND_VOLUME := 0.15      # wind strength at full speed (the scale the code works in)
+const WIND_DB := -14.0         # how loud the recording plays at full strength: raise toward 0 for louder
+const SPRINT_WIND := 0.7       # how strong the wind is on a plain sprint (1 = full speed)
 const MIX_RATE := 22050.0
 
 # Dust colour by biome: forest, desert, highlands, tundra, swamp, savanna, plains.
@@ -41,12 +43,6 @@ var dust: CPUParticles3D
 var streaks: CPUParticles3D
 var blades: CPUParticles3D
 var wind: AudioStreamPlayer
-var wind_play: AudioStreamGeneratorPlayback
-var noise_lp := 0.0            # the wind noise, low-passed
-var noise_lp2 := 0.0
-var gust := 0.0
-var gust_t := 0.0
-var wind_amp := 0.0
 
 func setup(main: Main) -> void:
 	m = main
@@ -273,39 +269,40 @@ func make_blades() -> CPUParticles3D:
 	return s
 
 # ---- Wind ----
+# A real recording: put a wind loop at res://audio/wind.ogg (or .wav). It plays only while you
+# sprint, fading in and out, a little louder and higher the faster you go. No file, no wind.
+
+const WIND_FILES := ["res://audio/wind.ogg", "res://audio/wind.wav"]
+var wind_level := 0.0
 
 func make_wind() -> void:
-	var gen := AudioStreamGenerator.new()
-	gen.mix_rate = MIX_RATE
-	gen.buffer_length = 0.2
-	wind = AudioStreamPlayer.new()
-	wind.stream = gen
-	wind.volume_db = 0.0
-	add_child(wind)
-	wind.play()
-	wind_play = wind.get_stream_playback() as AudioStreamGeneratorPlayback
+	for path in WIND_FILES:
+		if ResourceLoader.exists(path):
+			var stream: AudioStream = load(path)
+			if stream is AudioStreamOggVorbis:
+				(stream as AudioStreamOggVorbis).loop = true
+			elif stream is AudioStreamWAV:
+				(stream as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+				(stream as AudioStreamWAV).loop_end = int((stream as AudioStreamWAV).get_length() * (stream as AudioStreamWAV).mix_rate)
+			wind = AudioStreamPlayer.new()
+			wind.stream = stream
+			wind.volume_db = -80.0
+			add_child(wind)
+			return
 
-# Filtered noise: low and soft when slow, louder and brighter as you speed up, with slow gusts.
 func update_wind(delta: float, open: float, grounded: bool) -> void:
-	if wind_play == null:
+	if wind == null:
 		return
 	var air := 1.0 if not grounded else 0.75
-	var target := WIND_VOLUME * pow(fast, 1.4) * air * lerpf(0.25, 1.0, open)
-	gust_t += delta
-	var n := wind_play.get_frames_available()
-	if n <= 0:
+	# A plain sprint (about 10) is slow on the speed scale, so it counts as at least SPRINT_WIND.
+	var s := maxf(fast, SPRINT_WIND)
+	var target := WIND_VOLUME * pow(s, 1.4) * air * lerpf(0.25, 1.0, open) if ant.sprinting else 0.0
+	wind_level = move_toward(wind_level, target, delta * 0.6)   # about a quarter second to fade
+	if wind_level <= 0.001:
+		if wind.playing:
+			wind.stop()
 		return
-	var cutoff := lerpf(180.0, 1500.0, fast)
-	var a := 1.0 - exp(-TAU * cutoff / MIX_RATE)
-	var buf := PackedVector2Array()
-	buf.resize(n)
-	var step := 1.0 / MIX_RATE
-	for i in n:
-		wind_amp += (target - wind_amp) * 0.0004
-		gust = 0.7 + 0.3 * sin(gust_t * 1.3 + float(i) * step * 1.3) * sin(gust_t * 0.37)
-		var w := randf() * 2.0 - 1.0
-		noise_lp += (w - noise_lp) * a
-		noise_lp2 += (noise_lp - noise_lp2) * a
-		var s := noise_lp2 * 3.0 * wind_amp * gust
-		buf[i] = Vector2(s, s * 0.92)
-	wind_play.push_buffer(buf)
+	if not wind.playing:
+		wind.play(randf() * maxf(0.0, wind.stream.get_length() - 1.0))   # a new place in the loop each time
+	wind.volume_db = linear_to_db(wind_level / WIND_VOLUME) + WIND_DB
+	wind.pitch_scale = lerpf(0.92, 1.12, s)

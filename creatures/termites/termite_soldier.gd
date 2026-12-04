@@ -10,7 +10,7 @@ extends Crawler
 enum State { GUARD, CHASE, ATTACK, RETURN }
 
 const SIGHT_RANGE := 14.0
-const ATTACK_RANGE := 2.4
+const ATTACK_RANGE := 1.7
 const DAMAGE := 8.0
 const BITE_INTERVAL := 1.1
 const CHASE_SPEED := 5.2
@@ -29,6 +29,8 @@ var last_pos := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 70.0
+	body_radius = 0.5
+	bar_height = 1.3
 	wander_speed = 1.8
 	wander_radius = 4.0
 	super()
@@ -46,7 +48,7 @@ func on_hurt() -> void:
 	if state == State.GUARD or state == State.RETURN:
 		state = State.CHASE
 
-const MODEL_SCALE := 1.55   # the termite body (see termite_model.gd) at this size is about 3.5 units long with its jaws
+const MODEL_SCALE := 0.9   # the termite body (see termite_model.gd) at this size is about 2 units long with its jaws, a little bigger than your ant
 
 func build_model() -> void:
 	body_root = Node3D.new()

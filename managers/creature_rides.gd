@@ -76,7 +76,7 @@ func nearest_rideable() -> Creature:
 		var c := node as Creature
 		if not rideable(c):
 			continue
-		var reach := REACH + (1.5 * c.size if c is Beetle else 1.5)
+		var reach := REACH + (1.5 * c.size if c is Beetle else 1.5 * Dragonfly.GROW)
 		var d := c.global_position.distance_to(here)
 		if d < reach and d < best_d:
 			best_d = d
@@ -182,7 +182,7 @@ func _process(delta: float) -> void:
 		if above > FLY_CEILING:
 			up = minf(up, -2.0)
 		c.ride_climb = up + shake * 6.0   # bucking: it lurches up and down
-		var seat2 := d.global_position + d.global_transform.basis.y * 0.55 + d.global_transform.basis.z * 0.25
+		var seat2 := d.global_position + d.global_transform.basis.y * (0.55 * Dragonfly.GROW) + d.global_transform.basis.z * (0.25 * Dragonfly.GROW)
 		ant.global_position = seat2
 		# A roll you can see while it tries to shake you off.
 		d.basis = d.basis.rotated(d.basis.z.normalized(), shake * 0.35 * delta * 10.0).orthonormalized()

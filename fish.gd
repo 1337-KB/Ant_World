@@ -7,12 +7,15 @@ extends Creature
 # reach you, though a hunting fish will circle underneath and wait.
 # Passive fish drop sugar. Aggressive ones drop pearl shells.
 
-const PASSIVE_SPEED := 1.8
-const FLEE_SPEED := 6.5
+# Fish are true to life next to the ant: a sunfish is 8 to 12 ant lengths long, big enough to
+# swallow you. GROW scales the model (built at about one ant length) up to that.
+const GROW := 5.0
+const PASSIVE_SPEED := 3.2
+const FLEE_SPEED := 9.0
 const HUNT_SIGHT := 18.0        # how far an aggressive fish notices a swimmer
 const HUNT_LOSE := 30.0
-const HUNT_SPEED := 6.8
-const BITE_RANGE := 1.5
+const HUNT_SPEED := 7.6
+const BITE_RANGE := 1.5         # past the front of its mouth (see bite_reach)
 const BITE_DAMAGE := 7.0
 const BITE_COOLDOWN := 1.1
 const LURK_RANGE := 12.0        # a hunter circles under you this close when you are out of the water
@@ -38,10 +41,10 @@ var tail_rate := 6.0
 func _ready() -> void:
 	max_health = 40.0 if aggressive else 16.0
 	solid = false
-	fish_size = randf_range(0.8, 1.3) if not aggressive else randf_range(1.2, 1.5)
+	fish_size = (randf_range(0.8, 1.3) if not aggressive else randf_range(1.2, 1.5)) * GROW
 	species = randi() % 3
 	hit_radius = 0.9 * fish_size
-	bar_height = 1.0
+	bar_height = 0.55 * fish_size
 	super()
 	build_model()
 	pick_target()
@@ -101,16 +104,25 @@ func floor_at(x: float, z: float) -> float:
 
 # The deepest and shallowest this fish will swim at a spot, or an empty array when it is too shallow.
 func band(x: float, z: float) -> Array:
-	var lo := floor_at(x, z) + 0.55
-	var hi := level() - 0.7
+	var half := half_height()
+	var lo := floor_at(x, z) + 0.3 + half
+	var hi := level() - 0.4 - half
 	if hi - lo < 0.4:
 		return []
 	return [lo, hi]
 
+# Half the fish's body height, so it keeps off the lake bed and below the surface.
+func half_height() -> float:
+	return 0.28 * fish_size
+
+# How close the ant must be to the fish's middle for a bite: half its length plus a snap.
+func bite_reach() -> float:
+	return 0.95 * fish_size + BITE_RANGE
+
 func pick_target() -> void:
 	for i in 8:
 		var a := randf() * TAU
-		var r := randf_range(3.0, 14.0)
+		var r := randf_range(6.0, 22.0)
 		var x := home.x + cos(a) * r
 		var z := home.z + sin(a) * r
 		if not in_lake(x, z, 0.76):
@@ -120,7 +132,7 @@ func pick_target() -> void:
 			continue
 		target = Vector3(x, randf_range(b[0], b[1]), z)
 		return
-	target = Vector3(home.x, level() - 1.5, home.z)
+	target = Vector3(home.x, level() - 1.0 - half_height(), home.z)
 
 func ant_in_lake() -> bool:
 	return ant.swimming and in_lake(ant.global_position.x, ant.global_position.z, 0.9)
@@ -149,7 +161,7 @@ func _physics_process(delta: float) -> void:
 	move_fish(want, delta)
 
 	# Tail wag follows how fast it swims.
-	tail_rate = lerpf(tail_rate, 5.0 + vel.length() * 2.2, minf(1.0, 4.0 * delta))
+	tail_rate = lerpf(tail_rate, (5.0 + vel.length() * 2.2) * 2.0 / sqrt(fish_size), minf(1.0, 4.0 * delta))   # big fish beat their tails slower
 	if tail != null:
 		tail.rotation.y = sin(time * tail_rate) * (0.25 + 0.05 * vel.length())
 
@@ -165,7 +177,7 @@ func wander(speed: float, delta: float) -> Vector3:
 
 # A passive fish: drifts about, bolts away from a swimmer that gets close.
 func shy(to_ant: Vector3, dist: float) -> Vector3:
-	var swimmer_close := ant_in_lake() and dist < 5.0
+	var swimmer_close := ant_in_lake() and dist < 5.0 + fish_size
 	if swimmer_close or flee_time > 0.0:
 		var away := -to_ant
 		if absf(away.x) + absf(away.z) < 0.01:
@@ -177,14 +189,15 @@ func shy(to_ant: Vector3, dist: float) -> Vector3:
 func hunt(to_ant: Vector3, dist: float) -> Vector3:
 	var swimmer := ant_in_lake()
 	if swimmer and dist < HUNT_SIGHT:
-		if dist < BITE_RANGE + 0.6 and bite_cd <= 0.0:
+		if dist < bite_reach() and bite_cd <= 0.0:
 			bite()
 		return to_ant.normalized() * HUNT_SPEED
 	var out_of_water := not ant.swimming and in_lake(ant.global_position.x, ant.global_position.z, 0.95)
 	if out_of_water and dist < LURK_RANGE:
 		# You are on a lily pad: circle below you, close but out of reach.
 		var a := time * 0.9 + float(get_instance_id() % 7)
-		var spot := Vector3(ant.global_position.x + cos(a) * 3.0, level() - 1.6, ant.global_position.z + sin(a) * 3.0)
+		var ring := 3.0 + 0.6 * fish_size
+		var spot := Vector3(ant.global_position.x + cos(a) * ring, level() - 1.0 - half_height(), ant.global_position.z + sin(a) * ring)
 		return (spot - global_position).limit_length(3.0) * 2.2
 	return wander(PASSIVE_SPEED * 1.5, get_physics_process_delta_time())
 

@@ -29,7 +29,8 @@ var last_pos := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 25.0
-	body_radius = 0.6
+	body_radius = 0.35
+	bar_height = 1.0
 	wander_speed = 3.0
 	super()
 
@@ -38,7 +39,7 @@ func loot_kind() -> String:
 		return ""
 	return carrying if carrying != "" else "fiber"
 
-const MODEL_SCALE := 1.2   # the termite body (see termite_model.gd) at this size is about 2 units long
+const MODEL_SCALE := 0.6   # the termite body (see termite_model.gd) at this size is about 1 unit long, a little shorter than your ant
 
 func build_model() -> void:
 	body_root = Node3D.new()
@@ -51,10 +52,10 @@ func build_model() -> void:
 	# What it carries, held in its jaws.
 	carry_mesh = MeshInstance3D.new()
 	var sm := SphereMesh.new()
-	sm.radius = 0.2
-	sm.height = 0.4
+	sm.radius = 0.17 * MODEL_SCALE
+	sm.height = 0.34 * MODEL_SCALE
 	carry_mesh.mesh = sm
-	carry_mesh.position = Vector3(0, 0.42, -1.18)
+	carry_mesh.position = Vector3(0, 0.35, -0.98) * MODEL_SCALE
 	carry_mesh.visible = false
 	body_root.add_child(carry_mesh)
 	last_pos = global_position

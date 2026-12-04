@@ -136,6 +136,7 @@ func spawn_centipede(pos: Vector3) -> Creature:
 	c.died.connect(_on_creature_died)
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(c)
 	c.global_position = pos
+	c.resize(Centipede.NORMAL_SIZE)
 	c.set_active(m.atmos.night_creatures)
 	return c
 

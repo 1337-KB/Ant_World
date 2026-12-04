@@ -63,10 +63,20 @@ var segs: Array = []          # each: {"node": Node3D, "z": float, "legs": Array
 var kit: CentipedeModel        # builds and animates the body parts and legs
 var last_pos := Vector3.ZERO
 
+# The size a grown centipede spawns at (1 = the model as built, about 6 ant lengths long).
+# Tried at 2.0 (true to life, 12 ant lengths) and it looked too big.
+const NORMAL_SIZE := 1.0
+
+# The boss moves were set for an Elder Centipede at size 2.4; they reach out in step with its size.
+func moves_k() -> float:
+	return size / 2.4
+
 func _ready() -> void:
 	max_health = 60.0
 	can_climb = false   # too long and heavy for trunks
 	body_radius = 1.0
+	hit_radius = 1.2
+	hit_offset = Vector3(0, 0.6, 0.8)   # just behind the head, where the body is thickest
 	wander_speed = 3.0
 	nocturnal = true
 	uses_trail = true
@@ -176,7 +186,7 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 			tail_cd -= delta
 			# Stand behind it and the tail whips round.
 			var behind := forward.dot(flat.normalized()) < -0.2 if flat.length() > 0.1 else false
-			if tail_cd <= 0.0 and behind and dist < TAIL_RADIUS * 2.0:
+			if tail_cd <= 0.0 and behind and dist < TAIL_RADIUS * moves_k() * 2.0:
 				state = State.TAIL
 				phase_time = 0.0
 				return true
@@ -185,10 +195,14 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 					state = State.SPIT
 					phase_time = 0.0
 					move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
-				elif dist < SWEEP_RADIUS * 0.8 and randf() < 0.65:
+				elif dist < SWEEP_RADIUS * moves_k() * 0.8 and randf() < 0.65:
 					begin_sweep()
+				elif water_depth_at(ant.global_position.x, ant.global_position.z) < 0.5 * size:
+					begin_burrow()   # it will not come up under you in a lake or river
 				else:
-					begin_burrow()
+					state = State.SPIT
+					phase_time = 0.0
+					move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
 				return true
 			return false
 		State.SPIT:
@@ -200,11 +214,11 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 			return true
 		State.TAIL:
 			var tail_pos := global_position - forward * (float(SEGMENTS) * SEG_SPACING * size * 0.45)
-			set_ring(tail_pos, TAIL_RADIUS, true)
+			set_ring(tail_pos, TAIL_RADIUS * moves_k(), true)
 			if phase_time >= TAIL_WINDUP:
 				set_ring(tail_pos, 1.0, false)
 				var off := ant.global_position - tail_pos
-				if Vector2(off.x, off.z).length() < TAIL_RADIUS and off.y < 2.0:
+				if Vector2(off.x, off.z).length() < TAIL_RADIUS * moves_k() and off.y < 2.0:
 					ant.take_damage(TAIL_DAMAGE * damage_mult)
 					ant.apply_poison(POISON_SECONDS, POISON_DPS)
 				tail_cd = TAIL_GAP
@@ -212,7 +226,7 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 			return true
 		State.COIL:
 			face(to_ant)
-			set_ring(global_position, SWEEP_RADIUS, true)
+			set_ring(global_position, SWEEP_RADIUS * moves_k(), true)
 			if phase_time >= COIL_TIME:
 				state = State.SWEEP
 				phase_time = 0.0
@@ -220,13 +234,13 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 			return true
 		State.SWEEP:
 			spin += delta * TAU * 2.0 / SWEEP_TIME
-			set_ring(global_position, SWEEP_RADIUS, true)
+			set_ring(global_position, SWEEP_RADIUS * moves_k(), true)
 			# One hit, halfway through the spin: out of the ring, or in the air, and it misses.
 			if not sweep_hit and phase_time >= SWEEP_TIME * 0.5:
 				sweep_hit = true
 				var off := ant.global_position - global_position
 				var along := Vector2(off.x, off.z).length()
-				if along < SWEEP_RADIUS and off.y < 0.9:
+				if along < SWEEP_RADIUS * moves_k() and off.y < 0.9:
 					ant.take_damage(SWEEP_DAMAGE * damage_mult)
 					ant.apply_poison(POISON_SECONDS, POISON_DPS)
 			if phase_time >= SWEEP_TIME:
@@ -258,8 +272,8 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 			return true
 		State.RUMBLE:
 			# It stops tracking you: the ring shows where it will come up.
-			set_ring(erupt_point, ERUPT_RADIUS, true)
-			ring.scale = Vector3(ERUPT_RADIUS, 1.0, ERUPT_RADIUS) * (1.0 + 0.06 * sin(phase_time * 25.0))
+			set_ring(erupt_point, ERUPT_RADIUS * moves_k(), true)
+			ring.scale = Vector3(ERUPT_RADIUS * moves_k(), 1.0, ERUPT_RADIUS * moves_k()) * (1.0 + 0.06 * sin(phase_time * 25.0))
 			var to_pt := erupt_point - global_position
 			to_pt.y = 0.0
 			if to_pt.length() > 0.5:
@@ -304,7 +318,7 @@ func erupt() -> void:
 	set_ring(global_position, 1.0, false)
 	trail.clear()   # it comes up with its body stretched out behind it
 	var off := ant.global_position - erupt_point
-	if Vector2(off.x, off.z).length() < ERUPT_RADIUS and off.y < 2.0:
+	if Vector2(off.x, off.z).length() < ERUPT_RADIUS * moves_k() and off.y < 2.0:
 		ant.take_damage(ERUPT_DAMAGE * damage_mult)
 		ant.knock_up(9.0)
 		ant.apply_poison(POISON_SECONDS, POISON_DPS)
