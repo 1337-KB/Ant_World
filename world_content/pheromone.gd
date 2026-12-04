@@ -29,6 +29,7 @@ const FADE_UPDATE := 0.5    # how often the fading is refreshed
 const REBUILD_GAP := 0.08   # the ribbon is rebuilt at most this often
 const BREAK_DIST := 4.0     # points farther apart than this are not joined (a teleport or a respawn)
 const SEE_DISTANCE := 130.0 # farther than this is not drawn
+const END_FADE := 1.5       # the mist thins out over this distance at each end of a trail
 
 const SHADER := """
 shader_type spatial;
@@ -51,7 +52,8 @@ void vertex() {
 	if (dot(side, vec3(0.0, 1.0, 0.0)) < 0.0) {
 		side = -side;   // the same way all along, so it never twists into a bow-tie
 	}
-	head = 1.0 - 0.4 * smoothstep(0.85, 0.98, abs(dot(tang, to_cam)));
+	// Where the trail runs straight toward the camera the ribbon turns into thin spikes: fade it out there.
+	head = 1.0 - smoothstep(0.7, 0.95, abs(dot(tang, to_cam)));
 	float w = half_width * UV2.x;
 	wp += side * (UV.x * 2.0 - 1.0) * w;
 	VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
@@ -59,11 +61,17 @@ void vertex() {
 	view_z = -(VIEW_MATRIX * vec4(wp, 1.0)).z;
 }
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// A hash that stays smooth for big inputs. (The old sin() hash broke into flat squares once the trail
+// got long, because sin() of a big number loses its precision on graphics cards.)
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // smooth fade: no square cell edges
 	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float fbm(vec2 p) {
@@ -71,7 +79,7 @@ float fbm(vec2 p) {
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
 		v += a * vnoise(p);
-		p = p * 2.03 + vec2(1.7, 9.2);
+		p = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * p * 2.03 + vec2(1.7, 9.2);   // each layer turned, so no grid lines up
 		a *= 0.5;
 	}
 	return v;
@@ -84,23 +92,26 @@ void fragment() {
 	float dense = clamp((UV2.x - 0.6) / 1.6, 0.0, 1.0);   // 0 a fresh trail, 1 a full highway
 	float speed = (0.35 + 0.7 * dense) * UV2.y;
 	float s = UV.y * 0.4;
-	vec2 q = vec2(across * 0.8, s - TIME * speed);
+	float t = mod(TIME, 2000.0);   // kept small, for the same reason as the hash
+	vec2 q = vec2(across * 0.8, s - t * speed);
 	float warp = fbm(q * 1.2);
-	float n = fbm(vec2(across * 1.3 + warp * 1.1, s * 1.5 - TIME * speed * 1.5));
-	float n2 = fbm(vec2(across * 2.4, s * 3.0 - TIME * speed * 2.2) + 4.0);
+	float n = fbm(vec2(across * 1.3 + warp * 1.1, s * 1.5 - t * speed * 1.5));
+	float n2 = fbm(vec2(across * 2.4, s * 3.0 - t * speed * 2.2) + 4.0);
 	float mist = n * 0.75 + n2 * 0.35;
-	float body = 1.0 - across * across;
-	body *= body;
+	// Thickest along the middle, fading smoothly to nothing at both edges (no flat strip with hard sides).
+	float body = exp(-across * across * 3.2) - exp(-3.2);
+	body /= 1.0 - exp(-3.2);
+	// Wisps, not blobs: the noise only thins the mist out, over a wide soft range, so nothing has a hard edge.
 	// A fresh trail is a thin, broken thread; a highway is a fuller band of fog.
-	float erode = mix(0.42, 0.3, dense);
-	float shape = smoothstep(erode, erode + 0.3, mist * (0.55 + body * 0.8));
+	float thin = mix(0.35, 0.15, dense);
+	float shape = body * smoothstep(thin, thin + 0.55, mist * (0.7 + body * 0.5));
 	// Soft where it meets the ground.
 	float scene_d = texture(depth_tex, SCREEN_UV).r;
 	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene_d, 1.0);
 	float scene_z = -sv.z / sv.w;
 	float soft = clamp((scene_z - view_z) / 1.0, 0.0, 1.0);
-	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.1 * shape);
-	ALPHA = clamp(COLOR.a * shape * (0.45 + 0.55 * mist) * soft * head * (1.0 - smoothstep(see_distance - 25.0, see_distance, cam_d)), 0.0, 1.0);
+	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.25 * shape);   // a little paler where it's thick, like light in fog
+	ALPHA = clamp(COLOR.a * 1.1 * shape * (0.5 + 0.5 * mist) * soft * head * (1.0 - smoothstep(see_distance - 25.0, see_distance, cam_d)), 0.0, 1.0);
 }
 """
 
@@ -311,8 +322,10 @@ func refresh() -> void:
 			connected = drops_brk[j] == 0 and d.length() < BREAK_DIST and d.length() > 0.0001 and p.distance_squared_to(here) < lim
 			if connected:
 				prev_tan = d.normalized()
-		if k > 0:
+		if k > 0 and joined.size() > 0 and joined[k - 1]:
 			run += p.distance_to(drops_pos[(i + MAX_DROPS - 1) % MAX_DROPS])
+		else:
+			run = 0.0   # each separate stretch of trail starts its own count
 		var tc := trail_color.lerp(Color(1.0, 1.0, 0.85), highway * 0.15)
 		var col := Color(tc.r, tc.g, tc.b, minf(1.0, ALPHA * life * (1.0 + 0.25 * highway)))
 		var wid := (0.6 + 0.4 * life) * (1.0 + 1.2 * highway)
@@ -335,9 +348,17 @@ func refresh() -> void:
 			var b_pos := verts[k1 * 2]
 			var home: Vector3 = home_at.call(a_pos) if home_at.is_valid() else Vector3.ZERO
 			var dir := 1.0 if b_pos.distance_to(home) < a_pos.distance_to(home) else -1.0
+			var total := uvs[k1 * 2].y
 			for k in range(k0, k1 + 1):
 				uv2s[k * 2] = Vector2(uv2s[k * 2].x, dir)
 				uv2s[k * 2 + 1] = Vector2(uv2s[k * 2 + 1].x, dir)
+				# Thin the mist out over the first and last stretch, so a trail never ends in a flat cut.
+				var run_k := uvs[k * 2].y
+				var e := smoothstep(0.0, END_FADE, minf(run_k, total - run_k))
+				for sidx in 2:
+					var c := cols[k * 2 + sidx]
+					c.a *= e
+					cols[k * 2 + sidx] = c
 		k0 = k1 + 1
 	for k in count - 1:
 		if not joined[k]:

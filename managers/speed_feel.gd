@@ -19,7 +19,9 @@ const FAST_AT := 22.0          # at this speed every effect is at full strength
 const BOB_HEIGHT := 0.035      # how far the camera bobs while walking (more when sprinting)
 const BOB_STEP := 1.15         # bob cycles per unit walked
 const WIND_VOLUME := 0.15      # wind strength at full speed (the scale the code works in)
-const WIND_DB := -14.0         # how loud the recording plays at full strength: raise toward 0 for louder
+const WIND_DB := 0.0         # how loud the recording plays at full strength: higher is louder
+const WIND_FADE_IN := 0.9      # seconds for the wind to swell in when you start sprinting
+const WIND_FADE_OUT := 1.4     # seconds for it to die away when you stop
 const SPRINT_WIND := 0.7       # how strong the wind is on a plain sprint (1 = full speed)
 const MIX_RATE := 22050.0
 
@@ -297,12 +299,15 @@ func update_wind(delta: float, open: float, grounded: bool) -> void:
 	# A plain sprint (about 10) is slow on the speed scale, so it counts as at least SPRINT_WIND.
 	var s := maxf(fast, SPRINT_WIND)
 	var target := WIND_VOLUME * pow(s, 1.4) * air * lerpf(0.25, 1.0, open) if ant.sprinting else 0.0
-	wind_level = move_toward(wind_level, target, delta * 0.6)   # about a quarter second to fade
+	# Ease in over WIND_FADE_IN seconds and out over WIND_FADE_OUT, so it never starts or stops abruptly.
+	var rate := WIND_VOLUME / (WIND_FADE_IN if target > wind_level else WIND_FADE_OUT)
+	wind_level = move_toward(wind_level, target, delta * rate)
 	if wind_level <= 0.001:
 		if wind.playing:
 			wind.stop()
 		return
 	if not wind.playing:
 		wind.play(randf() * maxf(0.0, wind.stream.get_length() - 1.0))   # a new place in the loop each time
-	wind.volume_db = linear_to_db(wind_level / WIND_VOLUME) + WIND_DB
+	var x := wind_level / WIND_VOLUME
+	wind.volume_db = linear_to_db(x * x * (3.0 - 2.0 * x)) + WIND_DB   # an S-curve: soft at both ends
 	wind.pitch_scale = lerpf(0.92, 1.12, s)

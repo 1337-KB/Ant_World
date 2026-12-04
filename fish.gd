@@ -42,6 +42,9 @@ func _ready() -> void:
 	max_health = 40.0 if aggressive else 16.0
 	solid = false
 	fish_size = (randf_range(0.8, 1.3) if not aggressive else randf_range(1.2, 1.5)) * GROW
+	# Never bigger than its lake can hide: its body must fit under the surface with room to spare.
+	var deep := float(lake.get("level0", 0.0)) - float(lake.get("floor", -10.0))
+	fish_size = minf(fish_size, maxf(1.0, (deep * 0.85 - 1.1) / 0.97))
 	species = randi() % 3
 	hit_radius = 0.9 * fish_size
 	bar_height = 0.55 * fish_size
@@ -104,16 +107,19 @@ func floor_at(x: float, z: float) -> float:
 
 # The deepest and shallowest this fish will swim at a spot, or an empty array when it is too shallow.
 func band(x: float, z: float) -> Array:
-	var half := half_height()
-	var lo := floor_at(x, z) + 0.3 + half
-	var hi := level() - 0.4 - half
+	var lo := floor_at(x, z) + 0.3 + below()
+	var hi := level() - 0.4 - above()
 	if hi - lo < 0.4:
 		return []
 	return [lo, hi]
 
-# Half the fish's body height, so it keeps off the lake bed and below the surface.
-func half_height() -> float:
-	return 0.28 * fish_size
+# How far the body reaches above its middle (the tall dorsal fin of a sunfish or perch) and
+# below it, so it keeps under the surface and off the lake bed.
+func above() -> float:
+	return 0.62 * fish_size
+
+func below() -> float:
+	return 0.35 * fish_size
 
 # How close the ant must be to the fish's middle for a bite: half its length plus a snap.
 func bite_reach() -> float:
@@ -132,7 +138,7 @@ func pick_target() -> void:
 			continue
 		target = Vector3(x, randf_range(b[0], b[1]), z)
 		return
-	target = Vector3(home.x, level() - 1.0 - half_height(), home.z)
+	target = Vector3(home.x, level() - 1.0 - above(), home.z)
 
 func ant_in_lake() -> bool:
 	return ant.swimming and in_lake(ant.global_position.x, ant.global_position.z, 0.9)
@@ -197,7 +203,7 @@ func hunt(to_ant: Vector3, dist: float) -> Vector3:
 		# You are on a lily pad: circle below you, close but out of reach.
 		var a := time * 0.9 + float(get_instance_id() % 7)
 		var ring := 3.0 + 0.6 * fish_size
-		var spot := Vector3(ant.global_position.x + cos(a) * ring, level() - 1.0 - half_height(), ant.global_position.z + sin(a) * ring)
+		var spot := Vector3(ant.global_position.x + cos(a) * ring, level() - 1.0 - above(), ant.global_position.z + sin(a) * ring)
 		return (spot - global_position).limit_length(3.0) * 2.2
 	return wander(PASSIVE_SPEED * 1.5, get_physics_process_delta_time())
 

@@ -6,21 +6,24 @@ extends Node
 #
 #   Seed gliding   Pull seeds off tall dandelion seed clocks (seed_clock.gd) by walking up to them; you carry
 #                  up to MAX_SEEDS. In the air (off a spring blade, a jump or a ledge), press Space to open a
-#                  seed's parachute: you sink slowly and sail forward, steering as you turn. Press Space
+#                  seed's parachute: it catches the air and slows you right down, then you sink slowly and
+#                  drift the way you face. Hold W to sail faster, S to nearly hang still; steer as you turn. Press Space
 #                  again to let go. The seed is used up when you land.
 #   Finds          Dew drops, sweet crumbs and aphids to milk for honeydew, along the way (find.gd).
 #   Events         Out on the surface, now and then:
 #                  - a rain shower: drops as big as you hit like rocks, so get under cover (a bush, or
-#                    underground);
-#                  - a hawk: its shadow sweeps across the ground toward you, then it strikes. Hide in a
-#                    bush or a tunnel before the shadow reaches you.
+#                    underground).
 #
 # Runs after the ant has moved each physics frame (like Springs), so it can change the ant's flight.
 
 const MAX_SEEDS := 3
 const GRAB_REACH := 1.8        # how close to a seed clock's stalk you must walk
 const GLIDE_SINK := 3.0        # fastest you fall while gliding
-const GLIDE_SPEED := 8.0       # the speed you sail forward at
+const GLIDE_SPEED := 8.0       # the speed you sail forward at while holding W
+const GLIDE_DRIFT := 4.0       # ...and with no key held: the seed just drifts the way you face
+const GLIDE_BRAKE := 1.5       # ...and holding S: almost hanging in the air
+const GLIDE_DRAG := 2.6        # how hard the open seed brakes you (per second): a fast launch is caught within a second
+const GLIDE_CATCH := 6.0       # the extra jolt in the first moment, as the seed opens and catches the air
 const GLIDE_LIFT := 0.85       # how much of gravity the parachute cancels
 const FIND_REACH := 1.2
 
@@ -32,11 +35,10 @@ const RAIN_RADIUS := 13.0
 const DROP_FALL := 32.0
 const DROP_DAMAGE := 6.0
 const DROP_HIT_R := 1.3
-const HAWK_WARN := 4.0         # seconds from seeing the shadow to the strike
-const HAWK_DAMAGE := 30.0
 
 var m: Main
 var gliding := false
+var glide_time := 0.0          # seconds since the seed opened
 var chute: Node3D
 var space_was := false
 var hint := ""
@@ -48,18 +50,16 @@ var event_timer := 0.0
 var rain_time := 0.0
 var rain_timer := 0.0
 var drops: Array = []          # [node, impact point]
-var hawk_time := -1.0
-var hawk_from := Vector3.ZERO
-var hawk_dir := Vector3.ZERO
-var hawk_shadow: Decal
 
-static var drop_mesh: CapsuleMesh
-static var drop_mat: StandardMaterial3D
+var rain_look: Node            # how the rain looks: clouds, streaks, clear drops, splashes (rain_look.gd)
 
 func setup(main: Main) -> void:
 	m = main
 	process_physics_priority = 11
 	event_timer = randf_range(EVENT_MIN, EVENT_MAX)
+	rain_look = preload("res://managers/rain_look.gd").new()
+	add_child(rain_look)
+	rain_look.setup(m)
 	chute = make_chute()
 	chute.visible = false
 	m.ant.add_child(chute)
@@ -125,10 +125,23 @@ func glide(delta: float, pressed: bool) -> void:
 		var lift := Campfire.updraft_at(ant.global_position)   # hot air rising over a campfire or a grass fire
 		if lift > 0.0:
 			v.y = minf(v.y + lift * delta, 9.0)
+		glide_time += delta
+		# The seed catches the air: a sharp tug as it opens, then steady drag. Rising from a spring launch
+		# stops quickly too (unless hot air is lifting you).
+		var drag := GLIDE_DRAG + GLIDE_CATCH * maxf(0.0, 1.0 - glide_time / 0.45)
+		var k := 1.0 - exp(-drag * delta)
+		if v.y > 0.0 and lift <= 0.0:
+			v.y = lerpf(v.y, 0.0, k)
 		var flat := Vector3(v.x, 0.0, v.z)
 		var fwd := Vector3(-ant.global_transform.basis.z.x, 0.0, -ant.global_transform.basis.z.z).normalized()
-		var speed := maxf(GLIDE_SPEED, flat.length() * (1.0 - 1.2 * delta))   # fast launches slow down to a glide
-		flat = flat.lerp(fwd * speed, 1.6 * delta)
+		# W sails forward, S nearly hangs in the air, no key just drifts. Only the key makes you fast.
+		var want := GLIDE_DRIFT
+		if not ant.controls_locked:
+			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+				want = GLIDE_SPEED
+			elif Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+				want = GLIDE_BRAKE
+		flat = flat.lerp(fwd * want, k)
 		ant.velocity = Vector3(flat.x, v.y, flat.z)
 		# The parachute sways a little.
 		chute.rotation = Vector3(sin(Time.get_ticks_msec() * 0.003) * 0.12, 0.0, cos(Time.get_ticks_msec() * 0.0024) * 0.12)
@@ -138,6 +151,7 @@ func glide(delta: float, pressed: bool) -> void:
 		hint = "Dandelion seeds: %d   [Space] glide" % ant.seeds
 		if pressed and ant.velocity.y < 6.0:
 			gliding = true
+			glide_time = 0.0
 			ant.seeds -= 1
 			chute.visible = true
 			chute.scale = Vector3.ONE * 0.2
@@ -199,8 +213,7 @@ func exposed() -> bool:
 
 func events(delta: float) -> void:
 	update_rain(delta)
-	update_hawk(delta)
-	if rain_time > 0.0 or hawk_time >= 0.0:
+	if rain_time > 0.0:
 		return
 	# Only count time spent out in the open, and not while a raid is on.
 	if m.atmos.openness < 0.7 or m.raids.hud_line() != "":
@@ -209,11 +222,7 @@ func events(delta: float) -> void:
 	if event_timer > 0.0:
 		return
 	event_timer = randf_range(EVENT_MIN, EVENT_MAX)
-	var day := m.atmos.day_time < 0.48
-	if day and randf() < 0.5:
-		start_hawk()
-	else:
-		start_rain()
+	start_rain()
 
 func start_rain() -> void:
 	rain_time = RAIN_TIME
@@ -228,8 +237,7 @@ func update_rain(delta: float) -> void:
 		var hit: Vector3 = d[1]
 		node.global_position.y -= DROP_FALL * delta
 		if node.global_position.y <= hit.y + 0.3:
-			Effects.water_splash(m, hit)
-			Effects.water_splash(m, hit + Vector3(0.3, 0, 0.2))
+			rain_look.splash(hit)
 			var ant := m.ant
 			if ant.global_position.distance_to(hit) < DROP_HIT_R and exposed():
 				ant.take_damage(DROP_DAMAGE)
@@ -237,6 +245,7 @@ func update_rain(delta: float) -> void:
 				ant.water = minf(ant.water_cap(), ant.water + 3.0)
 			node.queue_free()
 			drops.remove_at(i)
+	rain_look.raining = rain_time > 0.0
 	if rain_time <= 0.0:
 		return
 	rain_time -= delta
@@ -257,70 +266,8 @@ func update_rain(delta: float) -> void:
 	var hit = m.world.raycast(top, Vector3.DOWN, 70.0, 0.5)
 	if hit == null:
 		return
-	var drop := MeshInstance3D.new()
-	if drop_mesh == null:
-		drop_mesh = CapsuleMesh.new()
-		drop_mesh.radius = 0.3
-		drop_mesh.height = 1.4
-		drop_mesh.radial_segments = 10
-		drop_mesh.rings = 4
-		drop_mat = StandardMaterial3D.new()
-		drop_mat.albedo_color = Color(0.8, 0.9, 1.0, 0.45)
-		drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		drop_mat.roughness = 0.0
-		drop_mat.metallic_specular = 1.0
-		drop_mat.rim_enabled = true
-	drop.mesh = drop_mesh
-	drop.material_override = drop_mat
-	drop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	hit = rain_look.surface_or(hit)   # over water, the drop lands on the surface
+	var drop: Node3D = rain_look.make_drop()
 	m.add_child(drop)
 	drop.global_position = top
 	drops.append([drop, hit])
-
-func start_hawk() -> void:
-	var ant := m.ant
-	var a := randf() * TAU
-	hawk_dir = Vector3(cos(a), 0, sin(a))
-	hawk_from = ant.global_position - hawk_dir * 60.0
-	hawk_time = 0.0
-	if hawk_shadow == null:
-		hawk_shadow = Decal.new()
-		var g := Gradient.new()
-		g.set_color(0, Color(0, 0, 0, 0.6))
-		g.set_color(1, Color(0, 0, 0, 0.0))
-		var tex := GradientTexture2D.new()
-		tex.gradient = g
-		tex.fill = GradientTexture2D.FILL_RADIAL
-		tex.fill_from = Vector2(0.5, 0.5)
-		tex.fill_to = Vector2(0.5, 0.0)
-		hawk_shadow.texture_albedo = tex
-		hawk_shadow.size = Vector3(16.0, 60.0, 7.0)
-		m.add_child(hawk_shadow)
-	hawk_shadow.visible = true
-	m.show_message("A hawk's shadow is sweeping toward you! Hide in a bush or a tunnel!")
-
-func update_hawk(delta: float) -> void:
-	if hawk_time < 0.0:
-		return
-	var before := hawk_time
-	hawk_time += delta
-	var speed := 60.0 / HAWK_WARN
-	var ant := m.ant
-	var pos := hawk_from + hawk_dir * speed * hawk_time
-	pos.y = ant.global_position.y
-	hawk_shadow.global_position = pos
-	hawk_shadow.rotation.y = atan2(hawk_dir.x, hawk_dir.z) + PI * 0.5
-	if before < HAWK_WARN and hawk_time >= HAWK_WARN:
-		if exposed() and not gliding:
-			ant.take_damage(HAWK_DAMAGE)
-			ant.knock_up(12.0)
-			m.show_message("The hawk struck you!")
-		elif exposed():
-			ant.take_damage(HAWK_DAMAGE * 1.5)
-			stop_glide()
-			m.show_message("The hawk snatched at you in mid-air and tore your seed away!")
-		else:
-			m.show_message("The hawk missed you. You hid just in time.")
-	if hawk_time > HAWK_WARN * 2.0:
-		hawk_time = -1.0
-		hawk_shadow.visible = false

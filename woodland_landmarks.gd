@@ -1,6 +1,8 @@
 class_name WoodlandLandmarks
 extends RefCounted
 
+const LogMaker := preload("res://world_content/log_maker.gd")
+
 # One kind of landmark per forest woodland (woodlands.gd), dotted about every few hundred units, so each
 # forest has something you would only find there:
 #   Oak woodland       a ring of mossy standing boulders
@@ -53,7 +55,7 @@ static func fairy_ring(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 		var d := R + rng.randf_range(-0.5, 0.5)
 		c.add_flora_instance(buckets, 14 if rng.randf() < 0.7 else 13, x + cos(a) * d, z + sin(a) * d, rng)   # parasols and porcini
 
-# A log lying on the ground: bark on the outside, pale rings on the cut ends, and a heap of leaves (maple)
+# A log lying on the ground (built by log_maker.gd), with a heap of leaves (maple)
 # or moss and ferns (redwood) along its top. It is solid, so you can climb on and walk along it.
 static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: RandomNumberGenerator, length: float, radius: float, bark: Color, kind: String) -> void:
 	var wb := Flora.Builder.new()
@@ -61,21 +63,9 @@ static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 	var half := length * 0.5
 	var a := Vector3(-half, 0, 0)
 	var b := Vector3(half, 0, 0)
-	OakTree.limb(wb, a, b, radius, radius * 0.9, bark, 16)
-	# Cut ends: pale, ringed wood.
-	for e in [[a, radius], [b, radius * 0.9]]:
-		var cm := CylinderMesh.new()
-		cm.top_radius = float(e[1]) * 0.92
-		cm.bottom_radius = float(e[1]) * 0.92
-		cm.height = 0.3
-		cm.radial_segments = 16
-		cm.rings = 1
-		wb.add(cm, Transform3D(Basis(Vector3.BACK, PI * 0.5), e[0]), Color(0.62, 0.48, 0.32))
-	# A broken stub of a branch or two.
-	for k in 2:
-		var p := Vector3(rng.randf_range(-half * 0.6, half * 0.6), 0, 0)
-		var dir := Vector3(rng.randf_range(-0.3, 0.3), 1.0, rng.randf_range(-1.0, 1.0)).normalized()
-		OakTree.limb(wb, p + dir * radius * 0.8, p + dir * (radius + rng.randf_range(2.0, 4.0)), radius * 0.25, radius * 0.12, bark, 6)
+	# The log itself (log_maker.gd): bowed, tapering, torn at one end and rotted hollow at the other,
+	# with fissured bark, bare patches, moss, branch stubs and bracket fungus.
+	var log_mesh: ArrayMesh = LogMaker.get_mesh(length, radius, bark, rng.randi() % 5 + (100 if kind == "redwood" else 200), kind != "redwood")
 	if kind == "redwood":
 		# A root plate standing up at one end.
 		for k in 9:
@@ -101,11 +91,17 @@ static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 	body.global_position = Vector3(x, gy + radius * 0.55, z)
 	body.rotation.y = rng.randf() * TAU
 	body.set_meta("climbable", true)
-	var wood := MeshInstance3D.new()
-	wood.mesh = wb.build()
-	wood.material_override = OakTree.bark_material()
-	c.fade_far(wood)
-	body.add_child(wood)
+	var log_mi := MeshInstance3D.new()
+	log_mi.mesh = log_mesh
+	log_mi.material_override = LogMaker.material()
+	c.fade_far(log_mi)
+	body.add_child(log_mi)
+	if kind == "redwood":
+		var wood := MeshInstance3D.new()
+		wood.mesh = wb.build()
+		wood.material_override = OakTree.bark_material()
+		c.fade_far(wood)
+		body.add_child(wood)
 	var leaves := MeshInstance3D.new()
 	leaves.mesh = lb.build()
 	leaves.material_override = FoliageCards.material()

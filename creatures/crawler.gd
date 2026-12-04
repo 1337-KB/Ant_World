@@ -1,6 +1,8 @@
 class_name Crawler
 extends Creature
 
+const DeathAnim := preload("res://creatures/death_anim.gd")
+
 # The shared body of every ground creature that walks the terrain (beetle, centipede...).
 # It finds the ground with rays, tilts with it, goes around steep obstacles, gets stuck in
 # silk traps, waits while the ground is not built yet, and flips over when it dies.
@@ -47,8 +49,8 @@ func animate(_delta: float) -> void:
 
 # ---- Shared behavior ----
 
-# Dies by flipping onto its back, lying there a moment, then shrinking away.
-# The loot drops the moment it dies.
+# Dies the way a real bug does: shudders, topples over onto its back, twitches its legs as they fold
+# in, then fades away (see death_anim.gd). The loot drops the moment it dies.
 func die() -> void:
 	if dead:
 		return
@@ -58,19 +60,14 @@ func die() -> void:
 	# close. It now finishes dying on its own, wherever it is.
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 	Registry.remove(self, "creatures")   # can't be hit or counted any more
+	DeathAnim.start(self, ant.global_position if ant != null else global_position - global_transform.basis.x)
 	died.emit(self)
 
 func _physics_process(delta: float) -> void:
 	if dead:
 		death_time += delta
 		stick_to_ground(delta)
-		var t := minf(1.0, death_time / 0.4)
-		var angle := t * PI
-		body_root.rotation.z = angle
-		body_root.position = Vector3(sin(angle), 1.0 - cos(angle), 0.0) * size
-		if death_time > 2.0:
-			body_root.scale = Vector3.ONE * size * maxf(0.0, 1.0 - (death_time - 2.0) * 2.0)
-		if death_time > 2.5:
+		if DeathAnim.step(self, death_time):
 			queue_free()
 		return
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
@@ -122,9 +119,12 @@ func wander(delta: float) -> void:
 	if wait > 0.0:
 		wait -= delta
 		return
-	if global_position.distance_to(target) < 1.5:
+	var d := global_position.distance_to(target)
+	var near_wall := d < 4.0 * maxf(size, 1.0) and blocked((target - global_position).normalized(), d, true)   # the spot is inside or behind something: close enough
+	if d < maxf(1.5, 1.2 * size) or near_wall or goal_stuck(target, d, delta):
 		wait = randf_range(1.0, 3.0)
 		pick_target()
+		reset_goal()
 		return
 	walk_toward(target, wander_speed, delta)
 
@@ -146,26 +146,18 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 	var dir := point - global_position
 	var flat := dir - up * dir.dot(up)
 	if flat.length() < 0.05:
-		return
+		flat = Vector3(dir.x, 0.0, dir.z)   # its tilt lines up with the goal: head for it across the ground
+		if flat.length() < 0.05:
+			return
 	flat = spread(flat.normalized(), dir.length(), speed, delta)
 	var step := speed * path_speed * water_slow * delta * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
-	var chosen := Vector3.ZERO
-	for turn in [0.0, 0.9, -0.9, 1.6, -1.6]:
-		var d := flat.rotated(up, turn)
-		if not blocked(d, step + 1.0):
-			chosen = d
-			break
-	if chosen == Vector3.ZERO:
-		for turn in [0.0, 0.9, -0.9]:
-			var d2 := flat.rotated(up, turn)
-			if not blocked(d2, step + 0.5, true):
-				chosen = d2
-				break
+	watch_stuck(delta)
+	var chosen := steer_clear(flat, step, delta)
 	if chosen == Vector3.ZERO:
 		return
 	forward = forward.lerp(chosen, minf(1.0, 10.0 * delta)).normalized()
 	# Speeds up and turns gradually. Fast charges ramp up quickly so they still feel like charges.
-	var top := speed * path_speed * water_slow * (STUCK_SPEED if stuck_time > 0.0 else 1.0)
+	var top := speed * path_speed * water_slow * (STUCK_SPEED if stuck_time > 0.0 else 1.0) * turn_slow(forward, chosen)
 	cur_speed = move_toward(cur_speed, top, top * (8.0 if top > 9.5 else 3.0) * delta)
 	var go := forward
 	if blocked(go, cur_speed * delta + 0.5, true):
@@ -193,6 +185,9 @@ func blocked(dir: Vector3, length: float, narrow: bool = false) -> bool:
 	if not ghost and water_blocks(dir, length + r):
 		return true   # deep water: it will not walk in
 	var from := global_position + up * (0.8 * maxf(size, 1.0))
+	if squeeze_time > 0.0:
+		narrow = true   # stuck a moment ago: squeeze through on its body width
+		r = body_radius * size * 0.6
 	var offsets := [0.0] if narrow else [0.0, -r * 0.5, r * 0.5, -r * 0.95, r * 0.95]
 	var side := dir.cross(up).normalized()
 	for o in offsets:
@@ -202,6 +197,8 @@ func blocked(dir: Vector3, length: float, narrow: bool = false) -> bool:
 			continue
 		var n: Vector3 = hit["normal"]
 		if n.dot(up) < 0.55:   # a gentle slope is walkable, a wall is not
+			if bank_ok(hit, dir):
+				continue   # a bank of earth it can scramble up
 			if climb_ok and (climbing or is_tree(hit)):
 				continue   # a trunk it is climbing, or about to
 			return true
@@ -246,7 +243,7 @@ func stick_to_ground(delta: float) -> void:
 		break
 	if not found:
 		if inside:
-			global_position.y += 4.0 * delta   # climb out of the ground
+			global_position.y += 7.0 * delta   # scramble up out of the ground (a steep bank it is climbing)
 		else:
 			fall_speed += 20.0 * delta
 			global_position.y -= fall_speed * delta
@@ -255,6 +252,11 @@ func stick_to_ground(delta: float) -> void:
 				fall_speed = 0.0
 	if not up.is_finite() or up.y < 0.2:
 		up = Vector3.UP
+	if not climbing and up.y < 0.72:
+		# On a steep bank it leans into the slope but stays upright enough to keep walking: tipped right
+		# over onto its side, "forward" toward the top of the bank would vanish and it would stall.
+		var lean := Vector3(up.x, 0.0, up.z).normalized()
+		up = (lean * 0.69 + Vector3.UP * 0.72).normalized()
 	var f := forward - up * forward.dot(up)
 	if f.length() < 0.01:
 		f = Vector3.FORWARD

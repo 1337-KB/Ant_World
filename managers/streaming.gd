@@ -19,6 +19,7 @@ var stream_timer := 0.0
 var region_nodes := {}   # Vector2i -> Node3D holding that square's grass, rocks and trees
 var obstacles_by_region := {}   # region -> trees and boulders inside it
 var region_queue: Array = []
+var region_state := {}         # region key -> last shown/active/decor flags set on its node (so unchanged ones are skipped)
 var region_done := {}
 var region_ready := {}    # regions whose ground is completely drawn, so their grass and trees may show
 var edited_cols := {}     # columns you have dug or filled. Their terrain is never forgotten.
@@ -328,6 +329,12 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 					active = true
 				if rd <= Main.GRASS_COLS:
 					decor = true
+		# Only touch the nodes when something changed: walking through hundreds of regions every update caused
+		# a hitch several times a second.
+		var state := (1 if shown else 0) | (2 if active else 0) | (4 if decor else 0) | (rn.get_child_count() << 3)   # new grass or trees count as a change
+		if int(region_state.get(key, -1)) == state:
+			continue
+		region_state[key] = state
 		rn.visible = shown
 		for ch in rn.get_children():
 			if ch is MultiMeshInstance3D:
@@ -386,6 +393,7 @@ func evict_far(center: Vector3, cc: Vector2i) -> void:
 			continue
 		region_nodes[key].queue_free()
 		region_nodes.erase(key)
+		region_state.erase(key)
 		region_done.erase(key)
 		region_ready.erase(key)
 		obstacles_by_region.erase(key)
@@ -599,6 +607,7 @@ func attach_collision(mi: MeshInstance3D) -> void:
 	if shape == null:
 		return
 	var body := StaticBody3D.new()
+	body.set_meta("ground", true)   # creatures can scramble up banks of ground (creature.gd bank_ok), not rocks or trees
 	var col := CollisionShape3D.new()
 	col.shape = shape
 	body.add_child(col)

@@ -688,7 +688,7 @@ const LANDMARK_WEIGHTS := [
 	[3.0, 0.0, 2.0, 0.5, 3.0, 1.5, 0.5],   # fallen log
 	[3.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.2],   # hollow stump
 	[1.0, 1.5, 1.0, 1.0, 1.0, 1.5, 1.5],   # bottle cap
-	[2.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0],   # giant acorn
+	[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # giant acorn (taken out)
 ]
 
 static func pick_landmark(biome: int, roll: float) -> int:

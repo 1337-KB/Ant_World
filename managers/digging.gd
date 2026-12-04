@@ -22,6 +22,13 @@ var shape := 0                 # which tunnel shape you dig: an index into Tunne
 var preview_mat: StandardMaterial3D
 var shape_meshes := {}         # shape name -> the see-through prism shown as its preview (size 1)
 
+# A dig is not instant: each one bites into the ground in a few quick stages (the hole widens from a
+# small first bite to its full size over a fraction of a second), soil sprays out of it at each bite,
+# and the ant lunges in with its head and jaws (AntModel.dig_pulse).
+const DIG_STAGES := [[0.0, 0.5], [0.06, 0.78], [0.13, 1.0]]   # [seconds after the click, share of the full size]
+const SOIL_COLOR := Color(0.42, 0.33, 0.24)
+var jobs: Array = []           # digs still widening: {from, point, brush, shape, aim, up, t, stage}
+
 func setup(main: Main) -> void:
 	m = main
 
@@ -30,6 +37,7 @@ func setup(main: Main) -> void:
 # Hold left mouse to dig a continuous tunnel. Hold right mouse to smooth walls.
 func handle_dig(delta: float) -> void:
 	dig_cooldown -= delta
+	run_jobs(delta)
 	if dig_lock:
 		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 			dig_hold = -1.0
@@ -84,33 +92,16 @@ func handle_dig(delta: float) -> void:
 		var from := point
 		if has_last_dig and last_dig_point.distance_to(point) < 6.0:
 			from = last_dig_point   # connect to the previous point
-		var removed := 0.0
-		if shape == 0:
-			dirty = m.world.dig_capsule(from, point, brush)
-			removed = m.world.last_removed
-		else:
-			# A shaped tunnel: the shape laid across the way you aim (its top toward your back), stamped along the
-			# stroke often enough that the walls come out straight.
-			var aim := -cam.global_transform.basis.z
-			var up := m.ant.global_transform.basis.y
-			var steps := maxi(1, ceili(from.distance_to(point) / (brush * 0.5)))
-			var seen := {}
-			dirty = []
-			for i in steps:
-				var at := from.lerp(point, float(i + 1) / float(steps)) if from != point else point
-				for k in m.world.dig_shape(at, aim, up, brush, TunnelShapes.NAMES[shape]):
-					if not seen.has(k):
-						seen[k] = true
-						dirty.append(k)
-				removed += m.world.last_removed
-		var gained := removed * Main.SOIL_PER_VOLUME
-		if gained > 0.0:
-			if m.ant.soil + gained > m.ant.soil_cap():
-				m.show_message("Soil full. Extra is lost.")
-			m.ant.soil = minf(m.ant.soil_cap(), m.ant.soil + gained)
+		jobs.append({"from": from, "point": point, "brush": brush, "shape": shape, "aim": -cam.global_transform.basis.z,
+			"up": m.ant.global_transform.basis.y, "t": 0.0, "stage": 0})
+		m.ant.model.dig_pulse = 1.0
+		run_jobs(0.0)
 		last_dig_point = point
 		has_last_dig = true
-		clear_radius = brush + 2.0
+		dig_cooldown = Main.DIG_INTERVAL
+		if m.pop != null:
+			m.pop.maybe_worm(point)   # deep underground, the rock may burst open
+		return
 	else:
 		dirty = m.world.smooth_sphere(point, brush * (Main.SMOOTH_RADIUS / Main.DIG_RADIUS))
 
@@ -120,8 +111,84 @@ func handle_dig(delta: float) -> void:
 	clear_decor_near(point, clear_radius)
 	m.content.wake_pickups(point, clear_radius)
 	m.water.mark_water_dirty(point, clear_radius)
-	if digging:
-		m.pop.maybe_worm(point)   # deep underground, the rock may burst open
+
+# Carries on the digs that are still widening: each stage carves a bigger bite and sprays soil.
+func run_jobs(delta: float) -> void:
+	for i in range(jobs.size() - 1, -1, -1):
+		var j: Dictionary = jobs[i]
+		j["t"] = float(j["t"]) + delta
+		while int(j["stage"]) < DIG_STAGES.size() and float(j["t"]) >= float(DIG_STAGES[int(j["stage"])][0]):
+			var frac: float = DIG_STAGES[int(j["stage"])][1]
+			carve(j, float(j["brush"]) * frac, int(j["stage"]) == 0)
+			j["stage"] = int(j["stage"]) + 1
+		if int(j["stage"]) >= DIG_STAGES.size():
+			jobs.remove_at(i)
+
+func carve(j: Dictionary, r: float, first: bool) -> void:
+	var from: Vector3 = j["from"]
+	var point: Vector3 = j["point"]
+	var dirty: Array[Vector3i] = []
+	var removed := 0.0
+	if int(j["shape"]) == 0:
+		dirty = m.world.dig_capsule(from, point, r)
+		removed = m.world.last_removed
+	else:
+		# A shaped tunnel: the shape laid across the way you aim (its top toward your back), stamped along the
+		# stroke often enough that the walls come out straight.
+		var steps := maxi(1, ceili(from.distance_to(point) / (r * 0.5)))
+		var seen := {}
+		for i in steps:
+			var at := from.lerp(point, float(i + 1) / float(steps)) if from != point else point
+			for k in m.world.dig_shape(at, j["aim"], j["up"], r, TunnelShapes.NAMES[int(j["shape"])]):
+				if not seen.has(k):
+					seen[k] = true
+					dirty.append(k)
+			removed += m.world.last_removed
+	var gained := removed * Main.SOIL_PER_VOLUME
+	if gained > 0.0:
+		if m.ant.soil + gained > m.ant.soil_cap() and first:
+			m.show_message("Soil full. Extra is lost.")
+		m.ant.soil = minf(m.ant.soil_cap(), m.ant.soil + gained)
+	m.stream.mark_edited(dirty)
+	m.stream.queue_remesh(dirty, point)
+	var clear_radius := float(j["brush"]) + 2.0
+	clear_decor_near(point, clear_radius)
+	m.content.wake_pickups(point, clear_radius)
+	m.water.mark_water_dirty(point, clear_radius)
+	if removed > 0.01:
+		spray(point, -(j["aim"] as Vector3), r, first)
+
+# Soil thrown out of the hole, back toward the digger: crumbs that fall and a puff of dust.
+func spray(point: Vector3, back: Vector3, r: float, first: bool) -> void:
+	var power := clampf(r / Main.DIG_RADIUS, 0.4, 1.6) * (1.0 if first else 0.6)
+	var at := point + back * (r * 0.4)
+	var p := CPUParticles3D.new()
+	p.amount = int(10.0 * power) + 4
+	p.lifetime = 0.9
+	p.explosiveness = 0.85
+	p.local_coords = false
+	p.direction = (back + Vector3.UP * 0.8).normalized()
+	p.spread = 40.0
+	p.initial_velocity_min = 2.0 * power
+	p.initial_velocity_max = 5.0 * power
+	p.gravity = Vector3(0, -18.0, 0)
+	p.angular_velocity_min = -300.0
+	p.angular_velocity_max = 300.0
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.3
+	var bit := SphereMesh.new()
+	bit.radius = 0.07
+	bit.height = 0.11
+	bit.radial_segments = 5
+	bit.rings = 3
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = SOIL_COLOR
+	mat.roughness = 1.0
+	bit.material = mat
+	p.mesh = bit
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	Effects.fire_once(m, at, p, 1.0)
+	Effects.dust(m, at, 0.45 * power, SOIL_COLOR.lightened(0.2))
 
 # A see-through ball at the aim point shows how big a hole you will dig.
 func update_brush_preview() -> void:

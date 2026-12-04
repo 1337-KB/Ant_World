@@ -310,7 +310,7 @@ func nearest_raid_point() -> int:
 
 const SEP_RADIUS := 3.0
 var path_phase := randf() * TAU
-var path_weave := randf_range(0.15, 0.4)     # how far (radians) its path sways to each side
+var path_weave := randf_range(0.05, 0.13)    # how far (radians) its path drifts to each side: a gentle meander, not a zigzag
 var path_speed := randf_range(0.88, 1.12)    # its own speed, a little faster or slower
 var path_clock := 0.0
 var sep_vec := Vector3.ZERO
@@ -365,6 +365,52 @@ static func safe_up(cur: Vector3, target: Vector3, t: float) -> Vector3:
 
 # Takes the direction a creature wants to walk (along the ground, length 1) and returns the one
 # it should use. dist_left is how far the goal is, speed is how fast it is moving.
+# Steering memory, so it does not dither: once it starts going round an obstacle on one side it keeps to
+# that side for a moment, and a wander goal it cannot get closer to is given up.
+var avoid_side := 1.0
+var avoid_hold := 0.0
+var goal_best := INF
+var goal_clock := 0.0
+
+# Picks a way past obstacles: straight on if clear, else turning, preferring the side it already chose.
+func steer_clear(flat: Vector3, step: float, delta: float) -> Vector3:
+	avoid_hold -= delta
+	var s := avoid_side
+	for turn in [0.0, 0.9 * s, 1.6 * s, -0.9 * s, -1.6 * s]:
+		var d := flat.rotated(up, turn)
+		if not call("blocked", d, step + 1.0):
+			if turn != 0.0 and avoid_hold <= 0.0:
+				avoid_side = signf(turn)
+			if turn != 0.0:
+				avoid_hold = 0.8
+			return d
+	for turn in [0.0, 0.9 * s, -0.9 * s]:
+		var d2 := flat.rotated(up, turn)
+		if not call("blocked", d2, step + 0.5, true):
+			return d2
+	return Vector3.ZERO
+
+# How fast to go given how far it still has to turn: it slows for sharp turns, so it never circles
+# round a goal it keeps overshooting.
+func turn_slow(fwd: Vector3, want: Vector3) -> float:
+	return clampf(0.3 + 0.7 * fwd.dot(want), 0.3, 1.0)
+
+# Wandering: true when this goal should be dropped because it is not getting any closer.
+var goal_for := Vector3(INF, INF, INF)
+func goal_stuck(goal: Vector3, dist: float, delta: float) -> bool:
+	if goal != goal_for:
+		goal_for = goal
+		reset_goal()
+	goal_clock += delta
+	if dist < goal_best - 0.5:
+		goal_best = dist
+		goal_clock = 0.0
+	return goal_clock > 2.5
+
+func reset_goal() -> void:
+	goal_best = INF
+	goal_clock = 0.0
+
 func spread(dir: Vector3, dist_left: float, speed: float, delta: float) -> Vector3:
 	path_clock += delta
 	var upv := Vector3.UP
@@ -373,7 +419,7 @@ func spread(dir: Vector3, dist_left: float, speed: float, delta: float) -> Vecto
 		upv = u
 	var out := dir
 	if dist_left > 6.0 and speed < 9.0:
-		out = out.rotated(upv, sin(path_clock * 0.8 + path_phase) * path_weave)   # weaves while far from the goal
+		out = out.rotated(upv, sin(path_clock * 0.3 + path_phase) * path_weave)   # meanders a little while far from the goal
 	out += (sep_vec - upv * sep_vec.dot(upv)) * 1.2
 	out -= upv * out.dot(upv)
 	if out.length() < 0.01:
@@ -403,6 +449,8 @@ func keep_clear_of_obstacles(delta: float) -> void:
 			continue   # ground or a gentle slope, not an obstacle
 		if climb_ok and is_tree(hit):
 			continue   # it is about to climb this trunk
+		if is_ground(hit) or squeeze_time > 0.0:
+			continue   # the sides of a ditch or a squeeze: it walks along them, not bounced off them
 		var d := from.distance_to(hit["position"] as Vector3)
 		push -= dir * (r - d)
 	if push.length() > 0.001:
@@ -564,6 +612,38 @@ var climbing := false        # currently on a trunk
 var climb_ok := false        # this frame trunks count as walkable instead of as walls
 
 # Trees carry a "climbable" tag (set where they are built in content.gd).
+# Banks of earth (the sides of a ditch, a dug trench, a steep little rise): bugs scramble up these
+# instead of treating them as walls, as long as the bank is not taller than they can climb. Rock,
+# trees and overhangs (a tunnel roof) still block.
+func is_ground(hit: Dictionary) -> bool:
+	var c = hit.get("collider")
+	return c is Node and (c as Node).has_meta("ground")
+
+func bank_ok(hit: Dictionary, dir: Vector3) -> bool:
+	if not is_ground(hit):
+		return false
+	var n: Vector3 = hit["normal"]
+	if n.dot(up) < -0.15:
+		return false   # an overhang
+	var tall := 2.6 * maxf(size, 1.0)   # how high a bank it will climb
+	var top: Vector3 = (hit["position"] as Vector3) + up * tall - dir * 0.3
+	var over: Dictionary = call("cast", global_position + up * tall, top + dir * 1.2)
+	return over.is_empty() or (over["normal"] as Vector3).dot(up) >= 0.55
+
+# Unsticking: if it keeps trying to walk but goes nowhere, it squeezes through for a moment, judging
+# gaps by its body alone (not its wide legs) and ignoring the push off nearby walls.
+var squeeze_time := 0.0
+var stuck_from := Vector3.ZERO
+var stuck_clock := 0.0
+func watch_stuck(delta: float) -> void:
+	squeeze_time -= delta
+	stuck_clock += delta
+	if stuck_clock >= 1.2:
+		if global_position.distance_to(stuck_from) < 0.4 * maxf(size, 1.0):
+			squeeze_time = 2.0
+		stuck_from = global_position
+		stuck_clock = 0.0
+
 func is_tree(hit: Dictionary) -> bool:
 	var c = hit.get("collider")
 	return c is Node and (c as Node).has_meta("climbable")

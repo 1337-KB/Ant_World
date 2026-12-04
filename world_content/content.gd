@@ -1,6 +1,8 @@
 class_name Content
 extends Node3D
 
+const LogMaker := preload("res://world_content/log_maker.gd")
+
 # Everything that decorates the ground: trees, boulders, grass, flowers, resources, creatures,
 # and what lives in the caves. It is built one 32 x 32 region at a time as the ground appears.
 # main.gd owns the world and the streaming; this script asks it for what it needs.
@@ -1197,7 +1199,7 @@ func build_pebbles(job: Dictionary) -> void:
 		m.stream.decor_sets.append({"mm": mm, "pos": b["pos"], "hidden": hidden, "bodies": b["bodies"], "rect": m.stream.region_rect(key)})
 		recheck_dug_decor(m.stream.decor_sets[m.stream.decor_sets.size() - 1])
 
-# One big solid thing now and then: a fallen log, a hollow stump, a half-buried bottle cap or a giant acorn.
+# One big solid thing now and then: a fallen log, a hollow stump or a half-buried bottle cap.
 func region_landmark(job: Dictionary) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	if rng.randf() > Main.LANDMARK_CHANCE:
@@ -1225,10 +1227,18 @@ func region_landmark(job: Dictionary) -> void:
 	body.rotation = Vector3(tilt_x, rng.randf_range(0.0, TAU), tilt_z)
 
 	var mi := MeshInstance3D.new()
-	mi.mesh = Flora.get_landmark_mesh(kind, variant)
-	if landmark_mat == null:
-		landmark_mat = Flora.landmark_material()
-	mi.material_override = landmark_mat
+	if kind == 0:
+		# A fallen log (log_maker.gd): its middle line is at y = 0, so lift it to where the old one lay.
+		var bark := Color(0.36, 0.25, 0.16) if variant == 0 else Color(0.46, 0.4, 0.32)
+		var look := absi(int(x * 13.0) + int(z * 7.0))   # which of a few shapes, without using up the region's dice
+		mi.mesh = LogMaker.get_mesh(7.0, 0.9, bark, 11 + variant * 7 + look % 3, look % 5 < 3)
+		mi.material_override = LogMaker.material()
+		mi.position = Vector3(0, 0.9, 0)
+	else:
+		mi.mesh = Flora.get_landmark_mesh(kind, variant)
+		if landmark_mat == null:
+			landmark_mat = Flora.landmark_material()
+		mi.material_override = landmark_mat
 	fade_far(mi)
 	body.add_child(mi)
 

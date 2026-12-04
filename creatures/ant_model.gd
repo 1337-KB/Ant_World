@@ -89,6 +89,8 @@ var mandibles: Array = []            # Node3D pivots
 var antennae: Array = []             # {side, root, scape, segs: Array[MeshInstance3D], lens: Array[float]}
 var legs: Array = []                 # see build_leg()
 var walk_phase := 0.0
+var head_z0 := 0.0
+var dig_pulse := 0.0               # set to 1 when the ant bites into the ground (digging.gd); runs down to 0
 var time := 0.0
 
 # Where the main sections sit along the body (set by layout()).
@@ -439,6 +441,7 @@ func build_head() -> void:
 	var pivot_pos := Vector3(0, 0.0, neck_z)
 	head_pivot = Node3D.new()
 	head_pivot.position = pivot_pos
+	head_z0 = pivot_pos.z
 	parts.add_child(head_pivot)
 	var rs: Array = []
 	var steps := 44
@@ -721,6 +724,12 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		drive = 0.8
 	walk_phase += delta * STEP_RATE * drive * dir
 	var stride := STRIDE * clampf(drive, 0.0, 1.0)
+	# Digging: one bite runs over about a quarter of a second (dig_pulse counts down from 1).
+	var dig_k := 1.0
+	if dig_pulse > 0.0:
+		dig_pulse = maxf(0.0, dig_pulse - delta * 4.0)
+		dig_k = 1.0 - dig_pulse
+	var lunge := sin(dig_k * PI) if dig_k < 1.0 else 0.0
 
 	for leg: Dictionary in legs:
 		var rest: Vector3 = leg["rest"]
@@ -743,6 +752,9 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 			foot = rest + Vector3(side_sweep * dz, lift * STEP_HEIGHT * clampf(drive, 0.4, 1.0), dz * stride)
 			if swimming:
 				foot.y = rest.y + 0.18 + sin(walk_phase + float(leg["phase"]) * TAU) * 0.06
+		if lunge > 0.0 and rest.z < -0.15:
+			# The front legs rake the soil: reach forward and down, then pull back as the bite ends.
+			foot += Vector3(0.0, 0.05 * lunge, -0.14 * sin(dig_k * TAU) - 0.05 * lunge)
 		# Ease toward the target so changes of state never snap.
 		var cur: Vector3 = leg["foot"]
 		cur = cur.lerp(foot, clampf(delta * 30.0, 0.0, 1.0)) if delta > 0.0 else foot
@@ -787,8 +799,21 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 
 	# Jaws open and close a touch now and then.
 	var chew := maxf(0.0, sin(time * 0.8)) * 0.08
+	# Digging: the head dips and lunges in, the jaws gape then snap shut on the soil, the body rocks
+	# forward behind it and the front legs rake.
+	var bite := 0.0
+	if lunge > 0.0:
+		head_pivot.rotation.x -= 0.55 * lunge     # the head dips down into the soil
+		head_pivot.position.z = head_z0 - 0.08 * lunge
+		body_root.position.z = -0.07 * lunge      # the whole body leans in behind it
+		body_root.rotation.x = -0.14 * lunge
+		bite = 0.4 * (1.0 - smoothstep(0.3, 0.6, dig_k)) * smoothstep(0.0, 0.15, dig_k)   # jaws gape, then snap shut
+	else:
+		head_pivot.position.z = head_z0
+		body_root.position.z = 0.0
+		body_root.rotation.x = 0.0
 	for m: Node3D in mandibles:
 		var s := 1.0 if m.position.x > 0.0 else -1.0
-		m.rotation.y = s * (0.28 + chew)
+		m.rotation.y = s * (0.28 + chew + bite)
 
 # Soldiers have a bigger, broader head and heavier jaws.

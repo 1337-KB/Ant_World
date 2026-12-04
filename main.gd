@@ -227,7 +227,7 @@ var stream := Streaming.new()   # loading, meshing and forgetting the world: see
 var disasters := Disasters.new()   # rockfall and other events: see disasters.gd
 var raids := Raids.new()   # night raids on your colony: see raids.gd
 var springs: Springs       # spring grass blades that fling the ant: see springs.gd
-var travel: Travel         # seed gliding, finds along the way, rain and hawks: see travel.gd
+var travel: Travel         # seed gliding, finds along the way, rain showers: see travel.gd
 var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
 var scent: Scent           # [Z] to smell what is nearby: see scent.gd
 var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
@@ -249,7 +249,7 @@ var gfx := Graphics.new()   # picture quality and effects, minus key cycles it: 
 var water := Water.new()   # all the water: see water.gd   # all the water: see water.gd
 var material := ShaderMaterial.new()   # the ground: see terrain_look.gd
 const FLORA_PATCHES_PER_REGION := 22
-const LANDMARK_CHANCE := 0.5   # chance a region has one landmark (log, stump, bottle cap, giant acorn)
+const LANDMARK_CHANCE := 0.5   # chance a region has one landmark (log, stump, bottle cap)
 var ant: Ant
 var storage_pos := Vector3.ZERO
 var storage_ui: StorageUI
@@ -367,6 +367,9 @@ func _ready() -> void:
 	var rustle = preload("res://managers/bush_rustle.gd").new()   # leaves rustling as you push through bushes
 	rustle.setup(self, ant)
 	add_child(rustle)
+	var steps = preload("res://managers/ant_steps.gd").new()   # the feather-light patter of the ant's legs
+	steps.setup(self, ant)
+	add_child(steps)
 	sky_life = SkyLife.new()
 	add_child(sky_life)
 	# The detailed ground only reaches about 210 units. Past that, a medium-detail picture (grid of 8)

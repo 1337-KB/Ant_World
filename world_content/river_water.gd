@@ -137,7 +137,13 @@ varying float speed;
 varying float rapids;
 varying float half_w;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// A hash that stays smooth for big inputs (the river's "along" coordinate runs into the thousands,
+// and the usual sin() hash turns blocky there on graphics cards).
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float noise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
@@ -151,17 +157,66 @@ void vertex() {
 	half_w = UV2.x;
 }
 
-// The water's surface height at (across, along): long swells carried downstream, cross ripples and
-// a little fine chop, all rougher in the rapids.
-float surf(vec2 q, float t) {
-	float along = q.y - t * speed;
+// FLOW: the surface pattern is not slid along as one sheet (that is what made it look like thin sheets
+// sliding over each other). It is carried by the current the way Valve's Left 4 Dead 2 / Portal 2 water
+// is: each point's pattern is pushed downstream for a short cycle, then fades out while a second copy,
+// half a cycle behind, fades in from a fresh start. Each spot runs its cycle at its own moment (a slow
+// noise offsets it), so nothing pulses all at once. And the current is fastest mid-channel and slow at
+// the banks, so the pattern shears and stretches like real water instead of moving as one piece.
+const float CYCLE = 1.6;        // seconds from a pattern being born to it fading out
+
+// The still pattern of the water: long ridges lying along the current, rounder chop on top, choppier in rapids.
+float pattern(vec2 q) {
 	float h = 0.0;
-	h += sin(along * 0.55 + q.x * 0.18) * 0.06;
-	h += sin(along * 0.9 - q.x * 0.35 + 1.7) * 0.04;
-	h += sin(along * 1.7 + q.x * 0.8 + t * 0.6) * 0.02;
-	h += (noise(vec2(q.x * 0.45, along * 0.3)) - 0.5) * 0.10;
-	h += (noise(vec2(q.x * 1.3 + 9.0, along * 0.9)) - 0.5) * 0.05;
+	h += (noise(vec2(q.x * 0.35, q.y * 0.12)) - 0.5) * 0.14;   // long, slow swells
+	h += (noise(vec2(q.x * 0.9 + 3.1, q.y * 0.35)) - 0.5) * 0.08;  // ridges stretched by the current
+	h += (noise(vec2(q.x * 2.1 + 7.7, q.y * 1.2)) - 0.5) * 0.04;   // fine chop
+	h += (noise(vec2(q.x * 4.3 + 1.3, q.y * 3.1)) - 0.5) * 0.015;
 	return h * (1.0 + rapids * 2.5);
+}
+
+// How fast the water moves at this point across the channel: full in the middle, a third at the banks.
+float local_speed(float across) {
+	float r = clamp(abs(across) / max(half_w, 1.0), 0.0, 1.0);
+	return speed * (1.0 - 0.65 * r * r);
+}
+
+// One copy of the flowing pattern: where the pattern now under this point started, given the phase.
+vec2 carried(vec2 q, float phase, float cycle_no, float sp) {
+	vec2 jump = vec2(0.37, 13.21) * cycle_no;   // each new cycle starts from a different part of the pattern
+	return q - vec2(0.0, sp * phase * CYCLE) + jump;
+}
+
+// Height of the flowing surface, blended from the two copies.
+float surf(vec2 q, float t) {
+	float sp = local_speed(q.x);
+	float off = noise(q * vec2(0.08, 0.03)) * 2.0;   // each spot cycles at its own moment
+	float c0 = t / CYCLE + off;
+	float c1 = c0 + 0.5;
+	float p0 = fract(c0);
+	float p1 = fract(c1);
+	float w0 = 1.0 - abs(1.0 - 2.0 * p0);   // each copy is strongest mid-cycle, gone at its restart
+	float w1 = 1.0 - abs(1.0 - 2.0 * p1);
+	float h0 = pattern(carried(q, p0, floor(c0), sp));
+	float h1 = pattern(carried(q, p1, floor(c1), sp));
+	return (h0 * w0 + h1 * w1) / max(w0 + w1, 0.001);
+}
+
+// The same flow for the white streaks, so foam rides the current too.
+float streaks(vec2 q, float t) {
+	float sp = local_speed(q.x);
+	float off = noise(q * vec2(0.08, 0.03) + 5.0) * 2.0;
+	float c0 = t / (CYCLE * 1.5) + off;
+	float c1 = c0 + 0.5;
+	float p0 = fract(c0);
+	float p1 = fract(c1);
+	float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+	float w1 = 1.0 - abs(1.0 - 2.0 * p1);
+	vec2 a = q - vec2(0.0, sp * p0 * CYCLE * 1.5) + vec2(0.71, 7.3) * floor(c0);
+	vec2 b = q - vec2(0.0, sp * p1 * CYCLE * 1.5) + vec2(0.71, 7.3) * floor(c1);
+	float sa = noise(vec2(a.x * 1.3, a.y * 0.3)) * 0.6 + noise(vec2(a.x * 3.1 + 4.0, a.y * 0.8)) * 0.4;
+	float sb = noise(vec2(b.x * 1.3, b.y * 0.3)) * 0.6 + noise(vec2(b.x * 3.1 + 4.0, b.y * 0.8)) * 0.4;
+	return (sa * w0 + sb * w1) / max(w0 + w1, 0.001);
 }
 
 float linear_depth(vec2 uv, mat4 inv_proj) {
@@ -172,7 +227,7 @@ float linear_depth(vec2 uv, mat4 inv_proj) {
 
 void fragment() {
 	vec2 q = UV;                       // x: units across from the middle, y: units along the river
-	float t = TIME;
+	float t = mod(TIME, 3600.0);       // kept small so the pattern stays smooth in long sessions
 	float e = 0.12;
 	float h0 = surf(q, t);
 	float hx = surf(q + vec2(e, 0.0), t);
@@ -199,13 +254,12 @@ void fragment() {
 
 	// White water: streaks carried downstream (more in the rapids), crests in the rapids, and a lapping
 	// line where the water meets the bank or a stone.
-	float along = q.y - t * speed;
-	float streak = noise(vec2(q.x * 1.3, along * 0.35)) * 0.6 + noise(vec2(q.x * 3.1 + 4.0, along * 0.9)) * 0.4;
+	float streak = streaks(q, t);
 	float foam = smoothstep(0.8 - rapids * 0.45, 0.96, streak) * (0.25 + rapids * 1.2);
 	float crest = sin(q.y * 0.9 + noise(vec2(q.x * 0.4, q.y * 0.1)) * 4.0);
-	foam += rapids * smoothstep(0.6, 0.95, crest) * smoothstep(0.3, 0.7, noise(vec2(q.x * 0.8, along * 0.5))) * 0.9;
+	foam += rapids * smoothstep(0.6, 0.95, crest) * smoothstep(0.3, 0.7, streaks(q * vec2(0.6, 1.6) + vec2(20.0, 0.0), t)) * 0.9;
 	float shore = 1.0 - smoothstep(0.0, 0.45, thick);
-	foam += shore * smoothstep(0.35, 0.75, noise(vec2(q.x * 2.0, along * 1.2) + t * 0.3)) * 0.8;
+	foam += shore * smoothstep(0.35, 0.75, streaks(q * vec2(1.5, 4.0) + vec2(40.0, 0.0), t * 1.3)) * 0.8;
 	foam = clamp(foam, 0.0, 1.0);
 
 	// The ground seen through the water is light passing out of it, so it goes in as emission; the

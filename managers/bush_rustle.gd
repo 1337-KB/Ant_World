@@ -6,7 +6,7 @@ extends Node
 ## More often and a bit louder the faster you go; standing still in a bush is silent.
 ## No files, no sound.
 
-const VOLUME_DB := -12.0      # how loud at full speed: raise toward 0 for louder
+const VOLUME_DB := -16.0      # how loud at full speed: raise toward 0 for louder
 const CHECK_EVERY := 0.08
 const FULL_SPEED := 9.0       # moving this fast through a bush is the full rustle
 const VOICES := 3             # how many rustles can overlap

@@ -224,7 +224,8 @@ func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Arra
 			continue
 		var flat := 1.0 - smoothstep(r, r * 1.9, d)
 		h = lerpf(h, float(p["rim"]), flat)
-		h -= float(p["depth"]) * (1.0 - smoothstep(r * 0.3, r, d))
+		var deep_from := 0.45 if p.get("lake", false) else 0.3   # lakes keep their full depth over a wider middle, room for the big fish
+		h -= float(p["depth"]) * (1.0 - smoothstep(r * deep_from, r, d))
 
 	# The long rivers cut their channels through the land.
 	if streams != null:
@@ -325,7 +326,16 @@ func prepare_chunk(cpos: Vector3i, cache: Dictionary) -> Dictionary:
 	var cones: Array = mound.get("cones", [])
 	if cones.is_empty() and float(origin.y) - 1.0 > float(cache["max"]):
 		return {}   # all open sky
-	return {"cpos": cpos, "near": near, "cones": cones, "prims": mound.get("prims", []), "dead": mound.get("dead", false)}
+	# The worker threads get their own copies. The water code keeps adding fields to the live pocket
+	# records on the main thread (its mesh, rebuild flags...), and a dictionary that grows while another
+	# thread reads it can briefly lose keys: that was the "Invalid access to 'rmin'" (and 'x') error.
+	return {"cpos": cpos, "near": snapshot(near), "cones": snapshot(cones), "prims": snapshot(mound.get("prims", [])), "dead": mound.get("dead", false)}
+
+static func snapshot(list: Array) -> Array:
+	var out := []
+	for d in list:
+		out.append((d as Dictionary).duplicate() if d is Dictionary else d)
+	return out
 
 func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 	var cpos: Vector3i = job["cpos"]
@@ -1229,7 +1239,7 @@ func try_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
 		var wet_total := wb[0] + wb[1] + wb[2] + wb[3] + wb[4]
 		if wet_total > 0.5 and not (is_start and t >= 6):
 			continue   # lakes belong in the forest (the start square falls back to any biome after a few tries)
-		var depth := rng.randf_range(7.0, 9.5)
+		var depth := rng.randf_range(13.0, 16.0)   # water about 10 to 12 deep in the middle: the big fish swim well under the surface
 		var rim := base_height(x, z)
 		var bound := radius * 1.12 + 2.0   # the water never reaches past the radius, and the ground around it has to be loaded to draw it
 		var p := {

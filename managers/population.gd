@@ -142,7 +142,8 @@ func spawn_centipede(pos: Vector3) -> Creature:
 
 # A creature died: drop its loot, and for fireflies, bring a new one back later.
 func _on_creature_died(c: Creature) -> void:
-	Effects.death_puff(m, c.global_position + Vector3(0, 0.3, 0), 2.5 if c.is_boss else 1.0)
+	if not (c is Crawler or c is Spider):   # bugs with legs fall over instead (death_anim.gd), with their own bump of dust
+		Effects.death_puff(m, c.global_position + Vector3(0, 0.3, 0), 2.5 if c.is_boss else 1.0)
 	var kind := c.loot_kind()
 	if c.is_minion:
 		return   # a boss's helper: no loot, no respawn

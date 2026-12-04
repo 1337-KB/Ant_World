@@ -65,6 +65,7 @@ func update_cover(delta: float) -> void:
 const VOLUMETRIC_MIST := true
 const MIST_BY_BIOME := [0.8, 0.1, 0.7, 0.5, 1.0, 0.35, 0.6]   # forest, desert, highlands, tundra, swamp, savanna, plains
 var mist_now := 0.0
+var wet := 0.0         # 0 to 1: how far a rain shower's clouds have rolled in (set by rain_look.gd)
 var snow_blue := 0.0   # 0 to 1: how much the sky light is tinted blue over snow (tundra)
 
 const MOON_ENERGY := 0.6   # how bright the moon is. Raise for brighter nights.
@@ -122,6 +123,8 @@ func update_daynight(delta: float) -> void:
 	moon.basis = Basis.looking_at(sun_pos, Vector3.UP)
 	moon.light_energy = MOON_ENERGY * smoothstep(0.0, 0.3, -h)
 	moon.shadow_enabled = h < -0.05   # moonlight casts shadows too, so the night has shape
+	if wet > 0.001:
+		apply_wet(day)
 	env.glow_intensity = lerpf(1.0, 0.6, day)                 # emissive things (glow mushrooms, fireflies) bloom more at night
 	env.glow_hdr_threshold = lerpf(0.7, 1.5, day)
 
@@ -180,6 +183,22 @@ func update_biome(delta: float) -> void:
 		elif b == Main.SWAMP:
 			note = " (the mud slows you)"
 		m.show_message("Entered: %s%s" % [Main.BIOME_NAMES[b], note])
+
+# Rain clouds: the sun dims and its shadows soften, the sky and haze go grey, and the distance closes in.
+func apply_wet(day: float) -> void:
+	var grey_top := Color(0.36, 0.4, 0.45) * lerpf(0.15, 1.0, day)
+	var grey_low := Color(0.55, 0.58, 0.6) * lerpf(0.15, 1.0, day)
+	sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(grey_top, wet * 0.85)
+	sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(grey_low, wet * 0.85)
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+	env.fog_light_color = env.fog_light_color.lerp(grey_low * biome_tint, wet * 0.8)
+	sun.light_energy *= lerpf(1.0, 0.3, wet)
+	sun.light_color = sun.light_color.lerp(Color(0.8, 0.85, 0.9), wet * 0.6)
+	moon.light_energy *= lerpf(1.0, 0.4, wet)
+	env.ambient_light_energy *= lerpf(1.0, 1.25, wet)   # flat, grey daylight from the whole cloud cover
+	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.7, 0.74, 0.78), wet * 0.6)
+	if "fog_depth_end" in env:
+		env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.5, wet))
 
 func setup_environment() -> void:
 	sky_mat = ProceduralSkyMaterial.new()

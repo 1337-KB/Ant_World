@@ -1,11 +1,13 @@
 class_name RockMaker
 extends RefCounted
 
-# Irregular, angular rocks like broken stone: flat faces meeting at sharp edges, one sloping top
-# face, a steep side, chipped corners, never a smooth ball. A rock is made by taking an uneven
-# oval and cutting it with a dozen planes at random angles; what is left is a lopsided chunk. The
-# faces are then split into small triangles whose corners are nudged in and out, so each face is a
-# little rough instead of flat as glass.
+# Natural, weathered rocks: lumpy and lopsided, with a few broad flattish faces worn into them, rounded
+# irregular edges where those faces meet, and a rough, pitted skin. Never a ball and never a cut gem.
+# A rock starts as a finely divided sphere stretched into an uneven oval. Broad noise pushes it into
+# lumps, a handful of soft cuts at random angles flatten some sides (the cut eases in, so its edge is a
+# worn curve, not a knife line, and it follows the lumps underneath, so it is never straight), the
+# bottom is flattened to sit on the ground, and fine noise roughens the whole skin. Shading is part
+# smooth, part faceted, so it reads as stone rather than clay.
 #
 # Making one costs a little script time, so a few of each size are made once and shared: every
 # rock placed in the world reuses one of them, turned to face a random way (see Content.add_rock).
@@ -33,157 +35,96 @@ static func pick(r: float, rng: RandomNumberGenerator) -> Dictionary:
 		return v
 	return list[rng.randi() % list.size()]
 
-# The planes that cut the rock out of space. A point is inside the rock if it is behind every plane.
-static func planes_for(rng: RandomNumberGenerator, r: float) -> Array:
-	var A := r * rng.randf_range(0.95, 1.5)      # long axis
-	var B := r * rng.randf_range(0.6, 0.95)      # height
-	var C := r * rng.randf_range(0.8, 1.2)       # depth
-	var yaw := rng.randf() * TAU
-	var planes: Array = []
-	var out := Basis(Vector3.UP, yaw)
-	# Helper: add a plane with unit normal n at a fraction of the oval's own radius in that direction.
-	var add := func(n: Vector3, frac: float) -> void:
-		n = n.normalized()
-		var local := out.inverse() * n
-		var h := sqrt(pow(A * local.x, 2) + pow(B * local.y, 2) + pow(C * local.z, 2))
-		planes.append([n, h * frac])
-	# A flat, slightly sunk bottom.
-	add.call(Vector3.DOWN, rng.randf_range(0.55, 0.7))
-	# The top: one big sloping face and one or two smaller ones.
-	var slope := rng.randf_range(0.25, 0.7)
-	var slope_dir := rng.randf() * TAU
-	add.call(Vector3(sin(slope) * cos(slope_dir), cos(slope), sin(slope) * sin(slope_dir)), rng.randf_range(0.8, 0.92))
-	for i in rng.randi_range(2, 3):
-		var t := rng.randf_range(0.5, 1.1)
-		var a := slope_dir + rng.randf_range(1.2, 5.0)
-		add.call(Vector3(sin(t) * cos(a), cos(t), sin(t) * sin(a)), rng.randf_range(0.75, 0.95))
-	# The sides: steep faces all the way round, some leaning, at uneven spacing.
-	var sides := rng.randi_range(7, 9)
-	var a0 := rng.randf() * TAU
-	for i in sides:
-		var a := a0 + TAU * float(i) / float(sides) + rng.randf_range(-0.35, 0.35)
-		var el := rng.randf_range(-0.12, 0.45)
-		add.call(Vector3(cos(a) * cos(el), sin(el), sin(a) * cos(el)), rng.randf_range(0.72, 0.97))
-	# Chipped corners: planes that slice off an edge.
-	for i in rng.randi_range(4, 5):
-		var a := rng.randf() * TAU
-		var el := rng.randf_range(0.1, 1.0)
-		add.call(Vector3(cos(a) * cos(el), sin(el), sin(a) * cos(el)), rng.randf_range(0.62, 0.8))
-	# Safety: a loose box round everything, so the shape can never run off to infinity.
-	for n: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD, Vector3.UP]:
-		planes.append([n, r * 2.2])
-	return planes
+const SUBDIV := 3           # sphere detail: 642 corners, 1280 triangles
 
 static func make(rng: RandomNumberGenerator, r: float) -> Dictionary:
-	var planes := planes_for(rng, r)
-	var n := planes.size()
-	# Corners: where three planes meet, if that point is behind all the others.
-	var corners: Array = []   # [position, plane indices]
-	for i in n:
-		for j in range(i + 1, n):
-			for k in range(j + 1, n):
-				var ni: Vector3 = planes[i][0]
-				var nj: Vector3 = planes[j][0]
-				var nk: Vector3 = planes[k][0]
-				var det := ni.dot(nj.cross(nk))
-				if absf(det) < 0.0001:
-					continue
-				var p: Vector3 = (nj.cross(nk) * float(planes[i][1]) + nk.cross(ni) * float(planes[j][1]) + ni.cross(nj) * float(planes[k][1])) / det
-				var inside := true
-				for m in n:
-					if m == i or m == j or m == k:
-						continue
-					if (planes[m][0] as Vector3).dot(p) > float(planes[m][1]) + 0.001:
-						inside = false
-						break
-				if inside:
-					corners.append(p)
-	# Merge corners that landed on the same spot.
-	var pts: Array = []
-	for p: Vector3 in corners:
-		var dup := false
-		for q: Vector3 in pts:
-			if p.distance_to(q) < 0.02:
-				dup = true
-				break
-		if not dup:
-			pts.append(p)
-	if pts.size() < 4:
-		return make_fallback(rng, r)
-
-	# Each plane that has at least three corners on it is a face. Order its corners round and fan them.
+	var sphere := icosphere(SUBDIV)
+	var dirs: PackedVector3Array = sphere[0]
+	var tris: PackedInt32Array = sphere[1]
+	# The uneven oval, turned a random way.
+	var A := rng.randf_range(1.0, 1.45)     # long axis
+	var B := rng.randf_range(0.7, 1.05)     # height
+	var C := rng.randf_range(0.8, 1.15)     # depth
+	var lean := rng.randf_range(-0.35, 0.35)
+	var turn := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.15, 0.15))
+	var lumps := FastNoiseLite.new()
+	lumps.seed = rng.randi()
+	lumps.frequency = 0.9
+	lumps.fractal_octaves = 3
+	var grain := FastNoiseLite.new()
+	grain.seed = rng.randi()
+	grain.frequency = 4.5
+	grain.fractal_octaves = 2
+	var strata := FastNoiseLite.new()
+	strata.seed = rng.randi()
+	strata.frequency = 0.8
+	# Soft cuts: a broad sloping top, a few worn sides, and a flat bottom.
+	var cuts: Array = []   # [normal, distance from the middle, softness]
+	var top_dir := rng.randf() * TAU
+	var top_tilt := rng.randf_range(0.15, 0.55)
+	cuts.append([Vector3(sin(top_tilt) * cos(top_dir), cos(top_tilt), sin(top_tilt) * sin(top_dir)), rng.randf_range(0.55, 0.72), 0.1])
+	var sides := rng.randi_range(2, 4)
+	var a0 := rng.randf() * TAU
+	for i in sides:
+		var a := a0 + TAU * float(i) / float(sides) + rng.randf_range(-0.6, 0.6)
+		var el := rng.randf_range(0.0, 0.85)   # leaning faces, not upright walls
+		cuts.append([Vector3(cos(a) * cos(el), sin(el), sin(a) * cos(el)), rng.randf_range(0.82, 0.98), rng.randf_range(0.1, 0.2)])
+	var floor_h := B * rng.randf_range(0.55, 0.8)
+	# Shape every corner (worked out on a unit-sized rock, then scaled to r).
+	var pos := PackedVector3Array()
+	pos.resize(dirs.size())
+	var dent := PackedFloat32Array()   # how far each corner sank below the lumpy oval: hollows are darker
+	dent.resize(dirs.size())
+	for i in dirs.size():
+		var d := dirs[i]
+		var p := turn * (Vector3(d.x * A, d.y * B, d.z * C))
+		var dd := d * 1.7
+		p *= 1.0 + 0.3 * lumps.get_noise_3dv(dd)
+		p.y += lean * p.x * 0.5   # lopsided: one side stands taller
+		var before := p.length()
+		for cut: Array in cuts:
+			var n: Vector3 = cut[0]
+			var h: float = cut[1] * (1.0 + 0.08 * lumps.get_noise_3dv(dd * 2.3 + n * 5.0))   # the cut follows the lumps: never a straight edge
+			var k: float = cut[2]
+			var over := p.dot(n) - (h - k)
+			if over > 0.0:
+				p -= n * (over - k * (1.0 - exp(-over / k)))   # eases into the cut: a worn, rounded edge
+		# The bottom: flattened so it sits on the ground, with a small rounded rim.
+		var under := -p.y - (floor_h - 0.05)
+		if under > 0.0:
+			p.y += under - 0.05 * (1.0 - exp(-under / 0.05))
+		# A rough, pitted skin.
+		p += p.normalized() * (0.035 * grain.get_noise_3dv(d * 3.0) - 0.02 * absf(grain.get_noise_3dv(d * 7.0 + Vector3(9, 9, 9))))
+		dent[i] = clampf((before - p.length()) / 0.15, 0.0, 1.0)
+		pos[i] = p * r
+	# Smooth normals for the worn look.
+	var smooth := PackedVector3Array()
+	smooth.resize(pos.size())
+	for t in range(0, tris.size(), 3):
+		var fa := (pos[tris[t + 1]] - pos[tris[t]]).cross(pos[tris[t + 2]] - pos[tris[t]])   # outward
+		for j in 3:
+			smooth[tris[t + j]] += fa
+	var tone := rng.randf_range(0.86, 1.08)
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
-	var noise := FastNoiseLite.new()    # broad lumps
-	noise.seed = rng.randi()
-	noise.frequency = 0.9 / maxf(r, 0.1)
-	var fine := FastNoiseLite.new()     # small chips and pits
-	fine.seed = rng.randi()
-	fine.frequency = 3.2 / maxf(r, 0.1)
-	var strata := FastNoiseLite.new()   # the bands in the stone
-	strata.seed = rng.randi()
-	strata.frequency = 0.8
-	for i in n:
-		var pn: Vector3 = planes[i][0]
-		var pd: float = planes[i][1]
-		var face: Array = []
-		for p: Vector3 in pts:
-			if absf(pn.dot(p) - pd) < 0.02:
-				face.append(p)
-		if face.size() < 3:
+	for t in range(0, tris.size(), 3):
+		var ia := tris[t]
+		var ib := tris[t + 1]
+		var ic := tris[t + 2]
+		var fn := (pos[ib] - pos[ia]).cross(pos[ic] - pos[ia])   # outward
+		if fn.length() < 0.0000001:
 			continue
-		var c := Vector3.ZERO
-		for p: Vector3 in face:
-			c += p
-		c /= float(face.size())
-		var first: Vector3 = face[0]
-		var ax: Vector3 = (first - c).normalized()
-		var ay: Vector3 = pn.cross(ax)
-		face.sort_custom(func(a: Vector3, b: Vector3) -> bool:
-			return atan2((a - c).dot(ay), (a - c).dot(ax)) < atan2((b - c).dot(ay), (b - c).dot(ax)))
-		# Cut every fan triangle into 16 small ones, then push their corners in and out. The push fades to
-		# nothing at the face's edges, so faces still meet cleanly (no cracks) while their middles are rough.
-		var tone := rng.randf_range(0.84, 1.1)
-		var rc := {}   # each corner is shared by several small triangles, so it is worked out once
-		for t in face.size():
-			var tris: Array = [[c, face[t], face[(t + 1) % face.size()]]]
-			for level in 2:
-				var next: Array = []
-				for tri: Array in tris:
-					var p0: Vector3 = tri[0]
-					var p1: Vector3 = tri[1]
-					var p2: Vector3 = tri[2]
-					var m01 := (p0 + p1) * 0.5
-					var m12 := (p1 + p2) * 0.5
-					var m20 := (p2 + p0) * 0.5
-					next.append([p0, m01, m20])
-					next.append([m01, p1, m12])
-					next.append([m20, m12, p2])
-					next.append([m01, m12, m20])
-				tris = next
-			for tri: Array in tris:
-				var a: Vector3 = roughen(tri[0], pn, face, r, noise, fine, rc)
-				var b: Vector3 = roughen(tri[1], pn, face, r, noise, fine, rc)
-				var cc: Vector3 = roughen(tri[2], pn, face, r, noise, fine, rc)
-				var fn := (b - a).cross(cc - a)
-				if fn.length() < 0.00001:
-					continue
-				# Godot draws clockwise triangles as the front, which means this cross product must point
-				# into the rock. If it points out, swap two corners.
-				if fn.dot(pn) > 0.0:
-					var tmp := b
-					b = cc
-					cc = tmp
-				fn = -((b - a).cross(cc - a)).normalized()   # the outward face direction, used for lighting
-				for v: Vector3 in [a, b, cc]:
-					verts.append(v)
-					norms.append(fn)
-					# Grey with bands (strata) running through the stone, and a different shade for each face.
-					var band := 0.88 + 0.3 * (strata.get_noise_3d(v.x * 0.25, v.y * 1.4, v.z * 0.25) + 1.0) * 0.5
-					var speck := 0.92 + 0.16 * (fine.get_noise_3d(v.x * 4.0, v.y * 4.0, v.z * 4.0) + 1.0) * 0.5
-					var g := tone * band * speck
-					cols.append(Color(g, g * 0.98, g * 0.94))
+		fn = fn.normalized()
+		for idx in [ia, ic, ib]:   # Godot treats clockwise as the front
+			var v := pos[idx]
+			verts.append(v)
+			norms.append(smooth[idx].normalized().lerp(fn, 0.45).normalized())   # part smooth, part faceted: stone, not clay
+			var u := v / r
+			var band := 0.9 + 0.22 * (strata.get_noise_3d(u.x * 0.6, u.y * 3.0, u.z * 0.6) + 1.0) * 0.5
+			var speck := 0.93 + 0.14 * (grain.get_noise_3dv(u * 6.0) + 1.0) * 0.5
+			var g := tone * band * speck * (1.0 - 0.25 * dent[idx])
+			cols.append(Color(g, g * 0.98, g * 0.94))
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -191,31 +132,41 @@ static func make(rng: RandomNumberGenerator, r: float) -> Dictionary:
 	arrays[Mesh.ARRAY_COLOR] = cols
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	# The solid shape: a hull round a sample of the corners.
+	var hull := PackedVector3Array()
+	for i in range(0, pos.size(), 4):
+		hull.append(pos[i])
 	var shape := ConvexPolygonShape3D.new()
-	shape.points = PackedVector3Array(pts)
+	shape.points = hull
 	return {"mesh": mesh, "shape": shape}
 
-# Moves a point on a face in or out along the face's normal. Points on the face's edge do not move at all.
-static func roughen(p: Vector3, pn: Vector3, face: Array, r: float, noise: FastNoiseLite, fine: FastNoiseLite, rc: Dictionary) -> Vector3:
-	if rc.has(p):
-		return rc[p]
-	var d := 1.0e9
-	for i in face.size():
-		var e0: Vector3 = face[i]
-		var e1: Vector3 = face[(i + 1) % face.size()]
-		var seg := e1 - e0
-		var t := clampf((p - e0).dot(seg) / maxf(seg.length_squared(), 0.000001), 0.0, 1.0)
-		d = minf(d, p.distance_to(e0 + seg * t))
-	var w := clampf(d / (r * 0.22), 0.0, 1.0)
-	var amount := noise.get_noise_3d(p.x, p.y, p.z) * r * 0.11 + fine.get_noise_3d(p.x, p.y, p.z) * r * 0.05
-	var out := p + pn * amount * w
-	rc[p] = out
-	return out
-
-# If the cuts ever leave nothing usable, a plain lumpy block rather than no rock at all.
-static func make_fallback(rng: RandomNumberGenerator, r: float) -> Dictionary:
-	var bm := BoxMesh.new()
-	bm.size = Vector3(r * 1.6, r * 1.0, r * 1.4)
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, bm.get_mesh_arrays())
-	return {"mesh": mesh, "shape": bm.create_convex_shape()}
+# A sphere of evenly spread triangles: [unit corner directions, triangle corner indices].
+static var sphere_cache := {}
+static func icosphere(levels: int) -> Array:
+	if sphere_cache.has(levels):
+		return sphere_cache[levels]
+	var t := (1.0 + sqrt(5.0)) / 2.0
+	var v := PackedVector3Array([Vector3(-1, t, 0), Vector3(1, t, 0), Vector3(-1, -t, 0), Vector3(1, -t, 0),
+		Vector3(0, -1, t), Vector3(0, 1, t), Vector3(0, -1, -t), Vector3(0, 1, -t),
+		Vector3(t, 0, -1), Vector3(t, 0, 1), Vector3(-t, 0, -1), Vector3(-t, 0, 1)])
+	for i in v.size():
+		v[i] = v[i].normalized()
+	var f := PackedInt32Array([0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+		3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1])
+	for l in levels:
+		var mid := {}
+		var nf := PackedInt32Array()
+		for k in range(0, f.size(), 3):
+			var m := PackedInt32Array()
+			for e in 3:
+				var a := f[k + e]
+				var b := f[k + (e + 1) % 3]
+				var key := Vector2i(mini(a, b), maxi(a, b))
+				if not mid.has(key):
+					mid[key] = v.size()
+					v.append(((v[a] + v[b]) * 0.5).normalized())
+				m.append(mid[key])
+			nf.append_array(PackedInt32Array([f[k], m[0], m[2], f[k + 1], m[1], m[0], f[k + 2], m[2], m[1], m[0], m[1], m[2]]))
+		f = nf
+	sphere_cache[levels] = [v, f]
+	return [v, f]

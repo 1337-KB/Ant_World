@@ -7,7 +7,7 @@ extends Node
 #
 # How the mist is drawn (the way games draw smoke trails): each scent is one continuous ribbon from its
 # source to you, made of two strands that weave round each other. The ribbon always turns to face the
-# camera, and a shader scrolls two layers of noise along it toward you, so the mist visibly flows. The
+# camera (turning smoothly along its length, so bends never fold or twist), and a shader scrolls two layers of noise along it toward you, so the mist visibly flows. The
 # same noise eats away at its edges more and more along its length (alpha erosion), so it starts as a
 # thin, dense thread at the source and frays into wisps and fades as it spreads out near you. Where it
 # touches the ground it fades softly instead of cutting a hard line (a depth fade).
@@ -24,13 +24,17 @@ const DURATION := 8.0
 const COOLDOWN := 4.0
 const PER_KIND := 6           # the nearest few of each kind
 const PLUME := 22.0           # how far a streak reaches toward you
-const POINTS := 28            # points along each strand
+const POINTS := 48            # points along each strand (more points: rounder bends)
 const STRANDS := 2            # strands in each streak, weaving round each other
 const WIDTH_START := 0.3     # half-width at the source...
 const WIDTH_END := 0.95        # ...spreading to this near you
+const PUFFS := 44             # puffs along each strand, shown only where it runs toward the camera
+const DRIFT := 0.55           # how fast the puffs travel along (gaps between puffs per second)
 
 const SHADER := """
 shader_type spatial;
+const float END_ON_A = 0.55;
+const float END_ON_B = 0.85;
 render_mode unshaded, cull_disabled, depth_draw_never, blend_mix, fog_disabled;
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float flow_speed = 0.55;
@@ -39,30 +43,28 @@ varying float view_z;
 varying float head;
 
 void vertex() {
-	// NORMAL carries the direction the strand runs. Widen it sideways to that and to the camera.
+	// The ribbon is already turned to face the camera (draw() in the script does it, keeping the turn
+	// smooth from one point to the next). NORMAL carries the direction the strand runs.
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 tang = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vec3 to_cam = normalize(CAMERA_POSITION_WORLD - wp);
-	vec3 side = cross(tang, to_cam);
-	float l = length(side);
-	side = l > 0.001 ? side / l : vec3(0.0, 1.0, 0.0);
-	// Keep the side pointing the same way all along the strand (no flips into a bow-tie twist).
-	if (dot(side, vec3(0.0, 1.0, 0.0)) < 0.0) {
-		side = -side;
-	}
-	// Where the strand points nearly at the camera it gets narrow on screen, so fade it a little there.
-	head = 1.0 - 0.4 * smoothstep(0.85, 0.98, abs(dot(tang, to_cam)));
-	wp += side * (UV.x * 2.0 - 1.0) * UV2.x;
-	VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
+	// Where the strand points at the camera it would fold into slivers, so it fades out there.
+	head = 1.0 - smoothstep(END_ON_A, END_ON_B, abs(dot(tang, to_cam)));   // end-on: the puffs take over here
 	along = UV.y;
 	view_z = -(VIEW_MATRIX * vec4(wp, 1.0)).z;
 }
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// A hash that stays smooth for big inputs. (The old sin() hash broke into flat squares once the game had
+// been running a while, because sin() of a big number loses its precision on graphics cards.)
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // smooth fade: no square cell edges
 	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float fbm(vec2 p) {
@@ -70,7 +72,7 @@ float fbm(vec2 p) {
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
 		v += a * vnoise(p);
-		p = p * 2.03 + vec2(1.7, 9.2);
+		p = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * p * 2.03 + vec2(1.7, 9.2);   // each layer turned, so no grid lines up
 		a *= 0.5;
 	}
 	return v;
@@ -81,20 +83,20 @@ void fragment() {
 	float across = UV.x * 2.0 - 1.0;
 	float len = UV2.y;                      // strand length, so the noise is not stretched on long strands
 	float s = t * len * 0.35;               // distance along, in noise units
-	float seed = COLOR.a * 0.0 + UV2.y * 0.13;
+	float seed = UV2.y * 0.13;
+	float time = mod(TIME, 2000.0);         // kept small, for the same reason as the hash
 	// Two layers of noise flowing toward you at different speeds and sizes, one warping the other.
-	vec2 q = vec2(across * 0.9, s - TIME * flow_speed);
+	vec2 q = vec2(across * 0.9, s - time * flow_speed);
 	float warp = fbm(q * 1.3 + vec2(seed, 0.0));
-	float n = fbm(vec2(across * 1.4 + warp * 1.2, s * 1.6 - TIME * flow_speed * 1.6) + vec2(seed * 3.0, 0.0));
-	float n2 = fbm(vec2(across * 2.6, s * 3.2 - TIME * flow_speed * 2.4) + 4.0);
+	float n = fbm(vec2(across * 1.4 + warp * 1.2, s * 1.6 - time * flow_speed * 1.6) + vec2(seed * 3.0, 0.0));
+	float n2 = fbm(vec2(across * 2.6, s * 3.2 - time * flow_speed * 2.4) + 4.0);
 	float mist = n * 0.75 + n2 * 0.35;
-	// Soft across the width; the noise erodes the edges more and more along the strand.
-	float body = 1.0 - across * across;
-	body *= body;
-	float erode = mix(0.3, 0.5, t);
-	float shape = smoothstep(erode, erode + 0.3, mist * (0.55 + body * 0.8));
-	// Gaps open up in the mist as it drifts, so it reads as wisps, not a tube.
-	shape *= mix(1.0, smoothstep(0.3, 0.6, n2 + 0.15), 0.35 + 0.3 * t);
+	// Thickest along the middle, fading smoothly to nothing at both edges (no flat strip with hard sides).
+	float body = (exp(-across * across * 3.2) - exp(-3.2)) / (1.0 - exp(-3.2));
+	// Wisps, not blobs: the noise thins the mist out over a wide soft range, more and more along the strand.
+	float thin = mix(0.2, 0.42, t);
+	float shape = body * smoothstep(thin, thin + 0.55, mist * (0.7 + body * 0.5));
+	shape *= mix(1.0, smoothstep(0.15, 0.75, n2 + 0.15), 0.3 + 0.3 * t);
 	// Thin in at the source, fade out near you.
 	float ends = smoothstep(0.02, 0.14, t) * (1.0 - smoothstep(0.72, 1.0, t));
 	// Soft where it meets the ground (depth fade).
@@ -104,8 +106,82 @@ void fragment() {
 	float soft = clamp((scene_z - view_z) / 0.8, 0.0, 1.0);
 	float a = shape * ends * soft * head * mix(0.7, 0.45, t);
 	// A brighter, whiter core where the mist is dense.
-	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.12 * (1.0 - t));
+	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.2 * shape * (1.0 - t));   // paler where it's thick, like light in fog
 	ALPHA = clamp(a * COLOR.a, 0.0, 1.0);
+}
+"""
+
+# Where a strand runs toward (or away from) the camera, a flat ribbon would be seen end-on and fold into a
+# fan of slivers. There it fades out and soft round puffs of mist, which always face the camera, take over.
+const PUFF_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, blend_mix, fog_disabled;
+uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
+varying float along;
+varying float seed;
+varying float view_z;
+
+void vertex() {
+	// VERTEX is the puff's centre and UV the corner. UV2.x holds its radius in hundredths with a random seed
+	// in the fraction, UV2.y how far along the stream it is (0 at the source, 1 near you).
+	// Spread the corners out to face the camera.
+	along = UV2.y;
+	seed = fract(UV2.x);
+	float radius = floor(UV2.x) / 100.0;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec2 c = UV * 2.0 - 1.0;
+	float ang = seed * 6.2832;
+	c = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang))) * c;
+	vec3 right = INV_VIEW_MATRIX[0].xyz;
+	vec3 up = INV_VIEW_MATRIX[1].xyz;
+	wp += (right * c.x + up * c.y) * radius;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(wp, 1.0)).xyz;
+	view_z = -(VIEW_MATRIX * vec4(wp, 1.0)).z;
+}
+
+// A hash that stays smooth for big inputs (sin() of a big number breaks into squares on graphics cards).
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * vnoise(p);
+		p = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * p * 2.03 + vec2(1.7, 9.2);
+		a *= 0.5;
+	}
+	return v;
+}
+
+void fragment() {
+	vec2 c = UV * 2.0 - 1.0;
+	float r2 = dot(c, c);
+	// Round and soft, fading to nothing at the edge of the square.
+	float body = clamp((exp(-r2 * 2.6) - exp(-2.6)) / (1.0 - exp(-2.6)), 0.0, 1.0);
+	// Swirling wisps inside each puff, turning slowly, different in every puff.
+	float time = mod(TIME, 2000.0);
+	float sw = time * (0.25 + 0.2 * seed);
+	vec2 q = mat2(vec2(cos(sw), sin(sw)), vec2(-sin(sw), cos(sw))) * c;
+	float n = fbm(q * 1.6 + seed * 37.0 + vec2(0.0, time * 0.15));
+	float shape = body * smoothstep(0.3, 0.85, n + body * 0.2);
+	// Thin in at the source, fade out near you.
+	float ends = smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.7, 1.0, along));
+	// Soft where it meets the ground (depth fade).
+	float scene_d = texture(depth_tex, SCREEN_UV).r;
+	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene_d, 1.0);
+	float scene_z = -sv.z / sv.w;
+	float soft = clamp((scene_z - view_z) / 0.8, 0.0, 1.0);
+	ALBEDO = mix(COLOR.rgb, vec3(1.0), 0.2 * shape * (1.0 - along));
+	ALPHA = clamp(shape * ends * soft * mix(0.32, 0.16, along) * COLOR.a, 0.0, 1.0);   // faint each: the overlapping puffs build up the mist
 }
 """
 
@@ -119,6 +195,8 @@ var time_left := 0.0
 var cool := 0.0
 var sources: Array = []        # [Node3D or null, fixed position, colour]
 var im: ImmediateMesh
+var ribbon_mat: ShaderMaterial
+var puff_mat: ShaderMaterial
 var mi: MeshInstance3D
 var tint: ColorRect
 var told := false
@@ -231,7 +309,11 @@ func make_mesh() -> void:
 	var sh := Shader.new()
 	sh.code = SHADER
 	mat.shader = sh
-	mi.material_override = mat
+	ribbon_mat = mat
+	puff_mat = ShaderMaterial.new()
+	var psh := Shader.new()
+	psh.code = PUFF_SHADER
+	puff_mat.shader = psh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.extra_cull_margin = 200.0
 	mi.visible = false
@@ -242,7 +324,10 @@ func draw(list: Array, to: Vector3, fade: float) -> void:
 	im.clear_surfaces()
 	if list.is_empty():
 		return
-	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cam := get_viewport().get_camera_3d()
+	var cam_pos := cam.global_position if cam != null else to + Vector3(0, 3, 6)
+	var puffs: Array = []   # [centre, radius, along, seed, colour], drawn after the ribbons
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES, ribbon_mat)
 	for item in list:
 		var src: Vector3 = item[0]
 		var col: Color = item[1]
@@ -258,8 +343,10 @@ func draw(list: Array, to: Vector3, fade: float) -> void:
 		var lift := side.cross(dir).normalized()
 		if lift.y < 0.0:
 			lift = -lift
-		var length := minf(dist - 4.0, PLUME)   # stops a few steps short of you, so it never fills your view
-		if length < 1.5:
+		var length := maxf(minf(dist - 4.0, PLUME), 1.5)   # stops a few steps short of you, so it never fills your view
+		# As you close in on the source the streak thins away gently instead of snapping off.
+		var near := smoothstep(4.0, 10.0, dist)
+		if near < 0.001:
 			continue
 		var phase := src.x * 0.37 + src.z * 0.21
 		for k in STRANDS:
@@ -278,22 +365,86 @@ func draw(list: Array, to: Vector3, fade: float) -> void:
 				pts.append(p)
 			var w0 := WIDTH_START * (1.0 if k == 0 else 0.7)
 			var w1 := WIDTH_END * (1.0 if k == 0 else 0.65)
-			var c := Color(col.r, col.g, col.b, fade * (1.0 if k == 0 else 0.7))
+			var c := Color(col.r, col.g, col.b, fade * near * (1.0 if k == 0 else 0.7))
+			var lid := length + float(k) * 3.1   # UV2.y: length, also a per-strand seed
+			# Turn the ribbon to face the camera point by point. Each point's sideways direction is kept on
+			# the same side as the one before (no sudden flip), and where the strand points at the camera
+			# (no clear sideways) it keeps the previous one, so the ribbon bends round smoothly.
+			var lefts := PackedVector3Array()
+			var widths := PackedFloat32Array()
+			var tans := PackedVector3Array()
+			var prev := Vector3.ZERO
+			for i in POINTS:
+				var tan := (pts[mini(i + 1, POINTS - 1)] - pts[maxi(i - 1, 0)]).normalized()
+				var to_cam := (cam_pos - pts[i]).normalized()
+				var sd := tan.cross(to_cam)
+				var l := sd.length()
+				if prev == Vector3.ZERO:
+					prev = side if l < 0.05 else sd / l
+				if l < 0.05:
+					sd = prev
+				else:
+					sd /= l
+					if sd.dot(prev) < 0.0:
+						sd = -sd
+					sd = prev.lerp(sd, clampf(l * 4.0, 0.0, 1.0)).normalized()   # nearly end-on: lean on the last direction
+				prev = sd
+				lefts.append(sd)
+				tans.append(tan)
+				var t := float(i) / float(POINTS - 1)
+				var w := lerpf(w0, w1, sqrt(t))
+				# On a tight bend the inner edge would cross over itself: keep the ribbon narrower than the bend.
+				if i > 0 and i < POINTS - 1:
+					var a0 := (pts[i] - pts[i - 1])
+					var a1 := (pts[i + 1] - pts[i])
+					var ang := a0.angle_to(a1)
+					if ang > 0.001:
+						w = minf(w, 0.9 * (a0.length() + a1.length()) * 0.5 / ang)
+				widths.append(w)
+			# Puffs where the strand runs toward or away from the camera (the ribbon fades out there).
+			var shift := fposmod(clock * DRIFT + float(k) * 0.5, 1.0)
+			for j in PUFFS:
+				var tp := (float(j) + shift) / float(PUFFS)
+				var f := tp * float(POINTS - 1)
+				var i0 := mini(int(f), POINTS - 2)
+				var fr := f - float(i0)
+				var pp := pts[i0].lerp(pts[i0 + 1], fr)
+				var tn := tans[i0].lerp(tans[i0 + 1], fr).normalized()
+				var endon := smoothstep(0.5, 0.85, absf(tn.dot((cam_pos - pp).normalized())))
+				if endon < 0.01:
+					continue
+				var sdp := fposmod((float(j) - floor(clock * DRIFT + float(k) * 0.5)) * 0.6180339 + float(k) * 0.37 + phase * 0.11, 1.0)
+				var rad := lerpf(w0, w1, sqrt(tp)) * 0.9
+				puffs.append([pp, rad, tp, sdp, Color(c.r, c.g, c.b, c.a * endon * 0.4)])   # faint: seen end-on, many puffs stack up
+			# Smooth the widths a little so a narrowed bend eases in and out.
+			for pass_ in 2:
+				for i in range(1, POINTS - 1):
+					widths[i] = minf(widths[i], (widths[i - 1] + widths[i] * 2.0 + widths[i + 1]) * 0.25 + 0.02)
 			for i in POINTS - 1:
 				var t0 := float(i) / float(POINTS - 1)
 				var t1 := float(i + 1) / float(POINTS - 1)
-				var tan0 := (pts[mini(i + 1, POINTS - 1)] - pts[maxi(i - 1, 0)]).normalized()
-				var tan1 := (pts[mini(i + 2, POINTS - 1)] - pts[i]).normalized()
-				var wa := lerpf(w0, w1, sqrt(t0))
-				var wb := lerpf(w0, w1, sqrt(t1))
-				var lid := length + float(k) * 3.1   # UV2.y: length, also a per-strand seed
-				vtx(pts[i], tan0, Vector2(0, t0), Vector2(wa, lid), c)
-				vtx(pts[i], tan0, Vector2(1, t0), Vector2(wa, lid), c)
-				vtx(pts[i + 1], tan1, Vector2(1, t1), Vector2(wb, lid), c)
-				vtx(pts[i], tan0, Vector2(0, t0), Vector2(wa, lid), c)
-				vtx(pts[i + 1], tan1, Vector2(1, t1), Vector2(wb, lid), c)
-				vtx(pts[i + 1], tan1, Vector2(0, t1), Vector2(wb, lid), c)
+				var la := pts[i] - lefts[i] * widths[i]
+				var ra := pts[i] + lefts[i] * widths[i]
+				var lb := pts[i + 1] - lefts[i + 1] * widths[i + 1]
+				var rb := pts[i + 1] + lefts[i + 1] * widths[i + 1]
+				vtx(la, tans[i], Vector2(0, t0), Vector2(widths[i], lid), c)
+				vtx(ra, tans[i], Vector2(1, t0), Vector2(widths[i], lid), c)
+				vtx(rb, tans[i + 1], Vector2(1, t1), Vector2(widths[i + 1], lid), c)
+				vtx(la, tans[i], Vector2(0, t0), Vector2(widths[i], lid), c)
+				vtx(rb, tans[i + 1], Vector2(1, t1), Vector2(widths[i + 1], lid), c)
+				vtx(lb, tans[i + 1], Vector2(0, t1), Vector2(widths[i + 1], lid), c)
 	im.surface_end()
+	if not puffs.is_empty():
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLES, puff_mat)
+		for pf in puffs:
+			puff(pf[0], pf[1], pf[2], pf[3], pf[4])
+		im.surface_end()
+
+# One camera-facing puff: a square whose corners the shader spreads out to face you.
+func puff(p: Vector3, size: float, t: float, sd: float, c: Color) -> void:
+	for corner in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]:
+		# UV2: x packs the radius (in hundredths) with the seed in its fraction, y is how far along it is.
+		vtx(p, Vector3.UP, corner, Vector2(floorf(size * 100.0) + minf(sd, 0.999), t), c)
 
 func vtx(p: Vector3, tang: Vector3, uv: Vector2, uv2: Vector2, c: Color) -> void:
 	im.surface_set_normal(tang)

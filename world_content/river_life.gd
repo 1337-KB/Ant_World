@@ -178,20 +178,42 @@ static func foam_mat() -> ShaderMaterial:
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
-render_mode blend_mix, unshaded, cull_disabled, depth_draw_never;
+// Soft white water: fluffy, see-through at its edges, tinted by the river and lit by the sun, so it melts
+// into the water instead of sitting on it as white patches. It drifts downstream (the disc's +z).
+render_mode blend_mix, cull_disabled, depth_draw_never, specular_disabled;
 varying vec3 wpos;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Hash that stays smooth for big inputs (the old sin() one turned into squares once the game had run a while).
+float hash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float noise(vec2 p) {
-	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
 	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+// Several layers, each turned to its own angle so no grid shows through.
+float fluff(vec2 p) {
+	float v = 0.0;
+	v += noise(mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * p) * 0.5;
+	v += noise(mat2(vec2(0.28, -0.96), vec2(0.96, 0.28)) * p * 2.1 + 3.7) * 0.3;
+	v += noise(mat2(vec2(-0.7, 0.71), vec2(-0.71, -0.7)) * p * 4.3 + 9.1) * 0.2;
+	return v;
 }
 void vertex() { wpos = vec3(VERTEX.x * 4.0, 0.0, VERTEX.z * 9.0) + vec3(mod(MODEL_MATRIX[3].x, 37.0), 0.0, mod(MODEL_MATRIX[3].z, 37.0)); }   // small numbers: far from the middle of the world, big ones break the noise
 void fragment() {
 	float r = UV.x;
-	float n = noise(wpos.xz * 1.6 + vec2(TIME * 0.9, -TIME * 1.4)) * 0.6 + noise(wpos.xz * 3.7 - TIME * 2.0) * 0.4;
-	float a = (1.0 - smoothstep(0.35, 1.0, r)) * smoothstep(0.42, 0.78, n + 0.25 * (1.0 - r)) * 0.85;   // broken up, thinning out downstream
-	ALBEDO = vec3(0.95, 0.98, 1.0);
-	ALPHA = clamp(a * 1.2, 0.0, 0.95);
+	float t = mod(TIME, 600.0);
+	// Two copies drifting downstream at different speeds, warped a little, so the foam churns as it goes.
+	vec2 p = wpos.xz;
+	vec2 warp = vec2(noise(p * 0.7 + vec2(0.0, -t * 0.8)), noise(p * 0.7 + vec2(5.2, -t * 0.8))) - 0.5;
+	float n = fluff(p * 1.3 + warp * 1.2 + vec2(0.0, -t * 1.6)) * 0.6 + fluff(p * 2.4 - warp + vec2(2.0, -t * 2.6)) * 0.4;
+	float body = 1.0 - smoothstep(0.15, 1.0, r);           // thick by the stone, thinning out to nothing at the rim
+	float fine = fluff(vec2(p.x * 7.0, p.y * 3.5) + warp * 2.0 + vec2(0.0, -t * 4.0));   // small bubbles and streaks in it
+	float a = smoothstep(0.4, 0.75, n + 0.3 * body) * body * body * mix(0.55, 1.0, smoothstep(0.3, 0.7, fine));
+	ALBEDO = vec3(0.86, 0.92, 0.93);                       // a touch of the river's colour in it
+	ROUGHNESS = 0.9;
+	ALPHA = clamp(a * 0.75, 0.0, 0.7);
 }
 """
 	foam_mat_cache = ShaderMaterial.new()
