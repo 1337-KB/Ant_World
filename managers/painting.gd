@@ -2,6 +2,7 @@ class_name Painting
 extends Node
 
 # Painting with dye. Press Shift+P to take out your dye pots.
+#   [Shift + wheel] turn the hotbar wheel, which shows every colour you can mix while painting (hotbar_arc.gd)
 #   [1-7]   put a pigment in the mix, or take it out (see pigments.gd). One pigment gives its own colour; two
 #           mix like paint (yellow and blue make green, chalk makes a colour paler, charcoal darker).
 #   [X]     switch between spraying and stencils
@@ -169,11 +170,11 @@ func hud_text() -> String:
 		var k: String = Pigments.KINDS[i]
 		t += "%s[%d] %s %d   " % ["> " if mix.has(k) else "  ", i + 1, Pigments.COLOUR_NAMES[k], int(m.ant.inventory[k])]
 	if tool == SPRAY:
-		t += "\nSPRAY   [Hold left click] spray   [Right click] wash off   [Mouse wheel or [ ]] spray size   [X] stencils   [Shift+P] put away"
+		t += "\nSPRAY   [Shift + wheel] pick a colour   [Hold left click] spray   [Right click] wash off   [Mouse wheel or [ ]] spray size   [X] stencils   [Shift+P] put away"
 	else:
 		var st: String = STENCILS[stencil]
 		var label: String = STENCIL_LABELS[st] + ((": " + words) if st == "text" else "")
-		t += "\nSTENCIL: %s   [Left click] stamp   [Right click] wipe   [Mouse wheel] next stencil   [ ]] size   [Enter] type words   [X] spray" % label
+		t += "\nSTENCIL: %s   [Shift + wheel] pick a colour   [Left click] stamp   [Right click] wipe   [Mouse wheel] next stencil   [ ]] size   [Enter] type words   [X] spray" % label
 	if hint != "":
 		t += "\n" + hint
 	return t

@@ -228,6 +228,7 @@ var disasters := Disasters.new()   # rockfall and other events: see disasters.gd
 var raids := Raids.new()   # night raids on your colony: see raids.gd
 var springs: Springs       # spring grass blades that fling the ant: see springs.gd
 var travel: Travel         # seed gliding, finds along the way, rain showers: see travel.gd
+var umbrella: Node         # the leaf umbrella you can craft and hold in the rain: see umbrella.gd
 var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
 var scent: Scent           # [Z] to smell what is nearby: see scent.gd
 var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
@@ -397,6 +398,18 @@ func _ready() -> void:
 	crafting.outposts = outposts
 	crafting.ant = ant
 	add_child(crafting)
+	umbrella = preload("res://managers/umbrella.gd").new()
+	add_child(umbrella)
+	umbrella.setup(self)
+	crafting.crafted.connect(func(type: String):
+		if type == "umbrella":
+			umbrella.made())
+	crafting.arc.paint = paint   # while painting, the hotbar wheel picks dye colours (hotbar_arc.gd)
+	crafting.took_up.connect(func(t: String):
+		if t == "umbrella":
+			show_message("Leaf umbrella open. Rain can't hurt you.")
+		else:
+			show_message("Holding %s. Left click to place it." % Crafting.RECIPES[t]["label"]))
 	storage_ui = StorageUI.new()
 	storage_ui.ant = ant
 	add_child(storage_ui)
@@ -410,7 +423,9 @@ func _ready() -> void:
 	ant.plate_broke.connect(func(): show_message("A shell plate cracked and fell off. %s" % ("%d left." % ant.armor if ant.armor > 0 else "Craft a new one from shells.")))
 	ant.died.connect(func(): show_message("You were killed. You woke at %s." % outposts.last_spot))
 	ant.dash_hit_creature.connect(func(_c): show_message("Dash hit!"))
-	crafting.crafted.connect(func(t: String): show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
+	crafting.crafted.connect(func(t: String):
+		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
+			show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
 
 func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebuild: float, tree_skip: float, tree_chance: float, mounds: bool) -> FarTerrain:
 	var ft := FarTerrain.new()
@@ -573,9 +588,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					if n < PIECE_ORDER.size():
 						building.selected = n
 				else:
-					crafting.select_slot(n)
-					if crafting.held_type() != "":
-						show_message("Holding %s. Left click to place it." % Crafting.RECIPES[crafting.held_type()]["label"])   # the hotbar shows pictures, so say what it is
+					crafting.select_slot(n)   # the wheel turns there; crafting.took_up says what you are holding once it settles
 			KEY_R:
 				if building.build_mode or crafting.held_type() != "":
 					building.yaw += PI / 2.0   # turn the piece or item you are placing
@@ -684,6 +697,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open:
 			return   # a menu is open, so clicks belong to it
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if event.shift_pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not building.build_mode:
+				crafting.spin(-1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1)   # Shift + wheel turns the hotbar wheel
+				return
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and mould.on:
 				mould.change_brush(Molding.BRUSH_STEP if event.button_index == MOUSE_BUTTON_WHEEL_UP else -Molding.BRUSH_STEP)
 			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and paint.on:
@@ -709,7 +725,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				building.place_piece()
 			elif event.button_index == MOUSE_BUTTON_RIGHT:
 				building.remove_piece()
-		elif crafting.held_type() != "":
+		elif crafting.held_type() != "" and crafting.held_type() != "umbrella":
 			dig.dig_lock = true
 			if event.button_index == MOUSE_BUTTON_LEFT:
 				building.place_item()

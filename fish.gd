@@ -7,9 +7,9 @@ extends Creature
 # reach you, though a hunting fish will circle underneath and wait.
 # Passive fish drop sugar. Aggressive ones drop pearl shells.
 
-# Fish are true to life next to the ant: a sunfish is 8 to 12 ant lengths long, big enough to
-# swallow you. GROW scales the model (built at about one ant length) up to that.
-const GROW := 5.0
+# Fish are big next to the ant: about 3 to 4 ant lengths (a hunter up to about 5), big enough to be
+# a threat without filling the lake. GROW scales the model (built at about one ant length) up to that.
+const GROW := 3.0
 const PASSIVE_SPEED := 3.2
 const FLEE_SPEED := 9.0
 const HUNT_SIGHT := 18.0        # how far an aggressive fish notices a swimmer

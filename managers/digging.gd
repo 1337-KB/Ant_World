@@ -79,6 +79,19 @@ func handle_dig(delta: float) -> void:
 			m.show_message("The ground here is too hard to dig.")
 		return
 
+	# Deep ground is made a moment after the ground near the surface. If you are about to dig into some that
+	# is not made yet, make it now, so digging never opens a hole into nothing.
+	if digging:
+		var r := brush + 2.0
+		var seen := {}
+		for dx in [-r, r]:
+			for dz in [-r, r]:
+				var cp := World.world_to_chunk(floori(point.x + dx), floori(point.y - r), floori(point.z + dz))
+				var col := Vector2i(cp.x, cp.z)
+				if not seen.has(col) and m.world.is_pending(cp):
+					seen[col] = true
+					m.stream.make_deep_now(col)
+
 	if digging and Input.is_key_pressed(KEY_X):
 		has_last_dig = false
 		fill_ground(point, -cam.global_transform.basis.z)

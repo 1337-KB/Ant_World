@@ -28,6 +28,8 @@ const HEADLAMP_ENERGY := 0.5   # your own glow, so you can see a little when it 
 
 var openness := 1.0            # 1 = open sky above you, 0 = buried
 var openness_target := 1.0
+var rain_open := 1.0           # 1 = nothing over you that keeps rain off (ground, a roof, a log), 0 = under cover
+var rain_open_target := 1.0
 var cover_timer := 0.0
 var headlamp: OmniLight3D
 
@@ -44,6 +46,15 @@ func setup_headlamp() -> void:
 	m.ant.camera.add_child(headlamp)
 	headlamp.position = Vector3(0, 0.3, -0.6)
 
+# A roof, a log or anything else solid (not just the ground) in that direction. Only the rain uses this
+# (rain_open): the ground check alone did not see a cabin roof, so it rained inside. Light still goes by
+# the ground only, so standing near a tree does not darken the day.
+func solid_above(from: Vector3, dir: Vector3, length: float) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir.normalized() * length)
+	q.collision_mask = 1
+	q.exclude = [m.ant.get_rid()]
+	return not m.get_world_3d().direct_space_state.intersect_ray(q).is_empty()
+
 # Checks how much solid ground is over your head: one ray straight up and four slanted ones.
 func update_cover(delta: float) -> void:
 	cover_timer -= delta
@@ -56,7 +67,16 @@ func update_cover(delta: float) -> void:
 			if m.world.raycast(o, d, 45.0, 1.0) == null:
 				open += 1
 		openness_target = float(open) / float(dirs.size())
+		# For the rain, a roof counts too. Checked from the ant (not the camera, which sits behind and above),
+		# straight up and nearly straight up.
+		var a := m.ant.global_position + Vector3.UP * 0.5
+		var roofed := 0
+		for d in [Vector3.UP, Vector3(0.25, 1, 0), Vector3(-0.25, 1, 0), Vector3(0, 1, 0.25), Vector3(0, 1, -0.25)]:
+			if solid_above(a, d, 45.0) or m.world.raycast(a, d, 45.0, 1.0) != null:
+				roofed += 1
+		rain_open_target = 1.0 - float(roofed) / 5.0
 	openness = move_toward(openness, openness_target, delta * 2.0)
+	rain_open = move_toward(rain_open, rain_open_target, delta * 3.0)
 
 
 # Moves the sun, recolors the sky, and sends fireflies out at dusk.

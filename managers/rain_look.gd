@@ -48,7 +48,7 @@ func _process(delta: float) -> void:
 		return
 	wet = move_toward(wet, 1.0 if raining else 0.0, delta / (FADE_IN if raining else FADE_OUT))
 	m.atmos.wet = smoothstep(0.0, 1.0, wet)
-	var open := m.atmos.openness
+	var open: float = minf(m.atmos.openness, m.atmos.rain_open)   # under ground, or under a roof: no rain falling here
 	var under := m.water.camera_underwater()   # under a lake or river you see no rain falling
 	var strength := smoothstep(0.0, 1.0, wet) * open * (0.0 if under else 1.0)
 	streaks.emitting = strength > 0.01
@@ -65,10 +65,24 @@ func _process(delta: float) -> void:
 			var r := sqrt(randf()) * RING_R
 			var c := m.ant.global_position
 			var top := Vector3(c.x + cos(a) * r, c.y + 25.0, c.z + sin(a) * r)
-			var hit = m.world.raycast(top, Vector3.DOWN, 60.0, 0.2)
+			var hit = land_from(top, 60.0)
 			if hit != null:
 				var at: Vector3 = surface_or(hit)   # on a lake or river the ring spreads on the water, not on its bed
 				ring(at, randf_range(0.25, 0.5), randf_range(0.35, 0.55))
+
+# Where rain falling straight down from `top` first lands: the ground, or anything solid on it (a cabin
+# roof, a log, a rock), whichever it meets first. Null if nothing within `length`.
+func land_from(top: Vector3, length: float):
+	var hit = m.world.raycast(top, Vector3.DOWN, length, 0.5)
+	var q := PhysicsRayQueryParameters3D.create(top, top + Vector3.DOWN * length)
+	q.collision_mask = 1
+	q.exclude = [m.ant.get_rid()]
+	var r := m.get_world_3d().direct_space_state.intersect_ray(q)
+	if not r.is_empty():
+		var p: Vector3 = r["position"]
+		if hit == null or p.y > (hit as Vector3).y:
+			hit = p
+	return hit
 
 # Where rain landing at `hit` really lands: the water's surface if there is water over that spot.
 func surface_or(hit: Vector3) -> Vector3:

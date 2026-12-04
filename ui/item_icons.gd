@@ -101,6 +101,12 @@ static func grass_tuft() -> ArrayMesh:
 	return st.commit()
 
 func _draw_icon(type: String) -> void:
+	if type == "umbrella":
+		var u = preload("res://managers/umbrella.gd").new()
+		var um: Node3D = u.build_model()
+		u.free()
+		await _shoot(type, um, AABB(Vector3(-1.1, 0, -1.1), Vector3(2.2, 1.5, 2.2)), 2.9, 0.35)
+		return
 	var p := Placeable.new()
 	p.type = type
 	var size: Vector3 = Crafting.RECIPES[type]["size"]

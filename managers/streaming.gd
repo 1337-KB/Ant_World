@@ -30,6 +30,7 @@ var remesh_focus := Vector3.ZERO        # the chunks nearest this point are rebu
 
 func setup(main: Main) -> void:
 	m = main
+	m.world.pending_below = col_deep_from   # deep ground not made yet counts as solid (world.gd is_pending)
 
 # ---------- Terrain ----------
 
@@ -180,6 +181,22 @@ func gen_cache_worker(job: Dictionary) -> void:
 	gen_mutex.lock()
 	gen_done.append(job)
 	gen_mutex.unlock()
+
+# Makes a column's deep ground right now, waiting for it (digging calls this when you are about to dig into
+# deep ground that has not been made yet, so there is never a hole or a gap to fall through). It usually
+# takes a few hundredths of a second, and only happens when you dig down faster than it is made anyway.
+func make_deep_now(col: Vector2i) -> void:
+	if not col_data.has(col) or int(col_deep_from.get(col, Main.CY_MIN)) <= Main.CY_MIN:
+		return
+	deep_wanted.erase(col)
+	deep_wanted.push_front(col)
+	var until := Time.get_ticks_msec() + 3000
+	while int(col_deep_from.get(col, Main.CY_MIN)) > Main.CY_MIN and Time.get_ticks_msec() < until:
+		gen_step(1.0e9)
+		if int(col_deep_from.get(col, Main.CY_MIN)) > Main.CY_MIN:
+			OS.delay_msec(1)
+	if not deep_wanted.is_empty() and deep_wanted[0] == col:
+		deep_wanted.pop_front()
 
 func gen_busy() -> bool:
 	return not gen_inflight.is_empty() or not data_wanted.is_empty() or not deep_wanted.is_empty()

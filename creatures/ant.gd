@@ -42,12 +42,15 @@ const DASH_HIT_RADIUS := 2.2
 const EVADE_TIME := 0.35        # invulnerable this long after a side or back dash
 const ROCK_SLOW := 0.12        # slowdown when carrying a full load of rocks
 const ROCK_CAP := 12          # soldiers can carry this many rocks
+# A soldier carries only a little: enough to found a queen, build a campfire, make a leaf umbrella and light
+# fires with resin. Anything not listed here a soldier cannot carry at all (workers carry CAPACITY of each).
+const SOLDIER_CARRY := {"sugar": 30, "fiber": 30, "pebble": 10, "silk": 10, "resin": 10}
 # Classes. You change class by pressing E next to your queen.
 const ROLE_NAMES := ["Worker", "Soldier"]
 const ROLES := [
 	# Worker: quickest, carries a lot, normal acid spray.
 	{"speed": 1.2, "health": 100.0, "spray_range": 1.0, "spray_dmg": 1.0, "carry": 1.6, "soil": 1.5, "water": 1.5, "pickup": 1.6, "dig_max": 3.5, "dash_dmg": 1.0},
-	# Soldier: normal speed, tough, a powerful long acid spray, carries only soil and water.
+	# Soldier: normal speed, tough, a powerful long acid spray. Carries soil, water and a small pack (SOLDIER_CARRY).
 	{"speed": 1.0, "health": 160.0, "spray_range": 2.6, "spray_dmg": 1.3, "carry": 0.0, "soil": 1.0, "water": 1.0, "pickup": 1.0, "dig_max": 2.5, "dash_dmg": 2.25},
 ]
 const ARMOR_MAX := 3            # pearl shell plates you can wear
@@ -133,6 +136,9 @@ var acid_locked := false      # true after running dry, until it refills a bit
 var energy := ENERGY_MAX      # sprint energy
 var exhausted := false       # true after running out, until energy recovers
 var sprinting := false
+var umbrella_open := false     # holding the leaf umbrella over your head (managers/umbrella.gd): slow, no sprint or dash
+var umbrella_wear := 0.0       # how much of its rain life the umbrella has used (saved)
+var umbrella_age := 0.0        # seconds since it was made: it wilts after a while (saved)
 var hidden := false          # standing quietly inside a bush (see hiding.gd): creatures that are not close cannot see you
 const LOCK_BREAKAWAY := 99.0   # the lock always holds the enemy in sight (lower this, in radians, to let it release when you turn far away)
 const LOCK_TURN_RATE := 10.0   # how firmly the camera follows the enemy (lower = looser)
@@ -454,6 +460,8 @@ func _physics_process(delta: float) -> void:
 	var speed: float = SPEED * stat("speed") * (1.0 - load_slow()) * terrain_speed * trail_boost
 	if eating > 0.0:
 		speed *= EAT_MOVE   # you slow down to chew
+	if umbrella_open:
+		speed *= 0.7   # holding the leaf umbrella up (umbrella.gd WALK)
 
 	# Water: wading slows you down, and once your body is under the surface you swim.
 	var surf := -INF
@@ -468,7 +476,7 @@ func _physics_process(delta: float) -> void:
 	# Sprint: hold Shift while moving. Energy drains, and when it runs out you walk
 	# until it refills past RECOVER_AT.
 	sprinting = false
-	if not controls_locked and not swimming and Input.is_key_pressed(KEY_SHIFT) and input.length() > 0.0 and not exhausted:
+	if not controls_locked and not swimming and not umbrella_open and Input.is_key_pressed(KEY_SHIFT) and input.length() > 0.0 and not exhausted:
 		sprinting = true
 		speed *= SPRINT_MULT
 		energy = maxf(0.0, energy - SPRINT_DRAIN * sprint_cost_mult * delta)
@@ -480,7 +488,7 @@ func _physics_process(delta: float) -> void:
 			exhausted = false
 
 	# Dash
-	var key_now := not controls_locked and Input.is_key_pressed(DASH_KEY)
+	var key_now := not controls_locked and not umbrella_open and Input.is_key_pressed(DASH_KEY)
 	if key_now and not dash_key_down and not swimming and attached and webbed_time <= 0.0 and dash_cd <= 0.0 and dash_time <= 0.0 and energy >= DASH_COST:
 		start_dash()
 	dash_key_down = key_now
@@ -888,6 +896,8 @@ func carry_cap(kind: String) -> float:
 		"soil": return soil_cap()
 		"water": return water_cap()
 		"rock": return float(ROCK_CAP) if role == 1 else 0.0
+	if role == 1:
+		return float(SOLDIER_CARRY.get(kind, 0))
 	return float(CAPACITY) * stat("carry")
 
 func set_carried(kind: String, value: float) -> void:

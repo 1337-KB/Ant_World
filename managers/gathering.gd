@@ -86,7 +86,7 @@ func _process(delta: float) -> void:
 			plant_target = {}
 			var cam := ant.camera
 			var hit = m.world.raycast(cam.global_position, -cam.global_transform.basis.z, Planting.PULL_FROM + 4.0)
-			if hit != null and (hit as Vector3).distance_to(ant.global_position) < Planting.PULL_FROM:
+			if hit != null and (hit as Vector3).distance_to(ant.global_position) < Planting.PULL_FROM and ant.role != 1:   # soldiers do not gather seeds
 				plant_target = m.planting.pull_target(hit)
 		if plant_target.is_empty():
 			hide_marker()

@@ -46,7 +46,7 @@ func stream_end(origin: Vector3, aim: Vector3, reach: float) -> Vector3:
 # Hold G to spray acid in front of the camera. It hurts creatures in a narrow cone.
 func handle_spray(delta: float) -> void:
 	var want := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.ant.controls_locked \
-			and not m.building.build_mode and Input.is_key_pressed(KEY_G)
+			and not m.building.build_mode and not m.ant.umbrella_open and Input.is_key_pressed(KEY_G)
 	if m.ant.acid_locked and m.ant.acid >= 20.0:
 		m.ant.acid_locked = false
 	var spraying := want and m.ant.acid > 0.0 and not m.ant.acid_locked
@@ -138,12 +138,12 @@ func build_class_menu() -> void:
 	box.add_child(title)
 	var descs := [
 		"WORKER  [1]\nQuickest ant. Carries a lot of every resource and picks things up from further away. Average acid spray.",
-		"SOLDIER  [2]\nTougher, with a longer health bar and a powerful long acid spray. Carries only soil and water, eats sugar on the spot. Press Y to turn soil into rocks, V to throw them.",
+		"SOLDIER  [2]\nTougher, with a longer health bar and a powerful long acid spray. Carries soil, water and a small pack (30 sugar, 30 fiber, 10 pebbles, 10 silk, 10 resin): enough to make a queen, a campfire or a leaf umbrella, and to light fires. Press Y to turn soil into rocks, V to throw them.",
 	]
 	class_buttons.clear()
 	for i in 2:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(540, 96)
+		b.custom_minimum_size = Vector2(540, 112)
 		b.pressed.connect(choose_role.bind(i))
 		var l := Label.new()
 		l.text = descs[i]
@@ -213,6 +213,9 @@ func convert_soil_to_rock() -> void:
 		m.ant.rocks += 1
 
 func throw_rock() -> void:
+	if m.ant.umbrella_open:
+		m.show_message("Fold your umbrella away first.")
+		return
 	if m.ant.role != 1 or m.building.build_mode or m.ant.controls_locked or rock_cd > 0.0:
 		return
 	if m.ant.rocks <= 0:
@@ -364,6 +367,9 @@ func finish_line() -> void:
 		m.show_message("A line of fire, %d units long (%d resin). Creatures will not cross it." % [roundi(length), cost])
 
 func light_fire() -> void:
+	if m.ant.umbrella_open:
+		m.show_message("Fold your umbrella away first.")
+		return
 	if int(m.ant.inventory["resin"]) <= 0:
 		m.show_message("You need resin to light a fire. Collect the amber drops.")
 		return

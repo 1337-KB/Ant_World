@@ -106,13 +106,15 @@ func update_hud(delta: float) -> void:
 		var held := m.crafting.held_type()
 		if m.ant.swimming:
 			text += "Swimming: [W/S] swim where you look   [Space] up   [Ctrl] dive\n"
-		if held != "":
-			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
+		if held == "umbrella":
+			text += m.umbrella.hud_text()
+		elif held != "":
+			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number or Shift + wheel] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
 		else:
 			if m.show_help:
 				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
 				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat sugar   [Q] feed queen\n"
-				text += "[Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
+				text += "[Shift + wheel] turn the hotbar wheel   [Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				if m.ant.role == 1:
 					text += "   [Y] soil to rock   [V] throw rock"
 				text += "\n"

@@ -685,6 +685,25 @@ func wake_pickups(point: Vector3, radius: float) -> void:
 	for p in Registry.of("pickups"):
 		if (p as Pickup).global_position.distance_to(point) < radius + 2.0:
 			(p as Pickup).freeze = false
+	# Dew drops, crumbs and aphids whose ground was dug away drop down onto the ground below (or are gone if
+	# there is none close), instead of hanging in the air.
+	for f in Registry.of("finds"):
+		var fn := f as Node3D
+		if fn == null or not is_instance_valid(fn) or fn.global_position.distance_to(point) > radius + 2.5:
+			continue
+		var fp := fn.global_position
+		if world.sample_density(fp - Vector3(0, 0.25, 0)) > 0.0:
+			continue   # still on the ground
+		var hit = world.raycast(fp + Vector3(0, 0.1, 0), Vector3.DOWN, 30.0, 0.2)
+		if hit == null:
+			Registry.remove(fn, "finds")
+			fn.queue_free()
+			continue
+		var tw := fn.create_tween()
+		tw.tween_property(fn, "global_position", hit as Vector3, clampf(sqrt(fp.y - (hit as Vector3).y) * 0.18, 0.1, 0.8)).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	# Plants you sowed (planting.gd) come loose the same way, and you get the seed back.
+	if m.planting != null:
+		m.planting.uproot_unsupported(point, radius)
 
 # ---------- Biome relics ----------
 # Rare glowing relics lie in the far biomes. Each one marks a tall beam of light. Collect them to break

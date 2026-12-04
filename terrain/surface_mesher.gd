@@ -153,7 +153,11 @@ static func neighbors_of(world: World, cpos: Vector3i) -> Array:
 	for oy in range(-1, 2):
 		for oz in range(-1, 2):
 			for ox in range(-1, 2):
-				near.append(world.get_chunk(cpos + Vector3i(ox, oy, oz)))
+				var n := cpos + Vector3i(ox, oy, oz)
+				var ch := world.get_chunk(n)
+				if ch == null and world.is_pending(n):
+					ch = World.solid_stub()   # deep ground not made yet: solid, so no hole shows into it
+				near.append(ch)
 	return near
 
 static func build(world: World, cpos: Vector3i) -> ArrayMesh:

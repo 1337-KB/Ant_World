@@ -209,7 +209,7 @@ func pick_finds(delta: float) -> void:
 # ---------- Events ----------
 
 func exposed() -> bool:
-	return not m.ant.hidden and m.atmos.openness > 0.55 and not m.ant.swimming
+	return not m.ant.hidden and m.atmos.openness > 0.55 and m.atmos.rain_open > 0.55 and not m.ant.swimming and not m.ant.umbrella_open   # an open leaf umbrella keeps the drops off
 
 func events(delta: float) -> void:
 	update_rain(delta)
@@ -263,7 +263,7 @@ func update_rain(delta: float) -> void:
 		var r := sqrt(randf()) * RAIN_RADIUS
 		target = c + Vector3(cos(a) * r, 0, sin(a) * r)
 	var top := Vector3(target.x, c.y + 30.0, target.z)
-	var hit = m.world.raycast(top, Vector3.DOWN, 70.0, 0.5)
+	var hit = rain_look.land_from(top, 70.0)   # the ground, or a roof or log in the way
 	if hit == null:
 		return
 	hit = rain_look.surface_or(hit)   # over water, the drop lands on the surface

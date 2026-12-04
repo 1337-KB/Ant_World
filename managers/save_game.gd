@@ -377,6 +377,8 @@ func restore_ant() -> void:
 			ant.inventory[k] = int(inv[k])
 	ant.armor = clampi(int(a.get("armor", 0)), 0, Ant.ARMOR_MAX)
 	ant.armor_wear = float(a.get("armor_wear", 0.0))
+	ant.umbrella_wear = float(a.get("umbrella_wear", 0.0))
+	ant.umbrella_age = float(a.get("umbrella_age", 0.0))
 	ant.show_armor()
 	ant.soil = float(a.get("soil", 0.0))
 	ant.water = float(a.get("water", 0.0))
@@ -502,7 +504,7 @@ func capture() -> Dictionary:
 		"ant": {
 			"xf": ant.global_transform, "health": ant.health, "role": ant.role,
 			"inv": ant.inventory.duplicate(), "soil": ant.soil, "water": ant.water,
-			"armor": ant.armor, "armor_wear": ant.armor_wear, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
+			"armor": ant.armor, "armor_wear": ant.armor_wear, "umbrella_wear": ant.umbrella_wear, "umbrella_age": ant.umbrella_age, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
 		},
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,

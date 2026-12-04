@@ -118,7 +118,9 @@ func toggle() -> void:
 			m.mould.on = false
 		if m.paint != null:
 			m.paint.on = false
-		if owned().is_empty():
+		if owned().is_empty() and m.ant.role == 1:
+			m.show_message("Planting. You have no seeds, and soldiers can't gather them: a worker pulls up plants for seeds.")
+		elif owned().is_empty():
 			m.show_message("Planting. You have no seeds yet: press E at a flower, bush, mushroom or grass to pull it up and keep its seeds.")
 		else:
 			m.show_message("Planting. [1-9] or mouse wheel: choose seeds, left click: plant, right click: pull up what you planted. [Shift+T] put away.")
@@ -344,6 +346,29 @@ func remove_in(center: Vector3, radius: float) -> int:
 		remove(id)
 	return gone.size()
 
+# Ground was dug away (content.gd wake_pickups): anything you planted that is now standing on nothing comes
+# loose, and you get its seed back rather than leaving it hanging in the air.
+func uproot_unsupported(center: Vector3, radius: float) -> void:
+	var gone: Array = []
+	for id in nodes:
+		var n = nodes[id]
+		if not is_instance_valid(n):
+			continue
+		var p: Vector3 = (n as Node3D).global_position
+		if Vector2(p.x - center.x, p.z - center.z).length() > radius + 1.5:
+			continue
+		var below: Vector3 = p - (n as Node3D).global_transform.basis.y * 0.3
+		if m.world.sample_density(below) <= 0.0 and m.world.sample_density(p - Vector3(0, 0.3, 0)) <= 0.0:
+			gone.append(id)
+	for id in gone:
+		var rec: Dictionary = records.get(id, {})
+		if rec.has("kind"):
+			add_seeds(String(rec["kind"]), 1)
+		var n = nodes.get(id)
+		if n != null and is_instance_valid(n):
+			Effects.dust(m, (n as Node3D).global_position, 0.4, Color(0.42, 0.33, 0.24))
+		remove(id)
+
 # A region of land was built: put back what you planted there (content.gd).
 func region(job: Dictionary) -> void:
 	var key: Vector2i = job["key"]
@@ -403,8 +428,8 @@ func pull_target(p: Vector3) -> Dictionary:
 
 # E at a plant: pull it up and keep its seeds. True if E was used.
 func pull(t: Dictionary) -> bool:
-	if t.is_empty():
-		return false
+	if t.is_empty() or m.ant.role == 1:
+		return false   # soldiers do not gather seeds; workers do
 	if t.has("node") and not is_instance_valid(t["node"]):
 		return false   # the bush went with its land as you walked on
 	match String(t["type"]):

@@ -9,6 +9,12 @@ const BEDROCK_Y := -77
 signal carved(lo: Vector3, hi: Vector3)
 
 var chunks := {}
+# Deep ground is generated a little after the ground near the surface (streaming.gd). Until it is, the layers
+# below a column's generated ones do not exist yet, and they used to count as air: you could fall into them,
+# see empty space through a tunnel wall where they sat, or dig into them. Now they count as solid stone
+# until they are made. Column -> its lowest generated layer (streaming.gd col_deep_from, the same dictionary).
+var pending_below := {}
+static var stub: Chunk   # a solid stand-in for a chunk that is not made yet
 var last_removed := 0.0   # volume of ground removed by the latest dig
 var last_added := 0.0     # volume of ground added by the latest fill
 
@@ -29,27 +35,43 @@ static func world_to_local(wx: int, wy: int, wz: int) -> Vector3i:
 func get_chunk(cpos: Vector3i) -> Chunk:
 	return chunks.get(cpos)
 
+# True for a chunk under the ground that has not been generated yet.
+func is_pending(cpos: Vector3i) -> bool:
+	var low = pending_below.get(Vector2i(cpos.x, cpos.z))
+	return low != null and cpos.y < int(low) and not chunks.has(cpos)
+
+static func solid_stub() -> Chunk:
+	if stub == null:
+		stub = Chunk.new()
+		stub.density.fill(1.0)
+		stub.material.fill(Blocks.STONE)
+	return stub
+
 func get_or_create_chunk(cpos: Vector3i) -> Chunk:
 	if not chunks.has(cpos):
 		chunks[cpos] = Chunk.new()
 	return chunks[cpos]
 
-# Missing chunks count as air.
+# Missing chunks count as air, unless they are underground ground not generated yet (solid).
 func get_density(wx: int, wy: int, wz: int) -> float:
-	var chunk := get_chunk(world_to_chunk(wx, wy, wz))
+	var cp := world_to_chunk(wx, wy, wz)
+	var chunk := get_chunk(cp)
 	if chunk == null:
-		return -1.0
+		return 1.0 if is_pending(cp) else -1.0
 	var l := world_to_local(wx, wy, wz)
 	return chunk.get_density(l.x, l.y, l.z)
 
 func get_material(wx: int, wy: int, wz: int) -> int:
-	var chunk := get_chunk(world_to_chunk(wx, wy, wz))
+	var cp := world_to_chunk(wx, wy, wz)
+	var chunk := get_chunk(cp)
 	if chunk == null:
-		return Blocks.AIR
+		return Blocks.STONE if is_pending(cp) else Blocks.AIR
 	var l := world_to_local(wx, wy, wz)
 	return chunk.get_material(l.x, l.y, l.z)
 
 func set_voxel(wx: int, wy: int, wz: int, d: float, mat: int) -> void:
+	if is_pending(world_to_chunk(wx, wy, wz)):
+		return   # not made yet: changing it would leave a chunk of empty air there for good
 	var chunk := get_or_create_chunk(world_to_chunk(wx, wy, wz))
 	var l := world_to_local(wx, wy, wz)
 	chunk.set_voxel(l.x, l.y, l.z, d, mat)
@@ -80,7 +102,7 @@ func dig_capsule(a: Vector3, b: Vector3, radius: float) -> Array[Vector3i]:
 				var dist := p.distance_to(a + ab * t)
 				var old_d := get_density(x, y, z)
 				var new_d := maxf(minf(old_d, dist - radius), -1.0)
-				if new_d < old_d:
+				if new_d < old_d and not is_pending(world_to_chunk(x, y, z)):   # deep ground not made yet stays put
 					var chunk := get_or_create_chunk(world_to_chunk(x, y, z))
 					var l := world_to_local(x, y, z)
 					chunk.set_density(l.x, l.y, l.z, new_d)
@@ -156,7 +178,7 @@ func dig_shape(center: Vector3, axis: Vector3, up: Vector3, r: float, shape: Str
 				var dist := maxf(flat, along)
 				var old_d := get_density(gx, gy, gz)
 				var new_d := maxf(minf(old_d, dist), -1.0)
-				if new_d < old_d:
+				if new_d < old_d and not is_pending(world_to_chunk(gx, gy, gz)):
 					var chunk := get_or_create_chunk(world_to_chunk(gx, gy, gz))
 					var l := world_to_local(gx, gy, gz)
 					chunk.set_density(l.x, l.y, l.z, new_d)
