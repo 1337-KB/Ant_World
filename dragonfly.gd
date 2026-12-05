@@ -19,9 +19,9 @@ const STALK_HEIGHT := 9.0      # how high above you it circles
 const TELL_TIME := 1.2         # how long it hovers and marks you before the dive
 const DIVE_SPEED := 26.0
 const DIVE_RADIUS := 3.0       # a dive hits you if you are this close when it passes
-# A green darner is about 6 ant lengths long with a 9 ant-length wingspan: GROW scales the model
-# (built at about half that) up to it.
-const GROW := 1.8
+# GROW scales the model (built at about 3 ant lengths long). At 1.15 it is about 3.5 ant lengths
+# long with about a 5 ant-length wingspan: big next to you, but not filling the sky.
+const GROW := 1.15
 const DIVE_DAMAGE := 18.0
 const RECOVER_TIME := 1.5
 const CRASH_TIME := 2.6
@@ -48,7 +48,7 @@ var model: DragonflyModel
 func _ready() -> void:
 	max_health = 45.0
 	solid = false                # flyers pass through others
-	hit_radius = 2.2 * 1.5       # a fast flyer is hit anywhere close to its middle
+	hit_radius = 2.2 * 1.5 * GROW / 1.8   # a fast flyer is hit anywhere close to its middle (kept in step with its size)
 	bar_height = 2.2 * GROW
 	bar_scale = 1.5
 	super()
@@ -131,6 +131,8 @@ func cast(from: Vector3, to: Vector3) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func _physics_process(delta: float) -> void:
+	if shelter_step(delta):
+		return   # gliding down to roost in the grass at dusk, or rising at dawn
 	if not active:
 		return   # asleep for the night
 	if ridden:
@@ -271,6 +273,16 @@ func crash_fall(delta: float) -> void:
 
 # Smoothly speeds up toward a wanted velocity, slides around anything solid in the way, and
 # never drops below the ground or leaves the world.
+# At dusk it glides down to roost in the grass by its home.
+func go_home(d: Vector3, delta: float) -> void:
+	var goal := d + Vector3(0, 0.5, 0)
+	var off := goal - global_position
+	fly(off.normalized() * PATROL_SPEED * clampf(off.length() / 8.0, 0.3, 1.0), ACCEL * 0.6, delta, true)
+	animate(delta)
+
+func sink_depth() -> float:
+	return 0.4
+
 func fly(want: Vector3, accel: float, delta: float, avoid: bool) -> void:
 	vel = vel.move_toward(want, accel * delta)
 	if vel.length() < 0.01:

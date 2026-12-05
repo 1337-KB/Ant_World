@@ -45,6 +45,42 @@ func restore_live_state(list: Array) -> void:
 			stock[k] = int(e["stock"][k])
 		col["saved_qhp"] = float(e["qhp"])
 
+# ---------- Dens ----------
+# Each creature home gets one den a few steps away (den.gd), kept while its land is loaded, so a
+# creature that comes back after dying uses the same one. Fliers just settle into the grass there.
+var dens := {}   # home (rounded) -> Den or a Vector3 for fliers
+
+func den_for(home: Vector3, kind: String, size: float) -> Vector3:
+	var key := Vector3i(roundi(home.x), roundi(home.y), roundi(home.z))
+	var have = dens.get(key)
+	if have is Den and is_instance_valid(have):
+		return (have as Den).global_position
+	if have is Vector3:
+		return have
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(key)
+	var p := home
+	for i in 6:
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(2.0, 5.0)
+		var q := home + Vector3(cos(a) * r, 0.0, sin(a) * r)
+		if not m.terrain.near_pool(q.x, q.z, 1.4) and not m.content.near_obstacle(q.x, q.z, 1.2):
+			p = q
+			break
+	p.y = m.terrain.ground_height(p.x, p.z)
+	if kind == "":
+		dens[key] = p
+		return p
+	var d := Den.new()
+	d.kind = kind
+	d.size = size
+	d.seed_v = hash(key)
+	d.rotation.y = rng.randf() * TAU
+	m.stream.region_node(m.stream.region_key(p.x, p.z)).add_child(d)
+	d.global_position = p + Vector3(0, 0.02, 0)
+	dens[key] = d
+	return p
+
 func spawn_firefly(pos: Vector3) -> void:
 	var f := Firefly.new()
 	f.ant = m.ant
@@ -54,6 +90,7 @@ func spawn_firefly(pos: Vector3) -> void:
 	f.died.connect(_on_creature_died)
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(f)
 	f.global_position = pos
+	f.den = den_for(pos, "", 1.0)
 	f.set_active(m.atmos.night_creatures)
 
 func spawn_dragonfly(pos: Vector3) -> Creature:
@@ -65,6 +102,7 @@ func spawn_dragonfly(pos: Vector3) -> Creature:
 	d.died.connect(_on_creature_died)
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(d)
 	d.global_position = pos
+	d.den = den_for(pos, "", 1.0)
 	d.set_active(not m.atmos.night_creatures)   # it hunts by day
 	return d
 
@@ -90,6 +128,7 @@ func spawn_spider(pos: Vector3) -> Creature:
 	sp.died.connect(_on_creature_died)
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(sp)
 	sp.global_position = pos
+	sp.den = den_for(pos, "silk", 1.15)
 	sp.set_active(m.atmos.night_creatures)
 	return sp
 
@@ -123,6 +162,7 @@ func spawn_beetle(pos: Vector3) -> Creature:
 	b.died.connect(_on_creature_died)
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(b)
 	b.global_position = pos
+	b.den = den_for(pos, "burrow", 1.35)
 	b.set_active(not m.atmos.night_creatures)
 	return b
 
@@ -137,6 +177,7 @@ func spawn_centipede(pos: Vector3) -> Creature:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(c)
 	c.global_position = pos
 	c.resize(Centipede.NORMAL_SIZE)
+	c.den = den_for(pos, "stone", 1.1)
 	c.set_active(m.atmos.night_creatures)
 	return c
 

@@ -39,6 +39,8 @@ var pools := []     # surface pools: {x, z, radius, depth, rim, stock, ...}
 var pool_cells := {}      # Vector2i -> pools in that square (made the first time it is looked at)
 var pocket_cells := {}    # same for underground pockets
 var mound_cells := {}     # same for termite mounds ({} when a square has none)
+var rival_prims: Array = []     # the red ants' tunnels and chambers under their nest (rival.gd), carved like a mound's
+var rival_xz := Vector2.INF     # the middle of that nest
 # A chunk that is solid all through, and so are all its neighbors, has no surface to draw. Most of
 # the deep ground is like this, so it is never meshed. Digging into it clears the mark.
 var solid_chunks := {}
@@ -310,6 +312,8 @@ func shallow_layer(col: Vector2i, cache: Dictionary) -> int:
 	var ms := mound_site(Vector2i(floori(mx / Main.MOUND_CELL), floori(mz / Main.MOUND_CELL)))
 	if not ms.is_empty() and Vector2(mx - float(ms["x"]), mz - float(ms["z"])).length() < float(ms["R"]) + 60.0:
 		margin = Main.DEEP_NEAR_MOUND
+	if rival_xz != Vector2.INF and Vector2(mx, mz).distance_to(rival_xz) < 60.0:
+		margin = Main.DEEP_NEAR_MOUND   # the red ants live down there too
 	return clampi(floori((float(cache["min"]) - margin) / Chunk.SIZE), Main.CY_MIN, Main.HEIGHT_CHUNKS - 1)
 
 # Filling a chunk from the height function is split in three so the heavy middle part can run on a worker thread:
@@ -329,7 +333,14 @@ func prepare_chunk(cpos: Vector3i, cache: Dictionary) -> Dictionary:
 	# The worker threads get their own copies. The water code keeps adding fields to the live pocket
 	# records on the main thread (its mesh, rebuild flags...), and a dictionary that grows while another
 	# thread reads it can briefly lose keys: that was the "Invalid access to 'rmin'" (and 'x') error.
-	return {"cpos": cpos, "near": snapshot(near), "cones": snapshot(cones), "prims": snapshot(mound.get("prims", [])), "dead": mound.get("dead", false)}
+	var rprims := []
+	if not rival_prims.is_empty():
+		var lo := Vector3(origin)
+		var hi := lo + Vector3.ONE * Chunk.SIZE
+		for pr in rival_prims:
+			if aabb_hits(pr["lo"], pr["hi"], lo, hi):
+				rprims.append(pr)
+	return {"cpos": cpos, "near": snapshot(near), "cones": snapshot(cones), "prims": snapshot(mound.get("prims", [])), "dead": mound.get("dead", false), "rprims": snapshot(rprims)}
 
 static func snapshot(list: Array) -> Array:
 	var out := []
@@ -344,6 +355,7 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 	var near: Array = job["near"]
 	var cones: Array = job["cones"]
 	var prims: Array = job["prims"]
+	var rprims: Array = job.get("rprims", [])
 	var dead_mound: bool = job["dead"]
 	var chunk: Chunk = null
 	var all_solid := true   # stays true while every voxel in this chunk is fully solid
@@ -437,6 +449,14 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 						dens = clampf(sdf2, -1.0, 1.0)
 					if sdf2 < 1.8 and dens > 0.0:
 						mat = Blocks.DEAD_MOUND if dead_mound else Blocks.MOUND
+
+				# The red ants' nest: tunnels and chambers dug into the plain soil, with packed earth walls.
+				for pr in rprims:
+					var sdf3 := prim_sdf(pr, x, y, z)
+					if sdf3 < dens:
+						dens = clampf(sdf3, -1.0, 1.0)
+					if sdf3 < 1.2 and dens > 0.0 and mat != Blocks.STONE:
+						mat = Blocks.DIRT
 
 				if dens < 1.0:
 					all_solid = false

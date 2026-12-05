@@ -10,6 +10,76 @@ extends RefCounted
 static var soft: Texture2D
 static var mats := {}
 
+# ---------- Wisps of dust ----------
+# Dust that hangs in the air (a sandstorm, a ceiling about to come down) is drawn as ragged, drifting
+# wisps instead of round puffs: each sprite is torn up by two layers of moving noise, so no two look
+# alike and none has a round edge; it fades where it meets the ground or a wall instead of cutting a
+# hard line through it, fades away as it gets close to the camera, and fades in and out over its life.
+
+static var wisp_shader: Shader
+static var wisp_noise: NoiseTexture2D
+
+const WISP_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
+uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
+uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
+uniform vec4 tint : source_color = vec4(0.8, 0.66, 0.45, 0.35);
+uniform float stretch = 1.0;     // the sprite's width over its height, so the noise is not squashed
+uniform float drift = 0.04;      // how fast the noise slides across it
+uniform float softness = 1.5;    // how far before a surface it fades out
+varying float phase;
+varying float seed;
+void vertex() {
+	// Face the camera, keeping the particle's size.
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
+	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0), vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0), vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
+	phase = INSTANCE_CUSTOM.y;
+	seed = fract(float(INSTANCE_ID) * 0.6180339);
+}
+void fragment() {
+	vec2 c = UV * 2.0 - 1.0;
+	float edge = 1.0 - smoothstep(0.2, 1.0, length(c));
+	vec2 nuv = UV * vec2(stretch, 1.0) * 0.45 + vec2(seed * 7.3, seed * 3.1);
+	float n1 = texture(noise_tex, nuv + vec2(TIME * drift, 0.0)).r;
+	float n2 = texture(noise_tex, nuv * 2.7 + vec2(-TIME * drift * 1.6, TIME * drift * 0.4)).r;
+	float n = n1 * 0.62 + n2 * 0.38;
+	float a = smoothstep(0.38, 0.78, n * (0.55 + 0.6 * edge)) * edge;
+	float depth = texture(depth_tex, SCREEN_UV).r;
+	vec4 up = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+	float scene = -up.z / up.w;
+	a *= clamp((scene + VERTEX.z) / softness, 0.0, 1.0);
+	a *= smoothstep(0.8, 3.5, -VERTEX.z);
+	a *= sin(clamp(phase, 0.0, 1.0) * 3.14159);
+	ALBEDO = tint.rgb * mix(0.82, 1.12, n2) * COLOR.rgb;
+	ALPHA = a * tint.a * COLOR.a;
+}
+"""
+
+# A material for wisps of the given colour (alpha = how thick). stretch: the sprite's width over height.
+static func wisp_material(tint: Color, stretch: float = 1.0, drift: float = 0.04) -> ShaderMaterial:
+	if wisp_shader == null:
+		wisp_shader = Shader.new()
+		wisp_shader.code = WISP_SHADER
+		var nz := FastNoiseLite.new()
+		nz.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		nz.frequency = 0.012
+		nz.fractal_octaves = 4
+		wisp_noise = NoiseTexture2D.new()
+		wisp_noise.width = 256
+		wisp_noise.height = 256
+		wisp_noise.seamless = true
+		wisp_noise.generate_mipmaps = true
+		wisp_noise.noise = nz
+	var mat := ShaderMaterial.new()
+	mat.shader = wisp_shader
+	mat.set_shader_parameter("noise_tex", wisp_noise)
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("stretch", stretch)
+	mat.set_shader_parameter("drift", drift)
+	return mat
+
 # A white dot that fades smoothly to nothing at its edge.
 static func soft_texture() -> Texture2D:
 	if soft == null:

@@ -59,7 +59,7 @@ func _physics_process(delta: float) -> void:
 	if ant == null or m.terrain.streams == null:
 		return
 	hint = ""
-	var space := Input.is_key_pressed(KEY_SPACE) and not ant.controls_locked
+	var space := Settings.held(KEY_SPACE) and not ant.controls_locked
 	var pressed := space and not space_was
 	space_was = space
 	if riding:
@@ -195,8 +195,8 @@ func ride(delta: float, pressed: bool) -> void:
 	var flow := st.flow_at(flow_sm)
 	var paddle := Vector3.ZERO
 	if not ant.controls_locked:
-		if Input.is_key_pressed(KEY_W): paddle += fwd * PADDLE
-		if Input.is_key_pressed(KEY_S): paddle -= fwd * BACK
+		if Settings.held(KEY_W): paddle += fwd * PADDLE
+		if Settings.held(KEY_S): paddle -= fwd * BACK
 
 	if not airborne:
 		# Left alone, the leaf slowly swings round to point downstream.

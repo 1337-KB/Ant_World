@@ -12,7 +12,8 @@ extends Node
 #   Splashes   Each big drop bursts into a crown of droplets with a ripple ring spreading out, and small
 #              rings keep popping up on the ground around you while it rains.
 
-const STREAKS := 2600          # rain streaks in the air at full strength
+const STREAKS := 4200          # rain streaks in the air in a thunderstorm...
+const RAIN_SHARE := 0.62       # ...and the share of them in ordinary rain
 const STREAK_BOX := 34.0       # how wide an area round you they fill
 const STREAK_FALL := 42.0      # how fast they fall
 const STREAK_LEN := 1.25
@@ -24,6 +25,7 @@ const RING_R := 11.0
 var m: Main
 var wet := 0.0
 var raining := false
+var heavy := false             # a thunderstorm: more streaks, slanting harder
 var streaks: GPUParticles3D
 var streak_mat: ShaderMaterial
 var ring_timer := 0.0
@@ -52,7 +54,7 @@ func _process(delta: float) -> void:
 	var under := m.water.camera_underwater()   # under a lake or river you see no rain falling
 	var strength := smoothstep(0.0, 1.0, wet) * open * (0.0 if under else 1.0)
 	streaks.emitting = strength > 0.01
-	streaks.amount_ratio = clampf(strength, 0.0, 1.0)
+	streaks.amount_ratio = clampf(strength * (1.0 if heavy else RAIN_SHARE), 0.0, 1.0)
 	streak_mat.set_shader_parameter("strength", strength)
 	var cam := m.ant.camera.global_position
 	streaks.global_position = cam + Vector3(0, 13.0, 0)

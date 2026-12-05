@@ -11,8 +11,9 @@ extends Node
 #                  again to let go. The seed is used up when you land.
 #   Finds          Dew drops, sweet crumbs and aphids to milk for honeydew, along the way (find.gd).
 #   Events         Out on the surface, now and then:
-#                  - a rain shower: drops as big as you hit like rocks, so get under cover (a bush, or
-#                    underground).
+#                  - weather (weather.gd picks the kind for the biome): a rain shower, where drops as big as
+#                    you hit like rocks, so get under cover (a bush, or underground); a thunderstorm, the
+#                    same but heavier, with lightning; a sandstorm, snowfall or a thick mist.
 #
 # Runs after the ant has moved each physics frame (like Springs), so it can change the ant's flight.
 
@@ -30,6 +31,9 @@ const FIND_REACH := 1.2
 const EVENT_MIN := 70.0        # seconds of being out on the surface between events, at least...
 const EVENT_MAX := 150.0       # ...and at most
 const RAIN_TIME := 18.0
+const STORM_TIME := 45.0       # a thunderstorm lasts longer...
+const STORM_DROPS := 2.0       # ...with this many times the drops...
+const STORM_HIT := 1.35        # ...hitting this much harder
 const RAIN_EVERY := 0.1        # a drop this often
 const RAIN_RADIUS := 13.0
 const DROP_FALL := 32.0
@@ -49,6 +53,7 @@ var grab_cool := 0.0
 var event_timer := 0.0
 var rain_time := 0.0
 var rain_timer := 0.0
+var storm := false             # this shower is a thunderstorm
 var drops: Array = []          # [node, impact point]
 
 var rain_look: Node            # how the rain looks: clouds, streaks, clear drops, splashes (rain_look.gd)
@@ -82,7 +87,7 @@ func _physics_process(delta: float) -> void:
 		return
 	hint = ""
 	meter.count = ant.seeds
-	var space := Input.is_key_pressed(KEY_SPACE) and not ant.controls_locked
+	var space := Settings.held(KEY_SPACE) and not ant.controls_locked
 	var pressed := space and not space_was
 	space_was = space
 	grab_cool -= delta
@@ -137,9 +142,9 @@ func glide(delta: float, pressed: bool) -> void:
 		# W sails forward, S nearly hangs in the air, no key just drifts. Only the key makes you fast.
 		var want := GLIDE_DRIFT
 		if not ant.controls_locked:
-			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+			if Settings.held(KEY_W) or Settings.held(KEY_UP):
 				want = GLIDE_SPEED
-			elif Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+			elif Settings.held(KEY_S) or Settings.held(KEY_DOWN):
 				want = GLIDE_BRAKE
 		flat = flat.lerp(fwd * want, k)
 		ant.velocity = Vector3(flat.x, v.y, flat.z)
@@ -213,7 +218,7 @@ func exposed() -> bool:
 
 func events(delta: float) -> void:
 	update_rain(delta)
-	if rain_time > 0.0:
+	if rain_time > 0.0 or m.weather.busy():
 		return
 	# Only count time spent out in the open, and not while a raid is on.
 	if m.atmos.openness < 0.7 or m.raids.hud_line() != "":
@@ -222,12 +227,17 @@ func events(delta: float) -> void:
 	if event_timer > 0.0:
 		return
 	event_timer = randf_range(EVENT_MIN, EVENT_MAX)
-	start_rain()
+	m.weather.start_event()
 
-func start_rain() -> void:
-	rain_time = RAIN_TIME
+func start_rain(is_storm: bool = false) -> void:
+	storm = is_storm
+	rain_time = STORM_TIME if is_storm else RAIN_TIME
 	rain_timer = 0.0
-	m.show_message("Rain! Each drop is as big as you and hits like a rock. Get under a bush or underground.")
+	rain_look.heavy = is_storm
+	if is_storm:
+		m.show_message("A thunderstorm! Heavy drops, and lightning that sets grass alight. An umbrella will not stop lightning: get under a roof, a bush or underground.")
+	else:
+		m.show_message("Rain! Each drop is as big as you and hits like a rock. Get under a bush or underground.")
 
 func update_rain(delta: float) -> void:
 	# Drops falling: move them, and splash when they land.
@@ -240,7 +250,7 @@ func update_rain(delta: float) -> void:
 			rain_look.splash(hit)
 			var ant := m.ant
 			if ant.global_position.distance_to(hit) < DROP_HIT_R and exposed():
-				ant.take_damage(DROP_DAMAGE)
+				ant.take_damage(DROP_DAMAGE * (STORM_HIT if storm else 1.0))
 				ant.knock_up(5.0)
 				ant.water = minf(ant.water_cap(), ant.water + 3.0)
 			node.queue_free()
@@ -252,7 +262,7 @@ func update_rain(delta: float) -> void:
 	rain_timer -= delta
 	if rain_timer > 0.0:
 		return
-	rain_timer = RAIN_EVERY
+	rain_timer = RAIN_EVERY / (STORM_DROPS if storm else 1.0)
 	var ant := m.ant
 	var c := ant.global_position
 	var target: Vector3

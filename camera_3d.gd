@@ -20,10 +20,10 @@ func _input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	# Runs every frame. delta is the seconds since the last frame.
 	var dir := Vector3.ZERO
-	if Input.is_key_pressed(KEY_W): dir -= transform.basis.z
-	if Input.is_key_pressed(KEY_S): dir += transform.basis.z
-	if Input.is_key_pressed(KEY_A): dir -= transform.basis.x
-	if Input.is_key_pressed(KEY_D): dir += transform.basis.x
-	if Input.is_key_pressed(KEY_SPACE): dir += Vector3.UP
-	if Input.is_key_pressed(KEY_SHIFT): dir -= Vector3.UP
+	if Settings.held(KEY_W): dir -= transform.basis.z
+	if Settings.held(KEY_S): dir += transform.basis.z
+	if Settings.held(KEY_A): dir -= transform.basis.x
+	if Settings.held(KEY_D): dir += transform.basis.x
+	if Settings.held(KEY_SPACE): dir += Vector3.UP
+	if Settings.held(KEY_SHIFT): dir -= Vector3.UP
 	position += dir.normalized() * SPEED * delta

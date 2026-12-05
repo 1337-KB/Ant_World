@@ -46,7 +46,7 @@ func stream_end(origin: Vector3, aim: Vector3, reach: float) -> Vector3:
 # Hold G to spray acid in front of the camera. It hurts creatures in a narrow cone.
 func handle_spray(delta: float) -> void:
 	var want := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.ant.controls_locked \
-			and not m.building.build_mode and not m.ant.umbrella_open and Input.is_key_pressed(KEY_G)
+			and not m.building.build_mode and not m.ant.umbrella_open and Settings.held(KEY_G)
 	if m.ant.acid_locked and m.ant.acid >= 20.0:
 		m.ant.acid_locked = false
 	var spraying := want and m.ant.acid > 0.0 and not m.ant.acid_locked
@@ -264,14 +264,14 @@ func setup_douse() -> void:
 func handle_fire(delta: float) -> void:
 	fire_cd -= delta
 	var active := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.ant.controls_locked and not m.building.build_mode
-	var h := active and Input.is_key_pressed(KEY_H)
+	var h := active and Settings.held(KEY_H)
 	if h:
 		trace_line()
 	elif h_down:
 		finish_line()
 	h_down = h
 
-	var dousing := active and Input.is_key_pressed(KEY_J) and m.ant.water > 0.0
+	var dousing := active and Settings.held(KEY_J) and m.ant.water > 0.0
 	douse_fx.emitting = dousing
 	if not dousing:
 		return

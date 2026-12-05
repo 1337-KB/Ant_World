@@ -9,6 +9,7 @@ extends RefCounted
 # main.gd calls stream_world(), process_remesh_queue() and preload_world(); everything that changes
 # the ground calls mark_edited() and queue_remesh().
 
+var mesh_radius := Main.MESH_RADIUS   # columns of detailed ground drawn around you: Draw distance in the Esc menu (settings.gd)
 var m: Main
 
 var chunk_nodes := {}
@@ -209,6 +210,9 @@ func gen_start_layers(job: Dictionary) -> void:
 	var from_cy: int
 	var to_cy: int
 	if job["deep"]:
+		if not col_deep_from.has(found) or not col_data.has(found):
+			gen_inflight.erase(Vector3i(found.x, found.y, 1))   # the column was forgotten (you went far away) while its job ran
+			return
 		from_cy = Main.CY_MIN
 		to_cy = int(col_deep_from[found])
 	else:
@@ -239,9 +243,11 @@ func gen_step(budget_ms: float) -> void:
 		if int(job["stage"]) == 0:
 			gen_start_layers(job)
 			continue
+		gen_inflight.erase(Vector3i(col.x, col.y, 1 if job["deep"] else 0))
+		if job["deep"] and not col_data.has(col):
+			continue   # forgotten while it was being built: drop it, it is built again if you come back
 		for r in job["results"]:
 			m.terrain.commit_chunk(r[0], r[1])
-		gen_inflight.erase(Vector3i(col.x, col.y, 1 if job["deep"] else 0))
 		if job["deep"]:
 			finish_deep(col)
 		else:
@@ -460,6 +466,7 @@ func stream_world(delta: float) -> void:
 	var share := clampf(remap(frame_ms, 17.0, 40.0, 1.0, 0.35), 0.35, 1.0)
 	if m.ant.velocity.length() < 1.0:
 		share = 2.0   # standing still: catch up faster
+	guard_ant()
 	var t_gen := m.perf.mark()
 	gen_step(Main.GEN_BUDGET_MS * share)
 	m.perf.add("terrain data", t_gen)
@@ -470,7 +477,7 @@ func stream_world(delta: float) -> void:
 	if stream_timer <= 0.0:
 		stream_timer = 0.3
 		var t_su := m.perf.mark()
-		stream_update(m.ant.global_position, Main.DATA_RADIUS, Main.MESH_RADIUS)
+		stream_update(m.ant.global_position, mesh_radius + Main.DATA_RADIUS - Main.MESH_RADIUS, mesh_radius)
 		m.perf.add("stream update", t_su)
 
 # ---------- Chunks ----------
@@ -480,6 +487,7 @@ func stream_world(delta: float) -> void:
 func queue_remesh(chunks: Array, point: Vector3) -> void:
 	remesh_focus = point
 	for c in chunks:
+		guarded.erase(c)
 		if not remesh_set.has(c):
 			remesh_set[c] = true
 			# Chunks near the point (your digging, or the ground around you) jump the line.
@@ -561,6 +569,61 @@ func process_remesh_queue() -> void:
 		mesh_inflight[nxt] = true
 		started += 1
 		WorkerThreadPool.add_task(mesh_worker.bind(nxt, SurfaceMesher.neighbors_of(m.world, nxt)))
+
+# Ground right around the ant must always be solid. A chunk that has no mesh yet (deep ground that was
+# only just made, so you could dig straight into it) would have nothing to stand on until its turn in
+# the mesh queue, and you would drop through it. So any chunk next to the ant that is waiting for its
+# first mesh is built at once, here, collision and all.
+var guarded := {}
+var safe_pos := Vector3.INF     # where the ant last stood on solid ground
+var last_ant_pos := Vector3.INF
+
+# The safety net: if the ant ends up well below where it last stood, and there is solid earth between
+# the two (so it went through the ground, not down a real hole or off a ledge), put it back. Whatever the
+# cause, falling through the ground into the void below never happens. Teleports are left alone.
+func catch_fall() -> void:
+	var a := m.ant
+	var p := a.global_position
+	if last_ant_pos != Vector3.INF and p.distance_to(last_ant_pos) > 8.0:
+		safe_pos = Vector3.INF   # a teleport or respawn: start again from here
+	last_ant_pos = p
+	var standing := a.is_on_floor() or bool(a.get("attached"))
+	if standing and m.world.sample_density(p + Vector3(0, 0.4, 0)) <= 0.0:
+		safe_pos = p
+		return
+	if safe_pos == Vector3.INF or p.y > safe_pos.y - 3.0:
+		return
+	var through = m.world.raycast(safe_pos + Vector3(0, 0.3, 0), (p - safe_pos).normalized(), safe_pos.distance_to(p) - 1.0, 0.2)
+	if through == null:
+		return   # open air all the way down: a real fall
+	a.global_position = safe_pos + Vector3(0, 0.3, 0)
+	a.velocity = Vector3.ZERO
+	last_ant_pos = a.global_position
+	guarded.clear()   # make sure the ground round it is solid now
+
+func guard_ant() -> void:
+	if m.ant == null:
+		return
+	catch_fall()
+	var p := m.ant.global_position
+	var c := World.world_to_chunk(floori(p.x), floori(p.y), floori(p.z))
+	var built := 0
+	for dy in [-1, 0, 1, -2]:
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				var cp: Vector3i = c + Vector3i(dx, dy, dz)
+				if chunk_nodes.has(cp) or guarded.has(cp) or not (remesh_set.has(cp) or mesh_inflight.has(cp)):
+					continue   # already drawn and solid, nothing to draw, or built here already
+				if m.world.get_chunk(cp) == null or m.terrain.is_buried_solid(cp):
+					continue
+				build_chunk_node(cp)
+				guarded[cp] = true   # until it is queued again (dug again): an empty mesh is not rebuilt every frame
+				if remesh_set.has(cp):
+					remesh_set.erase(cp)
+					remesh_queue.erase(cp)   # done: no need for the queue to make it again
+				built += 1
+				if built >= 3:
+					return
 
 func free_chunk_node(cpos: Vector3i) -> void:
 	if chunk_nodes.has(cpos):

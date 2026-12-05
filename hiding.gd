@@ -37,7 +37,7 @@ func _process(delta: float) -> void:
 		noisy_until = t + NOISE_TIME
 	last_health = ant.health
 	if ant.sprinting or m.dig.dig_lock == false and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
-			or Input.is_key_pressed(KEY_G) or Input.is_key_pressed(KEY_H):
+			or Settings.held(KEY_G) or Settings.held(KEY_H):
 		noisy_until = t + NOISE_TIME
 	timer -= delta
 	if timer > 0.0:

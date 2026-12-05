@@ -25,6 +25,7 @@ var flash_rect: ColorRect
 var water_tint: ColorRect
 var last_health := 100.0
 var message := ""
+var help_line_on := true   # the short key list at the top (switched in the Esc menu, settings.gd)
 var message_time := 0.0
 var spot_text := ""        # the test-spot label (debug teleports). It has its own slot so other notices cannot overwrite it.
 var spot_time := 0.0
@@ -109,17 +110,17 @@ func update_hud(delta: float) -> void:
 		if held == "umbrella":
 			text += m.umbrella.hud_text()
 		elif held != "":
-			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number or Shift + wheel] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
+			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number or Alt ring centre] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
 		else:
 			if m.show_help:
 				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
 				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat sugar   [Q] feed queen\n"
-				text += "[Shift + wheel] turn the hotbar wheel   [Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
+				text += "[Hold Alt] hotbar ring   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				if m.ant.role == 1:
 					text += "   [Y] soil to rock   [V] throw rock"
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+P] paint   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F1] hide help"
-			else:
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+P] paint   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Shift+'] test weather   [F1] hide help"
+			elif help_line_on:
 				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Shift+P] paint   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
 			var track_line := m.progression.tracker_line()
@@ -153,7 +154,7 @@ func update_hud(delta: float) -> void:
 		text += "\n" + message
 	if spot_time > 0.0:
 		text += "\n" + spot_text
-	hud.text = text
+	hud.text = m.settings.relabel(text) if m.settings != null else text
 	hud.visible = not (m.crafting.is_open or m.storage_ui.is_open)
 	res_panel.visible = hud.visible
 

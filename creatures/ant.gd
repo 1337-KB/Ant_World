@@ -73,6 +73,8 @@ const RECOVER_AT := 35.0     # after running out, you cannot sprint until energy
 var rig: Node3D              # camera mount that follows the ant smoothly
 var pivot: Node3D            # camera pitch (up and down)
 var camera: Camera3D
+var cam_arm: SpringArm3D     # holds the camera behind the pivot; keep_camera_in_open sets how long it is
+var cam_len := 0.0          # the arm length last frame, eased back out after a wall
 var attached := false        # true while stuck to a surface
 var detach_timer := 0.0      # after a jump, ignore surfaces briefly
 var look_yaw := 0.0          # mouse turning waiting to be applied
@@ -150,6 +152,7 @@ var focus_time := 0.0
 var webbed_time := 0.0          # stuck in web (a boss spider's shot): cannot walk, jump or dash
 var web_cocoon: MeshInstance3D
 var controls_locked := false   # true while a menu is open: no walking, jumping, or depositing
+var look_locked := false       # true while the hotbar ring is open: the mouse picks a slot instead of looking
 var inventory := {"sugar": 0, "pebble": 0, "fiber": 0, "glow": 0, "silk": 0, "resin": 0, "crystal": 0, "relic": 0, "shell": 0,
 	"berry": 0, "petal": 0, "ochre": 0, "woad": 0, "chalk": 0, "charcoal": 0, "henna": 0,   # those seven are dye pigments
 	"ash": 0}   # wood ash from burnt-out fires, which feeds a garden bed (farm.gd)
@@ -189,6 +192,7 @@ func _ready() -> void:
 
 	# Spring arm so the camera never goes inside terrain.
 	var arm := SpringArm3D.new()
+	cam_arm = arm
 	arm.spring_length = CAMERA_DISTANCE
 	arm.margin = 0.5
 	var arm_shape := SphereShape3D.new()   # a fat probe, so the camera keeps clear of walls instead of poking through them
@@ -331,10 +335,10 @@ func update_model(delta: float) -> void:
 # ---------- Input and per-frame ----------
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not look_locked:
 		# Queue the movement; _process applies it smoothly.
-		look_yaw -= event.relative.x * SENSITIVITY
-		look_pitch -= event.relative.y * SENSITIVITY
+		look_yaw -= event.relative.x * SENSITIVITY * Settings.mouse_mult
+		look_pitch -= event.relative.y * SENSITIVITY * Settings.mouse_mult * (-1.0 if Settings.invert_y else 1.0)
 	if event.is_action_pressed("ui_cancel"):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_E and not controls_locked:
@@ -389,8 +393,8 @@ func _process(delta: float) -> void:
 	# A and D steer the ant, easing in and out. Left = positive turn.
 	var turn_target := 0.0
 	if A_D_TURNS and not lock_engaged and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not controls_locked:
-		if Input.is_key_pressed(KEY_A): turn_target += 1.0
-		if Input.is_key_pressed(KEY_D): turn_target -= 1.0
+		if Settings.held(KEY_A): turn_target += 1.0
+		if Settings.held(KEY_D): turn_target -= 1.0
 	key_turn = lerpf(key_turn, turn_target * KEY_TURN_SPEED, minf(1.0, 6.0 * delta))
 	# A and D turn the whole ant, and the camera swings round with it.
 	basis = basis.rotated(basis.y, key_turn * delta).orthonormalized()
@@ -432,15 +436,15 @@ func _physics_process(delta: float) -> void:
 	# Walk relative to where the ant is facing (always along its surface).
 	var input := Vector3.ZERO
 	if not controls_locked:
-		if Input.is_key_pressed(KEY_W): input.z -= 1.0
-		if Input.is_key_pressed(KEY_S): input.z += 1.0
+		if Settings.held(KEY_W): input.z -= 1.0
+		if Settings.held(KEY_S): input.z += 1.0
 	# Left and Right arrows slide sideways (strafe), so you can circle an enemy while A and D still turn.
 	if not controls_locked:
-		if Input.is_key_pressed(KEY_LEFT): input.x -= 1.0
-		if Input.is_key_pressed(KEY_RIGHT): input.x += 1.0
+		if Settings.held(KEY_LEFT): input.x -= 1.0
+		if Settings.held(KEY_RIGHT): input.x += 1.0
 	if (not A_D_TURNS or lock_engaged) and not controls_locked:   # locked on: A and D slide left and right of the camera
-		if Input.is_key_pressed(KEY_A): input.x -= 1.0
-		if Input.is_key_pressed(KEY_D): input.x += 1.0
+		if Settings.held(KEY_A): input.x -= 1.0
+		if Settings.held(KEY_D): input.x += 1.0
 	var dir := (basis * input).normalized()
 	if lock_engaged:
 		# Locked on, the controls follow the CAMERA: W goes away from it, S toward it, A and D left and
@@ -476,7 +480,7 @@ func _physics_process(delta: float) -> void:
 	# Sprint: hold Shift while moving. Energy drains, and when it runs out you walk
 	# until it refills past RECOVER_AT.
 	sprinting = false
-	if not controls_locked and not swimming and not umbrella_open and Input.is_key_pressed(KEY_SHIFT) and input.length() > 0.0 and not exhausted:
+	if not controls_locked and not swimming and not umbrella_open and Settings.held(KEY_SHIFT) and input.length() > 0.0 and not exhausted:
 		sprinting = true
 		speed *= SPRINT_MULT
 		energy = maxf(0.0, energy - SPRINT_DRAIN * sprint_cost_mult * delta)
@@ -488,7 +492,7 @@ func _physics_process(delta: float) -> void:
 			exhausted = false
 
 	# Dash
-	var key_now := not controls_locked and not umbrella_open and Input.is_key_pressed(DASH_KEY)
+	var key_now := not controls_locked and not umbrella_open and Settings.held(DASH_KEY)
 	if key_now and not dash_key_down and not swimming and attached and webbed_time <= 0.0 and dash_cd <= 0.0 and dash_time <= 0.0 and energy >= DASH_COST:
 		start_dash()
 	dash_key_down = key_now
@@ -549,7 +553,7 @@ func _physics_process(delta: float) -> void:
 				var slide := (mom_dir - basis.y * mom_dir.dot(basis.y)).normalized()   # skid on along the ground
 				move += slide * momentum
 		velocity = move - basis.y * STICK_FORCE
-		if Input.is_key_pressed(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
+		if Settings.held(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
 			if sprinting and forward and momentum < HOP_CAP:
 				momentum += HOP_BONUS   # sprint-hopping builds speed
 			velocity = move + (dir * HOP_BONUS if sprinting and forward else Vector3.ZERO) + basis.y * JUMP_SPEED
@@ -614,9 +618,9 @@ func web_up(seconds: float) -> void:
 	web_cocoon.visible = true
 
 func start_dash() -> void:
-	var left := Input.is_key_pressed(KEY_A)
-	var right := Input.is_key_pressed(KEY_D)
-	var back := Input.is_key_pressed(KEY_S)
+	var left := Settings.held(KEY_A)
+	var right := Settings.held(KEY_D)
+	var back := Settings.held(KEY_S)
 	dash_forward = true
 	dash_vec = -basis.z
 	if left and not right:
@@ -678,16 +682,50 @@ func find_surface(dir: Vector3) -> Variant:
 
 # In a tight tunnel the camera pivot (above the ant) can end up inside solid ground, and then the
 # camera looks out through the wall at the void behind it. Lower the pivot so it stays in open air.
+# The pivot sits along the camera rig's up, which lags behind the body when the ant tips onto a slope
+# or a wall, so the check runs along that same line (checking along the body's up let the pivot slip
+# into the wall whenever the two differed).
+const PIVOT_CLEAR := 0.6
+
 func keep_camera_in_open(delta: float) -> void:
-	var up := basis.y
-	var from := global_position + up * 0.25
+	var up := rig.global_transform.basis.y.normalized()
+	var from := global_position + basis.y * 0.25
 	var want := CAMERA_HEIGHT
-	var hit := cast_ray(from, global_position + up * (want + 0.35))
+	# Keep the pivot a probe's width clear of the ceiling: the spring arm's probe (0.45) cannot see a
+	# wall it already overlaps when it starts, and would then swing the camera straight through it.
+	var hit := cast_ray(from, global_position + up * (want + PIVOT_CLEAR))
 	if not hit.is_empty():
-		want = maxf(0.3, from.distance_to(hit["position"]) - 0.35 + 0.25)
+		want = maxf(0.3, from.distance_to(hit["position"]) - PIVOT_CLEAR + 0.25)
 	var cur := pivot.position.y
 	# Drop fast when blocked, rise back slowly.
 	pivot.position.y = want if want < cur else lerpf(cur, want, minf(1.0, 5.0 * delta))
+	keep_arm_in_open(delta)
+
+# The spring arm's own probe misses tunnel walls of dug ground from the inside, so the arm length is
+# set here instead: five rays from the pivot back toward the camera (the middle and four corners of
+# a small square, about the width of the old probe), and the camera stops short of the nearest hit.
+const ARM_PROBE := 0.35
+const ARM_MARGIN := 0.4
+
+func keep_arm_in_open(delta: float) -> void:
+	var t := cam_arm.global_transform
+	var back := t.basis.z.normalized()
+	var side := t.basis.x.normalized() * ARM_PROBE
+	var lift := t.basis.y.normalized() * ARM_PROBE
+	var want := CAMERA_DISTANCE
+	for off in [Vector3.ZERO, side + lift, side - lift, -side + lift, -side - lift]:
+		var from: Vector3 = t.origin + off * 0.999
+		var query := PhysicsRayQueryParameters3D.create(from, from + back * (CAMERA_DISTANCE + ARM_MARGIN))
+		query.exclude = [get_rid()]
+		query.collision_mask = 1
+		query.hit_back_faces = true   # from inside solid ground too, so a camera already in a wall comes out
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			want = minf(want, from.distance_to(hit["position"]) - ARM_MARGIN)
+	want = maxf(0.15, want)
+	# Pull in at once when something is in the way, ease back out once it is clear.
+	cam_len = want if want < cam_len else lerpf(cam_len, want, minf(1.0, 4.0 * delta))
+	cam_arm.spring_length = cam_len
 
 func cast_ray(from: Vector3, to: Vector3) -> Dictionary:
 	var query := PhysicsRayQueryParameters3D.create(from, to)
@@ -918,10 +956,10 @@ func swim(delta: float, depth: float) -> void:
 	var move := Vector3.ZERO
 	var vertical := 0.0
 	if not controls_locked:
-		if Input.is_key_pressed(KEY_W): move += look
-		if Input.is_key_pressed(KEY_S): move -= look
-		if Input.is_key_pressed(KEY_SPACE): vertical += 1.0
-		if Input.is_key_pressed(KEY_CTRL): vertical -= 1.0
+		if Settings.held(KEY_W): move += look
+		if Settings.held(KEY_S): move -= look
+		if Settings.held(KEY_SPACE): vertical += 1.0
+		if Settings.held(KEY_CTRL): vertical -= 1.0
 
 	var target := Vector3.ZERO
 	if move.length() > 0.0:

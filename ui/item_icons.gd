@@ -53,6 +53,163 @@ func _draw_plant(kind: String) -> void:
 	var box := mi.mesh.get_aabb() if mi.mesh != null else AABB(Vector3(-0.5, 0, -0.5), Vector3.ONE)
 	await _shoot(key, mi, box, 2.5, 0.35)
 
+# A picture of a mould tool (molding.gd), for the moulding crosshair (vital_arcs.gd): a little lump of mud
+# in the game's own mud colours showing what the tool does to it.
+func mould_icon(tool: int) -> Texture2D:
+	var key := "mould:%d" % tool
+	if icons.has(key):
+		return icons[key]
+	if not pending.has(key):
+		pending[key] = true
+		_draw_mould.call_deferred(tool)
+	return null
+
+static func mud_mat(wet: bool) -> StandardMaterial3D:
+	var mt := StandardMaterial3D.new()
+	mt.vertex_color_use_as_albedo = true
+	mt.albedo_color = Color(0.25, 0.16, 0.1) if wet else Color(0.64, 0.52, 0.38)
+	mt.roughness = 0.22 if wet else 0.95
+	mt.clearcoat_enabled = wet
+	mt.clearcoat = 0.5
+	return mt
+
+# A low dome of mud, shaped by the tool: 1 a scoop cut out, 3 a horn pulled out, 4 a flat face shaved off.
+static func mud_lump(tool: int) -> ArrayMesh:
+	var noise := FastNoiseLite.new()
+	noise.frequency = 1.6
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings := 40
+	var segs := 56
+	var scoop := Vector3(0.35, 0.62, 0.55)
+	var horn := Vector3(0.55, 0.75, 0.35).normalized()
+	var shave := Vector3(-0.35, 1.0, 0.2).normalized()
+	var pts := []
+	for i in rings + 1:
+		var row := []
+		var th := PI * float(i) / rings
+		for j in segs + 1:
+			var ph := TAU * float(j) / segs
+			var d := Vector3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph))
+			var bump := 0.0 if tool == Molding.SMOOTH else 0.06 * noise.get_noise_3dv(d * 2.0)
+			var p := Vector3(d.x, d.y * 0.85, d.z) * (1.0 + bump)
+			if p.y < 0.0:
+				p.y *= 0.12
+			match tool:
+				Molding.CARVE:
+					var dd := p.distance_to(scoop)
+					if dd < 0.62:
+						p -= d * (0.62 - dd) * 1.1
+				Molding.PULL:
+					p += horn * pow(maxf(0.0, d.dot(horn)), 9.0) * 0.85
+				Molding.FLATTEN:
+					var over := p.dot(shave) - 0.45
+					if over > 0.0:
+						p -= shave * over
+			row.append(p)
+		pts.append(row)
+	for i in rings:
+		for j in segs:
+			var a: Vector3 = pts[i][j]
+			var b: Vector3 = pts[i][j + 1]
+			var c: Vector3 = pts[i + 1][j + 1]
+			var e: Vector3 = pts[i + 1][j]
+			for p in [a, c, b, a, e, c]:
+				var col := Color(1, 1, 1)
+				if tool == Molding.CARVE and p.distance_to(scoop) < 0.62:
+					col = Color(0.55, 0.5, 0.45)   # a fresh cut, darker inside
+				if tool == Molding.DRY and absf(noise.get_noise_3dv(p * 2.2)) < 0.035:
+					col = Color(0.35, 0.3, 0.25)   # fine cracks
+				st.set_color(col)
+				st.add_vertex(p)
+	st.generate_normals()
+	return st.commit()
+
+func _draw_mould(tool: int) -> void:
+	var key := "mould:%d" % tool
+	var root := Node3D.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = mud_lump(tool)
+	mi.material_override = mud_mat(tool != Molding.DRY)
+	if tool == Molding.PULL:
+		mi.rotation.y = 1.06   # turn the horn side-on to the camera, so its point shows
+	root.add_child(mi)
+	match tool:
+		Molding.ADD:   # a fresh pellet pressed on
+			var s := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 0.34
+			sm.height = 0.58
+			s.mesh = sm
+			s.material_override = mud_mat(true)
+			s.position = Vector3(0.3, 0.82, 0.25)
+			root.add_child(s)
+		Molding.CARVE:   # crumbs cut away
+			for k in 3:
+				var cm := MeshInstance3D.new()
+				var bm := SphereMesh.new()
+				bm.radius = 0.08 + k * 0.02
+				bm.height = bm.radius * 1.6
+				cm.mesh = bm
+				cm.material_override = mud_mat(true)
+				cm.position = Vector3(0.9 + k * 0.17, 0.05, 0.6 - k * 0.22)
+				root.add_child(cm)
+		Molding.FLATTEN:   # a thin blade resting on the shaved face
+			var bl := MeshInstance3D.new()
+			var bx := BoxMesh.new()
+			bx.size = Vector3(1.3, 0.035, 0.38)
+			bl.mesh = bx
+			var bmat := StandardMaterial3D.new()
+			bmat.albedo_color = Color(0.72, 0.72, 0.7)
+			bmat.metallic = 0.8
+			bmat.roughness = 0.3
+			bl.material_override = bmat
+			var nrm := Vector3(-0.35, 1.0, 0.2).normalized()
+			bl.transform = Transform3D(Basis.looking_at(-(Vector3(0.2, 0, 1).cross(nrm).cross(nrm)), nrm).orthonormalized(), nrm * 0.53 + Vector3(0.25, 0.0, 0.1))
+			root.add_child(bl)
+		Molding.WETTEN:   # beads of water, and a drop falling
+			var bead := StandardMaterial3D.new()
+			bead.albedo_color = Color(0.6, 0.78, 0.95, 0.6)
+			bead.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			bead.roughness = 0.03
+			for b in [Vector3(-0.4, 0.62, 0.4), Vector3(0.1, 0.75, 0.45), Vector3(0.6, 0.5, 0.45), Vector3(-0.1, 0.8, -0.1)]:
+				var bm2 := MeshInstance3D.new()
+				var sp := SphereMesh.new()
+				sp.radius = 0.09
+				sp.height = 0.11
+				bm2.mesh = sp
+				bm2.material_override = bead
+				bm2.position = b
+				root.add_child(bm2)
+			var dm := MeshInstance3D.new()
+			var ds := SurfaceTool.new()
+			ds.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var prof := []
+			for i in 13:
+				var t := float(i) / 12.0
+				prof.append(Vector2(0.3 * sin(PI * pow(t, 0.75)) * (0.35 + 0.65 * t), lerpf(0.55, -0.32, t)))
+			for i in 12:
+				for j in 20:
+					var a0 := TAU * j / 20.0
+					var a1 := TAU * (j + 1) / 20.0
+					var p00 := Vector3(cos(a0) * prof[i].x, prof[i].y, sin(a0) * prof[i].x)
+					var p01 := Vector3(cos(a1) * prof[i].x, prof[i].y, sin(a1) * prof[i].x)
+					var p10 := Vector3(cos(a0) * prof[i + 1].x, prof[i + 1].y, sin(a0) * prof[i + 1].x)
+					var p11 := Vector3(cos(a1) * prof[i + 1].x, prof[i + 1].y, sin(a1) * prof[i + 1].x)
+					for q in [p00, p11, p01, p00, p10, p11]:
+						ds.add_vertex(q)
+			ds.generate_normals()
+			dm.mesh = ds.commit()
+			var wm := StandardMaterial3D.new()
+			wm.albedo_color = Color(0.55, 0.75, 0.95, 0.55)
+			wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			wm.roughness = 0.05
+			wm.rim_enabled = true
+			dm.material_override = wm
+			dm.position = Vector3(0.15, 1.25, 0.3)
+			root.add_child(dm)
+	await _shoot(key, root, AABB(Vector3(-1.1, 0.0, -1.1), Vector3(2.2, 1.5, 2.2)), 2.3, 0.25)
+
 # A picture of a garden bed crop (farm.gd), for when you pick one with [,].
 func crop_icon(crop: String) -> Texture2D:
 	var key := "crop:" + crop

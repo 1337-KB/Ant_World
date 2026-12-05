@@ -69,6 +69,8 @@ func add_blob(mat: StandardMaterial3D, size: Vector3, pos: Vector3) -> void:
 	add_child(mi)
 
 func _physics_process(delta: float) -> void:
+	if shelter_step(delta):
+		return   # settling down into the grass at dawn, or rising out of it at dusk
 	if not active:
 		return   # asleep for the day
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
@@ -94,6 +96,15 @@ func _physics_process(delta: float) -> void:
 				move(away.normalized() * FLEE_SPEED * delta)
 
 	animate(delta)
+
+# At dawn it drifts down into the grass by its home.
+func go_home(d: Vector3, delta: float) -> void:
+	var goal := d + Vector3(0, 0.3, 0)
+	move((goal - global_position).limit_length(DRIFT_SPEED * 1.5 * delta))
+	animate(delta)
+
+func sink_depth() -> float:
+	return 0.3
 
 func drift(delta: float) -> void:
 	if wait > 0.0:

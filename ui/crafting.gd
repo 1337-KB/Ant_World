@@ -208,11 +208,20 @@ func can_craft(type: String) -> bool:
 		return false   # only one at a time
 	if making != "":
 		return false   # one thing at a time
+	if wheel_full_for(type):
+		return false   # all 9 slots hold other things: nowhere to put a new kind
 	var cost: Dictionary = RECIPES[type]["cost"]
 	for k in cost:
 		if ant.inventory[k] < cost[k]:
 			return false
 	return true
+
+## True when making this would need a new slot and all of them are taken. More of something you
+## already have just adds to its slot; worn shell plates never take one.
+func wheel_full_for(type: String) -> bool:
+	if type == "shell_armor" or slots.has(type):
+		return false
+	return not slots.has("")
 
 func craft(type: String) -> void:
 	if not can_craft(type):
@@ -241,6 +250,7 @@ func remove_item(type: String) -> void:
 		slots[i] = ""
 		if held_slot == i:
 			held_slot = -1
+		fill_free_slots()
 	refresh_hotbar()
 
 # The thin bars that fill while something is being made: on its row in the menu, and under the crosshair.
@@ -254,6 +264,15 @@ func update_bars() -> void:
 	if craft_bar != null:
 		craft_bar.visible = making != "" and not is_open
 		craft_bar.value = k
+
+# Anything you own that has no slot (an older save could have more kinds than slots) moves into a free one.
+func fill_free_slots() -> void:
+	for t in items:
+		if int(items[t]) > 0 and not slots.has(t) and t != "shell_armor":
+			var free := slots.find("")
+			if free < 0:
+				return
+			slots[free] = t
 
 func add_item(type: String, n: int = 1) -> void:
 	items[type] = int(items.get(type, 0)) + n
@@ -278,6 +297,7 @@ func consume_held() -> void:
 		items.erase(t)
 		slots[held_slot] = ""
 		held_slot = -1
+		fill_free_slots()
 	refresh_hotbar()
 
 # A number key: turn the wheel to that slot, or, if you are already holding it, to empty hands.
@@ -585,13 +605,17 @@ func refresh_menu() -> void:
 			text = "[color=#%s]Workers make this. A soldier makes a queen, a campfire and a leaf umbrella.[/color]" % Art.INK_SOFT.to_html(false)
 			button.text = "workers"
 			ok = false
+		elif making != type and wheel_full_for(type):
+			text = "[color=#%s]All 9 slots are full. Use up or place something to free one.[/color]" % Art.INK_BAD.to_html(false)
+			button.text = "slots full"
+			ok = false
 		var cost_label: RichTextLabel = rows[type]["cost"]
 		if cost_label.text != text:
 			cost_label.text = text
 		button.disabled = not ok
 
 # ---------- Hotbar ----------
-# A wheel along the bottom of the screen (hotbar_arc.gd). What settles at the top is what you hold.
+# A ring that opens round the middle of the screen while you hold Alt (hotbar_arc.gd).
 
 var arc: Control
 
@@ -604,12 +628,12 @@ func refresh_hotbar() -> void:
 	if arc != null:
 		arc.queue_redraw()
 
-# Shift + mouse wheel: turn the wheel one slot.
+# Shift + mouse wheel: one slot along.
 func spin(dir: int) -> void:
 	if arc != null:
 		arc.spin(dir)
 
-# Holding follows the wheel: once it settles, whatever is at the top is in your hands.
+# Holding follows the ring: whatever it is set to is in your hands.
 func follow_arc() -> void:
 	if arc == null:
 		return

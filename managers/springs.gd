@@ -37,7 +37,7 @@ func _physics_process(_delta: float) -> void:
 	if near == null:
 		return
 	hint = "[Space] spring off the grass blade"
-	if ant.attached and Input.is_key_pressed(KEY_SPACE) and ant.webbed_time <= 0.0:
+	if ant.attached and Settings.held(KEY_SPACE) and ant.webbed_time <= 0.0:
 		launch(near)
 
 func launch(sg: SpringGrass) -> void:

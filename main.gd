@@ -121,8 +121,8 @@ const BEETLE_RESPAWN_SECONDS := 150.0
 const CENTIPEDE_RESPAWN_SECONDS := 150.0
 const DRAGONFLY_RESPAWN_SECONDS := 420.0
 const FISH_RESPAWN_SECONDS := 240.0
-const FISH_PER_REGION := 1.3            # in a lake region deep enough to hold fish
-const FISH_AGGRESSIVE_SHARE := 0.22     # about one fish in five is a biter
+const FISH_PER_REGION := 3.4            # in a lake region deep enough to hold fish
+const FISH_AGGRESSIVE_SHARE := 0.14     # about one fish in seven is a biter (so a fuller lake is not a deadlier one)
 const LAKE_SHELL_TRIES := 6             # shell sites tried per lake region (only deep bed counts)
 const LAKE_PLANT_TRIES := 26            # sea plants tried per lake region
 const PICKUP_RESPAWN_SECONDS := 90.0   # how long a spot takes to grow its resource back
@@ -221,13 +221,18 @@ var hill_grass := HillGrass.new()   # real grass blades on the plains hills: see
 var content := Content.new()   # trees, flora, pickups, cave contents: see content.gd
 var compass := Compass.new()   # the compass strip at the top of the screen: see compass.gd
 var progression := Progression.new()   # tiers and goals: see progression.gd
+const JournalUI := preload("res://ui/journal.gd")
+var journal = JournalUI.new()   # the field journal of creatures and plants (F2): see ui/journal.gd
 var save := SaveGame.new()   # saving and loading: see save_game.gd
+var rival := Rival.new()   # the rival red ant colony: see rival.gd
 var debug := DebugTools.new()   # test teleports (backslash key) and printouts: see debug_tools.gd
 var stream := Streaming.new()   # loading, meshing and forgetting the world: see streaming.gd
 var disasters := Disasters.new()   # rockfall and other events: see disasters.gd
 var raids := Raids.new()   # night raids on your colony: see raids.gd
 var springs: Springs       # spring grass blades that fling the ant: see springs.gd
 var travel: Travel         # seed gliding, finds along the way, rain showers: see travel.gd
+var weather: Weather       # what the sky does: rain, thunderstorms, sandstorms, snow, mist: see weather.gd
+var ambience: Ambience     # birds, crickets, frogs, rain, wind and thunder, from recordings: see ambience.gd
 var umbrella: Node         # the leaf umbrella you can craft and hold in the rain: see umbrella.gd
 var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
 var scent: Scent           # [Z] to smell what is nearby: see scent.gd
@@ -247,6 +252,9 @@ var ui := GameHud.new()   # HUD, bars, map updates, messages: see game_hud.gd
 var pop := Population.new()   # creature spawns and termite colonies: see population.gd
 var atmos := Atmosphere.new()   # sky, day and night, fog, biome tint: see atmosphere.gd
 var gfx := Graphics.new()   # picture quality and effects, minus key cycles it: see graphics.gd
+var settings: Settings      # your settings and key bindings, kept between worlds: see settings.gd
+var settings_menu           # the Esc menu: see ui/settings_menu.gd
+var hints: Hints            # first-time hints: see hints.gd
 var water := Water.new()   # all the water: see water.gd   # all the water: see water.gd
 var material := ShaderMaterial.new()   # the ground: see terrain_look.gd
 const FLORA_PATCHES_PER_REGION := 22
@@ -277,6 +285,9 @@ func _notification(what: int) -> void:
 		save.save_now(false, true)
 
 func _ready() -> void:
+	settings = Settings.new()
+	settings.setup(self)
+	get_tree().root.add_child.call_deferred(settings)   # last under the root, so it sees each key first
 	stream.setup(self)
 	atmos.setup(self)
 	gfx.setup(self)
@@ -301,6 +312,8 @@ func _ready() -> void:
 	save.setup(self)
 	progression.setup(self)
 	add_child(progression)
+	journal.setup(self)
+	add_child(journal)
 	add_child(water)
 	add_child(content)
 	add_child(save)
@@ -309,6 +322,7 @@ func _ready() -> void:
 	ui.setup_hud()
 	ui.setup_map()
 	terrain.setup_noise()
+	rival.setup(self)     # where the red ants' nest stands (needs the terrain's noise)
 	save.load_file()      # reads your save, if there is one
 	save.restore_early()  # destroyed colonies, time of day
 	if save.has_save:
@@ -323,6 +337,7 @@ func _ready() -> void:
 
 	ant = Ant.new()
 	add_child(ant)
+	Campfire.player = ant   # campfires show "[E] relight" or "[E] add fiber" when you are beside them
 	pheromone = Pheromone.new()
 	pheromone.ant = ant
 	pheromone.home_at = func(p: Vector3) -> Vector3: return outposts.home_from(p) if outposts != null else ant.spawn_point
@@ -333,6 +348,12 @@ func _ready() -> void:
 	travel = Travel.new()
 	add_child(travel)
 	travel.setup(self)
+	weather = Weather.new()
+	add_child(weather)
+	weather.setup(self)
+	ambience = Ambience.new()
+	add_child(ambience)
+	ambience.setup(self)
 	gathering = Gathering.new()
 	add_child(gathering)
 	gathering.setup(self)
@@ -380,6 +401,18 @@ func _ready() -> void:
 	far_terrain = make_far_terrain(900.0, 16.0, 440.0, 4.0, 64.0, 480.0, 0.55, true)
 	atmos.setup_headlamp()   # needs the ant's camera, which exists once the ant is in the scene
 	gfx.start()              # same: it adds depth of field and floating dust to that camera
+	settings_menu = load("res://ui/settings_menu.gd").new()
+	add_child(settings_menu)
+	settings_menu.setup(settings)
+	settings_menu.on_resume = close_settings
+	settings_menu.on_save = func(): save.save_now()
+	settings_menu.on_quit = func():
+		save.save_now(false, true)
+		get_tree().quit()
+	hints = Hints.new()
+	add_child(hints)
+	hints.setup(self)
+	settings.apply_all()
 	ant.position = storage_pos + Vector3(-6, 15, 0)
 	ant.deposit_requested.connect(_on_deposit)
 	ant.water_surface = water.water_surface_at
@@ -454,7 +487,7 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 # ---------- Per-frame updates ----------
 
 func _process(delta: float) -> void:
-	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open
+	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open or (settings_menu != null and settings_menu.is_open)
 	abilities.rock_cd -= delta
 	abilities.update_class_menu()
 	ant.has_queen = is_instance_valid(queen)
@@ -473,6 +506,7 @@ func _process(delta: float) -> void:
 	perf.add("grass", t_grass)
 	disasters.update(delta)
 	raids.update(delta)
+	rival.update(delta)
 	atmos.update_biome(delta)
 	pop.process_grey()
 	pop.update_boss(delta)
@@ -524,10 +558,28 @@ func keep_out_of_unbuilt_water(delta: float) -> void:
 
 # Shows a short message on screen (the text lives in game_hud.gd; this is here so any script can call m.show_message).
 func show_message(text: String) -> void:
-	ui.show_message(text)
+	ui.show_message(settings.relabel(text) if settings != null else text)
+
+# The Esc menu. The game keeps running behind it (it is a world other players will share), but your ant
+# stands still while it is open.
+func open_settings() -> void:
+	settings_menu.open()
+	ant.controls_locked = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func close_settings() -> void:
+	settings_menu.close()
+	ant.controls_locked = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _unhandled_input(event: InputEvent) -> void:
+	if settings_menu != null and settings_menu.is_open:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE and settings_menu.waiting_for == "":
+			close_settings()
+		return   # the Esc menu is open, so other controls are off
 	if event is InputEventKey and event.pressed and not event.echo:
+		if hints != null:
+			hints.key_pressed(event.keycode)
 		if abilities.class_menu_open:
 			if event.keycode == KEY_E and Engine.get_process_frames() == abilities.class_open_frame:
 				return   # this is the same key press that just opened the menu
@@ -545,6 +597,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				dig.dig_lock = true
 				storage_ui.close()
 			return   # a box is open, so other controls are off
+		if journal.is_open:
+			journal.key(event.keycode)
+			return   # the journal is open, so other controls are off
 		if crafting.is_open and event.keycode != KEY_C:
 			return   # the craft menu is open, so other controls are off
 		if paint.text_layer.visible:
@@ -552,6 +607,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				paint._on_words(paint.words)
 			return   # typing the words for a sign
 		match event.keycode:
+			KEY_ESCAPE:
+				open_settings()
 			KEY_ENTER, KEY_KP_ENTER:
 				if mould.on:
 					mould.dry_all()   # bake everything you have moulded near you
@@ -614,14 +671,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				gfx.probe()
 			KEY_BRACKETLEFT:
 				if mould.on:
-					mould.change_brush(-Molding.BRUSH_STEP)
+					mould.wheel(false)   # the previous mould tool
 				elif paint.on:
 					paint.change_brush(-Painting.BRUSH_STEP)
 				else:
 					dig.change_brush(-BRUSH_STEP)
 			KEY_BRACKETRIGHT:
 				if mould.on:
-					mould.change_brush(Molding.BRUSH_STEP)
+					mould.wheel(true)    # the next mould tool
 				elif paint.on:
 					paint.change_brush(Painting.BRUSH_STEP)
 				else:
@@ -667,6 +724,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					show_message("Termite tracker off.")
 			KEY_TAB:
 				progression.toggle()
+			KEY_ALT:
+				if not event.echo and not building.build_mode and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+					crafting.arc.open_ring()   # hold Alt: the hotbar ring (hotbar_arc.gd)
+			KEY_F2:
+				if not crafting.is_open:
+					journal.toggle()
 			KEY_F5:
 				save.save_now()
 			KEY_F9:
@@ -680,7 +743,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_PERIOD:
 				debug.force_dragonfly()
 			KEY_APOSTROPHE:
-				disasters.force()
+				if event.shift_pressed:
+					weather.force_next()   # test: storm, sandstorm, snow, mist, clear (weather.gd)
+				else:
+					disasters.force()
 			KEY_F7:
 				raids.force()
 			KEY_BACKSLASH:
@@ -694,14 +760,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				show_message("Respawned at %s." % outposts.last_spot if is_instance_valid(queen) else "Respawned at the start. Place a queen to set your spawn.")
 
 	if event is InputEventMouseButton and event.pressed:
-		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open:
+		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open:
 			return   # a menu is open, so clicks belong to it
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if event.shift_pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not building.build_mode:
-				crafting.spin(-1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1)   # Shift + wheel turns the hotbar wheel
+				crafting.spin(-1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1)   # Shift + wheel steps through the hotbar
 				return
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and mould.on:
-				mould.change_brush(Molding.BRUSH_STEP if event.button_index == MOUSE_BUTTON_WHEEL_UP else -Molding.BRUSH_STEP)
+				mould.change_brush(Molding.BRUSH_STEP if event.button_index == MOUSE_BUTTON_WHEEL_UP else -Molding.BRUSH_STEP)   # the wheel sets the brush size; [ ] pick the tool
 			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and paint.on:
 				paint.wheel(event.button_index == MOUSE_BUTTON_WHEEL_UP)
 			elif Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and planting.on:
@@ -712,10 +778,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_MIDDLE and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			targeting.toggle()
 			return
-		# First click after pressing Esc just recaptures the mouse.
+		# First click after the mouse was let go just recaptures it.
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			return
+		if event.button_index == MOUSE_BUTTON_LEFT and hints != null:
+			hints.dug()
 		if planting.on and not building.build_mode and (event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT):
 			planting.click(event.button_index == MOUSE_BUTTON_LEFT)   # plant, or pull up what you planted
 			return

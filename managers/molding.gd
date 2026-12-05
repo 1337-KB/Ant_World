@@ -109,21 +109,21 @@ func toggle() -> void:
 	if on:
 		m.building.build_mode = false
 		m.crafting.deselect()
-		m.show_message("Moulding. Mud is soil mixed with water, and stays wet until you dry it. [1-7] tools, [Shift+B] put it away.")
+		m.show_message("Moulding. Mud is soil mixed with water, and stays wet until you dry it. [ and ] or [1-7]: tools, mouse wheel: brush size, [Shift+B] put it away.")
 
 func select_tool(i: int) -> void:
 	if i >= 0 and i < TOOL_NAMES.size():
 		tool = i
 
+## [ and ] step through the tools (shown in the middle of the screen); the mouse wheel sets the brush size.
+func wheel(up: bool) -> void:
+	tool = wrapi(tool + (1 if up else -1), 0, TOOL_NAMES.size())
+
 func change_brush(amount: float) -> void:
 	brush = clampf(snappedf(brush + amount, 0.05), BRUSH_MIN, BRUSH_MAX)
 
 func hud_text() -> String:
-	var t := "\nMOULDING   soil %d   water %d\n" % [floori(m.ant.soil), floori(m.ant.water)]
-	for i in TOOL_NAMES.size():
-		t += "%s [%d] %s   " % [">" if i == tool else " ", i + 1, TOOL_NAMES[i]]
-	t += "\n[Hold left click] use tool   [Hold right click] smooth   [Mouse wheel or [ ]] brush size   [Shift+B] put away"
-	t += "\nMud stays wet until you dry it: [7] dries where you touch, [Enter] dries everything near you. [6] softens dried mud again."
+	var t := "\nMOULDING   soil %d   water %d" % [floori(m.ant.soil), floori(m.ant.water)]
 	if hint != "":
 		t += "\n" + hint
 	return t

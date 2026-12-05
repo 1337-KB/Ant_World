@@ -668,6 +668,100 @@ func spawn_pickup(i: int) -> void:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(p)
 	p.global_position = pos
 
+# ---------- Keeping things on top of ground that rises ----------
+# Smoothing or filling raises the ground (the rim and floor of a hole go up as it is evened out).
+# Before the stroke, surface_snapshot notes the ground height under everything nearby; after it,
+# lift_from moves each thing up by however much its ground rose, so nothing ends up buried.
+
+## The ground's height under a spot, searching down from `top`. NAN if there is none close.
+func surface_y(x: float, top: float, z: float) -> float:
+	var hit = world.raycast(Vector3(x, top, z), Vector3.DOWN, 8.0, 0.2)
+	if hit == null:
+		return NAN
+	# Pin the surface down exactly (where the ground's density crosses zero), so a reading taken
+	# before a stroke and one after it agree to well under a hair when the ground did not move.
+	var hi := (hit as Vector3).y + 0.25
+	var lo := (hit as Vector3).y - 0.05
+	if world.sample_density(Vector3(x, hi, z)) > 0.0:
+		return (hit as Vector3).y   # started inside the ground: the rough reading will do
+	for k in 10:
+		var mid := (hi + lo) * 0.5
+		if world.sample_density(Vector3(x, mid, z)) > 0.0:
+			lo = mid
+		else:
+			hi = mid
+	return (hi + lo) * 0.5
+
+func surface_snapshot(point: Vector3, radius: float) -> Array:
+	var out: Array = []
+	var r2 := radius + 1.0
+	for decor in m.stream.decor_sets:
+		var rect: Rect2 = decor["rect"]
+		if not rect.grow(r2).has_point(Vector2(point.x, point.z)):
+			continue
+		var pos: Array = decor["pos"]
+		var hidden: Array = decor["hidden"]
+		for i in pos.size():
+			var p: Vector3 = pos[i]
+			if hidden[i] == 1 or Vector2(p.x - point.x, p.z - point.z).length() > r2:
+				continue
+			out.append(["decor", decor, i, surface_y(p.x, p.y + 1.5, p.z)])
+	var nodes: Array = []
+	for kind in ["pickups", "finds", "plants", "bushes"]:
+		for n in Registry.of(kind):
+			if is_instance_valid(n) and not nodes.has(n):
+				nodes.append(n)
+	if m.planting != null:
+		for id in m.planting.nodes:
+			var pn = m.planting.nodes[id]
+			if is_instance_valid(pn) and not nodes.has(pn):
+				nodes.append(pn)
+	for n in nodes:
+		var n3 := n as Node3D
+		if n3 == null:
+			continue
+		var q := n3.global_position
+		if Vector2(q.x - point.x, q.z - point.z).length() > r2:
+			continue
+		out.append(["node", n3, 0, surface_y(q.x, q.y + 1.5, q.z)])
+	return out
+
+func lift_from(snap: Array) -> void:
+	for e in snap:
+		var y0: float = e[3]
+		if is_nan(y0):
+			continue
+		if e[0] == "decor":
+			var decor: Dictionary = e[1]
+			var i: int = e[2]
+			if decor["hidden"][i] == 1:
+				continue
+			var p: Vector3 = decor["pos"][i]
+			var y1 := surface_y(p.x, y0 + 4.0, p.z)
+			if is_nan(y1) or y1 - y0 < 0.06:
+				continue
+			var lift := Vector3(0, y1 - y0, 0)
+			decor["pos"][i] = p + lift
+			var mm: MultiMesh = decor["mm"]
+			var xf := mm.get_instance_transform(i)
+			xf.origin += lift
+			mm.set_instance_transform(i, xf)
+			if decor.has("bodies") and decor["bodies"][i] != null and is_instance_valid(decor["bodies"][i]):
+				(decor["bodies"][i] as Node3D).global_position += lift
+		else:
+			var n3 = e[1]
+			if not is_instance_valid(n3):
+				continue
+			var q: Vector3 = (n3 as Node3D).global_position
+			var y2 := surface_y(q.x, y0 + 4.0, q.z)
+			if is_nan(y2) or y2 - y0 < 0.06:
+				continue
+			(n3 as Node3D).global_position = q + Vector3(0, y2 - y0, 0)
+			if n3 is Pickup:
+				(n3 as Pickup).home = (n3 as Node3D).global_position
+			if m.planting != null and (n3 as Node).has_meta("planted"):
+				m.planting.moved(int((n3 as Node).get_meta("planted")), (n3 as Node3D).global_position)
+
 # After a dig, let nearby resources fall into the new hole instead of hovering.
 func wake_pickups(point: Vector3, radius: float) -> void:
 	# Mushrooms whose surface was dug away are removed instead of floating.
@@ -767,6 +861,8 @@ func nearest_relic(from: Vector2) -> Dictionary:
 func inland(x: float, z: float) -> bool:
 	if terrain.edge_dist(x, z) < float(Main.HALF - Main.LAND):
 		return false
+	if m.rival.blocks(x, z):
+		return false   # the red ants' nest stands in its own clearing (rival.gd)
 	return terrain.streams == null or not terrain.streams.near(x, z, 1.6)   # keep the river water clear; grass grows to the edge
 
 func region_step(budget_ms: float) -> void:
@@ -820,6 +916,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	for part in 6:
 		items.append(["creatures", part])   # one kind of creature per step, so no single step is long
 	items.append(["colony"])
+	items.append(["rival"])
 	items.append(["planted"])
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
@@ -873,6 +970,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			spawn_pickup(int(item[1]))
 		"colony":
 			m.pop.region_colony(job)
+		"rival":
+			m.rival.region(job)   # the red ants' nest, if it stands here (rival.gd)
 		"planted":
 			m.planting.region(job)   # what you planted here (planting.gd)
 
@@ -1110,6 +1209,18 @@ func recheck_dug_decor(decor: Dictionary) -> void:
 	var hidden: Array = decor["hidden"]
 	for i in pos.size():
 		var p: Vector3 = pos[i]
+		if hidden[i] == 0 and world.sample_density(p + Vector3(0, 0.35, 0)) > 0.0:
+			# The ground here was raised (smoothed or filled) since it was built: stand it on top again.
+			var y1 := surface_y(p.x, p.y + 4.0, p.z)
+			if not is_nan(y1) and y1 > p.y:
+				var lift := Vector3(0, y1 - p.y - 0.08, 0)
+				pos[i] = p + lift
+				var xf := mm.get_instance_transform(i)
+				xf.origin += lift
+				mm.set_instance_transform(i, xf)
+				if decor.has("bodies") and decor["bodies"][i] != null:
+					(decor["bodies"][i] as Node3D).global_position += lift
+				continue
 		if world.sample_density(p - Vector3(0, 0.3, 0)) < 0.0:
 			hidden[i] = 1
 			mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ZERO), p))

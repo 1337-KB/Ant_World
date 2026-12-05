@@ -346,6 +346,11 @@ func remove_in(center: Vector3, radius: float) -> int:
 		remove(id)
 	return gone.size()
 
+# The ground under something you planted rose (smoothing or filling): remember where it stands now.
+func moved(id: int, to: Vector3) -> void:
+	if records.has(id):
+		records[id]["pos"] = to
+
 # Ground was dug away (content.gd wake_pickups): anything you planted that is now standing on nothing comes
 # loose, and you get its seed back rather than leaving it hanging in the air.
 func uproot_unsupported(center: Vector3, radius: float) -> void:
@@ -453,12 +458,14 @@ func pull(t: Dictionary) -> bool:
 				b.queue_free()
 			Effects.dust(m, b.global_position + Vector3(0, 0.6, 0), 1.2, Color(0.3, 0.45, 0.2))
 			add_seeds("shrub", 2)
+			m.journal.plant_pulled("shrub")
 		"planted":
 			var id: int = t["id"]
 			var kind: String = records[id]["kind"]
 			var full := grown(id) >= 1.0
 			remove(id)
 			add_seeds(kind, 2 if full else 1)
+			m.journal.plant_pulled(kind)
 		"decor":
 			var decor: Dictionary = t["decor"]
 			var i: int = t["i"]
@@ -468,6 +475,7 @@ func pull(t: Dictionary) -> bool:
 			m.cover.pulled[GroundCover.plant_key(q.x, q.z)] = true
 			Effects.dust(m, q + Vector3(0, 0.3, 0), 0.5, Color(0.4, 0.33, 0.25))
 			add_seeds(String(t["kind"]), 1 if String(t["kind"]) == "oak" else 2)
+			m.journal.plant_pulled(String(t["kind"]))
 		"grass":
 			var p: Vector3 = t["pos"]
 			m.cover.clear(p, 1.0, false)

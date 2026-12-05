@@ -51,7 +51,7 @@ const LOCAL := [
 	["beetle"],
 	["spider", "beetle"],
 ]
-const NAMES := {"termite": "Termites", "spider": "Spiders", "beetle": "Beetles", "centipede": "Centipedes"}
+const NAMES := {"termite": "Termites", "spider": "Spiders", "beetle": "Beetles", "centipede": "Centipedes", "redant": "Red ants"}
 
 var m: Main
 var state := State.IDLE
@@ -177,8 +177,13 @@ func choose_raiders(q: Vector3) -> void:
 			mode = "mixed"
 		elif randf() < 0.5:
 			mode = "termite"
+	if m.rival.raid_ready() and randf() < m.rival.raid_chance():
+		mode = "red"   # the rival red ants come for your queen (rival.gd)
 	kinds.clear()
 	for i in n:
+		if mode == "red":
+			kinds.append("redant")
+			continue
 		var use_termite := mode == "termite" or (mode == "mixed" and i % 2 == 0)
 		kinds.append("termite" if use_termite else local[randi() % local.size()])
 	var names: Array = []
@@ -307,6 +312,12 @@ func spawn_raider(kind: String, pos: Vector3, champion: bool) -> Creature:
 			var ce := Centipede.new()
 			ce.queen_getter = func(): return m.queen
 			c = ce
+		"redant":
+			var ra := RedAnt.new()
+			ra.rival = m.rival
+			ra.role = RedAnt.Role.SOLDIER
+			ra.queen_getter = func(): return m.queen
+			c = ra
 		_:
 			return null
 	c.ant = m.ant

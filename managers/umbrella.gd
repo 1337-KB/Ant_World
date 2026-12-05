@@ -1,7 +1,7 @@
 extends Node
 
 # The leaf umbrella: a broad clover leaf on its stalk, stiffened with resin and bound with silk
-# (crafted, ui/crafting.gd). Turn the hotbar wheel to it and you hold it open over your head; turn
+# (crafted, ui/crafting.gd). Pick it on the hotbar ring and you hold it open over your head; turn
 # away from it (or press its number again) to fold it away.
 #
 #   Open        Rain cannot hurt you (travel.gd exposed()). You walk at 70% speed and cannot sprint,
@@ -73,7 +73,7 @@ func made() -> void:
 	m.show_message("Leaf umbrella made. Pick its slot to hold it over your head in the rain.")
 
 func hud_text() -> String:
-	return "Holding the leaf umbrella (%d%% left): rain can't hurt you, but you walk slowly\n[Same number or Shift + wheel] fold it away" % roundi(condition() * 100.0)
+	return "Holding the leaf umbrella (%d%% left): rain can't hurt you, but you walk slowly\n[Same number or Alt ring centre] fold it away" % roundi(condition() * 100.0)
 
 # ---------- The model ----------
 

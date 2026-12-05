@@ -160,8 +160,8 @@ func _process(delta: float) -> void:
 	face = face.normalized()
 	ant.global_transform.basis = Basis.looking_at(face, Vector3.UP)   # sit upright on its back
 	c.ride_dir = face
-	var w := Input.is_key_pressed(KEY_W) and not ant.controls_locked
-	var s := Input.is_key_pressed(KEY_S) and not ant.controls_locked
+	var w := Settings.held(KEY_W) and not ant.controls_locked
+	var s := Settings.held(KEY_S) and not ant.controls_locked
 	buck = maxf(0.0, BUCK_TIME - grip) / BUCK_TIME   # 0 calm, 1 about to throw you
 	var shake := sin(clock * 21.0) * buck
 	if c is Beetle:
@@ -174,9 +174,9 @@ func _process(delta: float) -> void:
 		var d := c as Dragonfly
 		c.ride_speed = FLY_FAST if w else (FLY_SLOW if s else FLY_CRUISE)
 		var up := 0.0
-		if Input.is_key_pressed(KEY_SPACE) and not ant.controls_locked:
+		if Settings.held(KEY_SPACE) and not ant.controls_locked:
 			up += FLY_CLIMB
-		if Input.is_key_pressed(KEY_CTRL) and not ant.controls_locked:
+		if Settings.held(KEY_CTRL) and not ant.controls_locked:
 			up -= FLY_CLIMB * 1.5
 		var above := d.global_position.y - d.ground_y(d.global_position)
 		if above > FLY_CEILING:

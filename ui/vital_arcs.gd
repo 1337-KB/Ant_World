@@ -69,7 +69,9 @@ func _process(delta: float) -> void:
 			crop_since = 0.0
 		last_crop = Farm.chosen
 	crop_since += delta
-	if main != null and main.planting != null and main.planting.on:
+	if main != null and main.mould != null and main.mould.on:
+		kind = "mould:%d" % main.mould.tool   # the mould tool in your hand (molding.gd)
+	elif main != null and main.planting != null and main.planting.on:
 		kind = main.planting.current()
 	elif crop_since < CROP_SHOW:
 		kind = "crop:" + String(Farm.ORDER[Farm.chosen])   # a garden bed seed, just picked with [,]
@@ -88,9 +90,13 @@ func draw_seed(c: Vector2, r: float) -> void:
 	if seed_shown <= 0.01 or seed_kind == "" or main == null or main.crafting == null:
 		return
 	var crop := seed_kind.begins_with("crop:")
+	var mould := seed_kind.begins_with("mould:")
 	var pic: Texture2D
 	var count: String
-	if crop:
+	if mould:
+		pic = main.crafting.icons.mould_icon(int(seed_kind.substr(6)))
+		count = ""
+	elif crop:
 		var crop_id := seed_kind.substr(5)
 		pic = main.crafting.icons.crop_icon(crop_id)
 		count = ""   # its cost goes with its name underneath
@@ -114,7 +120,7 @@ func draw_seed(c: Vector2, r: float) -> void:
 	if crop:
 		name_a = a   # a garden seed's picture only shows briefly anyway, so its name stays with it
 	if name_a > 0.01:
-		var label := Planting.label(seed_kind)
+		var label: String = String(Molding.TOOL_NAMES[int(seed_kind.substr(6))]) if mould else Planting.label(seed_kind)
 		if crop:
 			var info: Dictionary = Farm.CROPS[seed_kind.substr(5)]
 			label = "%s   %s" % [info["label"], Farm.cost_text(info["seed"])]

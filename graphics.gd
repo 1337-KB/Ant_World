@@ -44,13 +44,22 @@ func start() -> void:
 	make_motes()
 	apply()
 
+# How big the 3D picture is drawn: the Sharpness setting (settings.gd) once there is one, else the level's own.
+func draw_scale(q: int) -> float:
+	if m.settings != null:
+		return lerpf(Settings.SCALE_MIN, 1.0, float(m.settings.get_value("render_scale")))
+	return RENDER_SCALE[q]
+
 func cycle() -> void:
 	quality = (quality + 1) % NAMES.size()
 	apply()
 	# Changing edge smoothing, render size and upscaling in one frame can leave stale pixels (white dots with a dark centre)
 	# until the next change, so the settings are applied a second time shortly after, with the screen settled.
 	m.get_tree().create_timer(0.4).timeout.connect(apply_settled)
-	m.show_message("Graphics: %s (drawn at %d%% size)" % [NAMES[quality], int(RENDER_SCALE[quality] * 100.0)])
+	m.show_message("Graphics: %s (drawn at %d%% size)" % [NAMES[quality], int(draw_scale(quality) * 100.0)])
+	if m.settings != null:
+		m.settings.values["quality"] = quality
+		m.settings.save_file()
 
 # Test helper (F4): switches the picture effects off one at a time, each press on top of the last, and says which one
 # was just switched off. Use it to find which effect causes a picture glitch: the press where the glitch disappears
@@ -95,9 +104,9 @@ func apply_settled() -> void:
 	apply()
 	var vp := m.get_viewport()
 	# Nudge the render size by a hair and back, which makes the engine rebuild its picture buffers from scratch.
-	vp.scaling_3d_scale = RENDER_SCALE[quality] * 0.99
+	vp.scaling_3d_scale = draw_scale(quality) * 0.99
 	await m.get_tree().process_frame
-	vp.scaling_3d_scale = RENDER_SCALE[quality]
+	vp.scaling_3d_scale = draw_scale(quality)
 
 func apply() -> void:
 	var env := m.atmos.env
@@ -113,7 +122,7 @@ func apply() -> void:
 	# Drawing fewer pixels is the biggest single saving when the graphics card is the slow part. The picture is drawn
 	# smaller and stretched back up with FSR, which keeps edges sharp. High draws at full size.
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
-	vp.scaling_3d_scale = RENDER_SCALE[q]
+	vp.scaling_3d_scale = draw_scale(q)
 
 	# Shadows: more detail close up, and soft edges on the higher levels.
 	RenderingServer.directional_shadow_atlas_set_size([2048, 2048, 8192][q], true)

@@ -69,9 +69,115 @@ func resize(to: float) -> void:
 	hit_offset *= k
 	bar_height *= k
 
-func set_active(value: bool) -> void:
-	active = value
-	visible = value
+## Out or hidden. With `smooth` (the day turning, atmosphere.gd) it does not just vanish: going
+## in, it walks home to its den and sinks into it; coming out, it climbs out of the den.
+func set_active(value: bool, smooth: bool = false) -> void:
+	if not smooth or not is_inside_tree() or is_boss or ridden:
+		shelter = 0
+		active = value
+		visible = value
+		set_fade(0.0)
+		return
+	if not value:
+		if not visible or not active:
+			active = false
+			visible = false
+			return
+		shelter = 1
+		shelter_t = 0.0
+		reset_goal()
+	else:
+		if shelter == 1 or shelter == 2:
+			shelter = 0   # it had not got in yet: it turns round and carries on
+			set_fade(0.0)
+			active = true
+			visible = true
+			return
+		if active and visible:
+			return
+		shelter = 3
+		shelter_t = 0.0
+		var d := den_point()
+		global_position = d + Vector3(0, -sink_depth(), 0)
+		active = true
+		visible = true
+		set_fade(1.0)
+
+# ---------- Going home when its time is over ----------
+# shelter: 0 out, 1 walking home, 2 sinking into the den, 3 climbing out of it.
+const SHELTER_GIVE_UP := 25.0   # seconds to get home; after that it goes to ground where it is
+const DEN_SINK_TIME := 1.2
+const DEN_RISE_TIME := 1.4
+var den := Vector3.INF          # its den on the ground (den.gd), set by population.gd
+var shelter := 0
+var shelter_t := 0.0
+
+func den_point() -> Vector3:
+	if den == Vector3.INF:
+		den = global_position
+	return den
+
+func sink_depth() -> float:
+	return 1.1 * maxf(size, 1.0)
+
+## Runs instead of the creature's own thinking while it is going in or coming out. True while busy.
+func shelter_step(delta: float) -> bool:
+	if shelter == 0:
+		return false
+	shelter_t += delta
+	var d := den_point()
+	match shelter:
+		1:
+			var flat := Vector2(d.x - global_position.x, d.z - global_position.z).length()
+			if flat < 1.2 or shelter_t > SHELTER_GIVE_UP:
+				if flat >= 1.2:
+					den = global_position   # could not get home: it goes to ground right here
+				shelter = 2
+				shelter_t = 0.0
+			else:
+				go_home(d, delta)
+		2:
+			var k := clampf(shelter_t / DEN_SINK_TIME, 0.0, 1.0)
+			global_position = global_position.move_toward(Vector3(d.x, d.y - sink_depth(), d.z), sink_depth() / DEN_SINK_TIME * delta * 1.2)
+			set_fade(k)
+			if k >= 1.0:
+				shelter = 0
+				active = false
+				visible = false
+				set_fade(0.0)
+		3:
+			var k2 := clampf(shelter_t / DEN_RISE_TIME, 0.0, 1.0)
+			global_position = global_position.move_toward(d, sink_depth() / DEN_RISE_TIME * delta * 1.2)
+			set_fade(1.0 - k2)
+			if has_method("animate"):
+				call("animate", delta)
+			if k2 >= 1.0:
+				shelter = 0
+				set_fade(0.0)
+	return true
+
+## Walking (or flying) home. Flyers override this.
+func go_home(d: Vector3, delta: float) -> void:
+	if has_method("walk_toward"):
+		call("walk_toward", d, 4.5, delta)
+	if has_method("stick_to_ground"):
+		call("stick_to_ground", delta)
+	if uses_trail:
+		update_trail()   # a centipede's body follows its head
+	if has_method("animate"):
+		call("animate", delta)
+
+## Fades the whole body (0 solid, 1 gone), for going into and out of the den.
+func set_fade(a: float) -> void:
+	_fade(self, a)
+
+func _fade(n: Node, a: float) -> void:
+	for c in n.get_children():
+		if c is GeometryInstance3D and not (c is Label3D):
+			(c as GeometryInstance3D).transparency = a
+		elif c is Light3D:
+			(c as Light3D).visible = a < 0.95
+		_fade(c, a)
 
 # A health bar floats over any creature you hurt, for a few seconds after the last hit.
 const BAR_SHOW_TIME := 4.0

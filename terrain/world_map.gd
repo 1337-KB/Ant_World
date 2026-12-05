@@ -2,8 +2,9 @@ class_name WorldMap
 extends Control
 
 # The full-screen map (toggle with M, change zoom with Z). It is centered on you and shows
-# a window of the world: close up by default, the whole world when fully zoomed out. The land
-# is painted by biome and unexplored parts stay darker until you walk near them. Landmarks:
+# a window of the world: close up by default, the whole world when fully zoomed out. The map is
+# a sheet of parchment: land you have not been near is blank paper, and the land around where
+# you walk is inked in, in soft biome washes with a ragged hand-painted edge (LAND_SHADER). Landmarks:
 # your start, your queen, and the termite mounds you have spotted (with a line to the nearest).
 # Up on the map is the -Z direction of the world; right is +X.
 
@@ -15,7 +16,7 @@ const BIOME_COLORS := [
 	Color(0.25, 0.60, 0.22),   # forest
 	Color(0.90, 0.78, 0.45),   # desert
 	Color(0.58, 0.54, 0.50),   # highlands
-	Color(0.88, 0.95, 0.98),   # tundra
+	Color(0.62, 0.74, 0.82),   # tundra
 	Color(0.30, 0.42, 0.25),   # swamp
 	Color(0.85, 0.68, 0.25),   # savanna
 	Color(0.45, 0.80, 0.30),   # plains
@@ -52,8 +53,101 @@ var rafts: Array = []          # world (x, z) of leaf rafts you have seen
 var pigments: Array = []       # {"pos": Vector2, "kind": String} for dye stones you have come near (pigments.gd)
 var relics: Array = []         # {"pos": Vector2, "biome": int} for biome relics you have seen
 var bosses: Array = []         # {"pos": Vector2 (where you saw it), "name": String, "node": Node}
+var rival_pos := Vector2.INF   # the red ants' nest, once you have found it (rival.gd)
+var rival_level := 1
+var rival_dead := false
+const RIVAL_RED := [Color("8E1F14"), Color("4A0D08"), Color("FBE6E0")]
 const RELIC_NAMES := {1: "Desert rose", 2: "Amethyst geode", 3: "Ice crystals", 4: "Amber relic", 5: "Ammonite fossil"}
 var reveal_timer := 0.0
+
+# The parchment and the inked land are drawn by two children behind this node, so the stamps and
+# labels drawn here sit on top of them.
+var backdrop: Control
+var land: Control
+var land_mat: ShaderMaterial
+var map_rect := Rect2()
+var view_min := Vector2.ZERO
+var view_span := 1500.0
+
+const INK := Color(0.20, 0.14, 0.07)
+const PAPER := Color(0.93, 0.87, 0.70)
+const RIVER_INK := Color(0.22, 0.40, 0.56, 0.85)
+
+const LAND_SHADER := """
+shader_type canvas_item;
+uniform sampler2D fog : filter_linear, repeat_disable;
+uniform vec2 vmin;
+uniform float span;
+uniform float half_w;
+uniform float fog_alpha;
+
+float h21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float a = 0.5;
+	float s = 0.0;
+	mat2 r = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+	for (int i = 0; i < 5; i++) {
+		s += a * vn(p);
+		p = r * p * 2.03 + 17.0;
+		a *= 0.5;
+	}
+	return s;
+}
+
+void fragment() {
+	vec2 w = vmin + UV * span;
+	vec2 tuv = (w + half_w) / (2.0 * half_w);
+	// The paper: a warm sheet with slow tone changes, fibres and a few faint stains.
+	float tone = fbm(UV * 3.0 + 1.3);
+	vec3 paper = mix(vec3(0.85, 0.76, 0.56), vec3(0.95, 0.90, 0.74), smoothstep(0.25, 0.75, tone));
+	paper *= 0.97 + 0.05 * vn(UV * vec2(520.0, 70.0));
+	paper *= 1.0 - 0.07 * smoothstep(0.62, 0.72, fbm(UV * 4.0 + 9.0));
+	vec2 c = UV - 0.5;
+	paper *= 1.0 - 0.22 * smoothstep(0.32, 0.72, length(c) * 1.1);   // edges of the sheet a little darker
+	vec3 col = paper;
+	if (all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0)))) {
+		float seen = 1.0 - clamp(texture(fog, tuv).a / fog_alpha, 0.0, 1.0);
+		// A ragged, world-fixed edge, so the inked area looks brushed on, not cut out with a compass.
+		float v = seen + (fbm(w / 260.0) - 0.5) * 0.6 + (fbm(w / 55.0) - 0.5) * 0.2;
+		float wash = smoothstep(0.46, 0.52, v);
+		float rim = smoothstep(0.46, 0.5, v) * (1.0 - smoothstep(0.5, 0.64, v));
+		// The biome picture is coarse, so its borders are bent by noise and softened, which turns the
+		// pixel steps into wandering, brushed borders.
+		vec2 tx = 1.0 / vec2(textureSize(TEXTURE, 0));
+		vec2 bend = vec2(fbm(w / 90.0 + 3.1), fbm(w / 90.0 - 7.7)) - 0.5;
+		vec2 suv = tuv + bend * tx * 2.2;
+		vec3 b = texture(TEXTURE, suv).rgb * 0.4;
+		b += texture(TEXTURE, suv + vec2(0.5, 0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(-0.5, 0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(0.5, -0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(-0.5, -0.5) * tx).rgb * 0.15;
+		float l = dot(b, vec3(0.3, 0.59, 0.11));
+		vec3 tint = mix(vec3(1.0), mix(vec3(l), b, 0.65), 0.68);
+		float gran = 0.5 * vn(w / 16.0) + 0.5 * vn(w / 6.0);   // pigment settling into the paper
+		vec3 inked = paper * tint * (0.93 + 0.1 * gran);
+		// Biome borders as a thin ink line, only once the picture is fine enough on screen for it.
+		vec2 px = fwidth(tuv) * 1.2;
+		float fine = 1.0 - smoothstep(1.5, 4.0, tx.x / fwidth(tuv).x);
+		float diff = length(texture(TEXTURE, suv + vec2(px.x, 0.0)).rgb - texture(TEXTURE, suv - vec2(px.x, 0.0)).rgb)
+			+ length(texture(TEXTURE, suv + vec2(0.0, px.y)).rgb - texture(TEXTURE, suv - vec2(0.0, px.y)).rgb);
+		float line = smoothstep(0.05, 0.25, diff) * fine;
+		inked = mix(inked, vec3(0.30, 0.22, 0.12), line * 0.4);
+		col = mix(paper, inked, wash);
+		col *= 1.0 - rim * 0.3;   // the wash pools darker at its edge as it dries
+	}
+	COLOR = vec4(col, 1.0);
+}
+"""
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -64,6 +158,32 @@ func _ready() -> void:
 	fog_img = Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 	fog_img.fill(Color(0.02, 0.02, 0.03, FOG_ALPHA))
 	fog_tex = ImageTexture.create_from_image(fog_img)
+	backdrop = Control.new()
+	backdrop.show_behind_parent = true
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.draw.connect(func() -> void: backdrop.draw_rect(Rect2(Vector2.ZERO, backdrop.size), Color(0, 0, 0, 0.75)))
+	add_child(backdrop)
+	land = Control.new()
+	land.show_behind_parent = true
+	land.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	land.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var sh := Shader.new()
+	sh.code = LAND_SHADER
+	land_mat = ShaderMaterial.new()
+	land_mat.shader = sh
+	land.material = land_mat
+	land.draw.connect(func() -> void: land.draw_texture_rect(base_tex, map_rect, false))
+	add_child(land)
+
+## True where you have been near enough for the map to be inked in.
+func explored(w: Vector2) -> bool:
+	var p := world_to_px(w.x, w.y)
+	var ix := int(p.x)
+	var iy := int(p.y)
+	if ix < 0 or iy < 0 or ix >= SIZE or iy >= SIZE:
+		return false
+	return fog_img.get_pixel(ix, iy).a < FOG_ALPHA * 0.5
 
 func cycle_zoom() -> void:
 	zoom_index = (zoom_index + 1) % ZOOMS.size()
@@ -182,7 +302,19 @@ func forget_boss(node: Node) -> void:
 
 func _process(_delta: float) -> void:
 	if visible:
+		var side := minf(size.x, size.y) * 0.84
+		map_rect = Rect2((size - Vector2(side, side)) * 0.5, Vector2(side, side))
+		view_span = ZOOMS[zoom_index]
+		var vc := Vector2(player_pos.x, player_pos.z) if view_span < half * 2.0 else Vector2.ZERO
+		view_min = vc - Vector2(view_span, view_span) * 0.5
+		land_mat.set_shader_parameter("fog", fog_tex)
+		land_mat.set_shader_parameter("vmin", view_min)
+		land_mat.set_shader_parameter("span", view_span)
+		land_mat.set_shader_parameter("half_w", half)
+		land_mat.set_shader_parameter("fog_alpha", FOG_ALPHA)
 		queue_redraw()
+		land.queue_redraw()
+		backdrop.queue_redraw()
 
 func compass(v: Vector2) -> String:
 	var a := fposmod(rad_to_deg(atan2(v.x, -v.y)), 360.0)   # 0 = north (-Z), 90 = east (+X)
@@ -260,8 +392,6 @@ func _draw() -> void:
 	var origin := (vp - Vector2(side, side)) * 0.5
 	var rect := Rect2(origin, Vector2(side, side))
 	var font := ThemeDB.fallback_font
-	draw_rect(Rect2(Vector2.ZERO, vp), Color(0, 0, 0, 0.75))
-	draw_rect(rect, Color(0.08, 0.08, 0.1))
 	var labels: Array = []   # [priority, position, text, size, colour]; placed at the end so they never pile on each other
 
 	# The window of the world being shown.
@@ -269,14 +399,6 @@ func _draw() -> void:
 	var ppos := Vector2(player_pos.x, player_pos.z)
 	var vc := ppos if span < half * 2.0 else Vector2.ZERO
 	var vmin := vc - Vector2(span, span) * 0.5
-	var vmax := vc + Vector2(span, span) * 0.5
-	# Part of that window that is inside the world, as a source region of the picture.
-	var wmin := Vector2(maxf(vmin.x, -half), maxf(vmin.y, -half))
-	var wmax := Vector2(minf(vmax.x, half), minf(vmax.y, half))
-	var src := Rect2(world_to_px(wmin.x, wmin.y), world_to_px(wmax.x, wmax.y) - world_to_px(wmin.x, wmin.y))
-	var dst := Rect2(origin + (wmin - vmin) / span * side, (wmax - wmin) / span * side)
-	draw_texture_rect_region(base_tex, dst, src)
-	draw_texture_rect_region(fog_tex, dst, src)
 	draw_border(rect)
 
 	var to_screen := func(w: Vector2) -> Vector2:
@@ -287,12 +409,14 @@ func _draw() -> void:
 	# Large biome names written across their regions when zoomed out, faint, like an old map.
 	if zoom_index >= 2:
 		for bn in biome_name_spots(vc, span):
+			if not explored(bn[0]):
+				continue
 			var bp: Vector2 = to_screen.call(bn[0])
 			var text: String = bn[1]
 			var fs := 22 if zoom_index == 2 else 18
 			var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 			if rect.grow(-6.0).encloses(Rect2(bp - Vector2(tw * 0.5, fs), Vector2(tw, fs * 1.2))):
-				draw_string(font, bp - Vector2(tw * 0.5, -fs * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.96, 0.9, 0.78, 0.5))
+				draw_string(font, bp - Vector2(tw * 0.5, -fs * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(INK, 0.42))
 
 	# Lakes you have spotted, drawn to scale.
 	var lake_marks: Array = []   # lake centres; their tokens go on after the rivers
@@ -306,9 +430,9 @@ func _draw() -> void:
 			var poly := PackedVector2Array()
 			for wp in l["outline"]:
 				poly.append(to_screen.call(wp))
-			draw_colored_polygon(poly, Color(0.2, 0.5, 0.95, 0.75))
+			draw_colored_polygon(poly, Color(0.36, 0.55, 0.66, 0.65))
 			poly.append(poly[0])
-			draw_polyline(poly, Color(0.85, 0.95, 1.0), 2.0)
+			draw_polyline(poly, Color(0.16, 0.28, 0.38, 0.9), 1.6, true)
 			lake_marks.append(l["pos"])
 		var ld := ppos.distance_to(l["pos"]) - float(l["radius"])
 		if ld < nearest_lake_d:
@@ -323,14 +447,14 @@ func _draw() -> void:
 		var run := PackedVector2Array()   # the stretch of river inside the map frame
 		for wp in line:
 			var sp: Vector2 = to_screen.call(wp)
-			if rect.grow(-2.0).has_point(sp):
+			if rect.grow(-2.0).has_point(sp) and explored(wp):
 				run.append(sp)
 			else:
 				if run.size() > 1:
-					draw_polyline(run, Color(0.2, 0.5, 0.95, 0.9), px_w)
+					draw_polyline(run, RIVER_INK, px_w, true)
 				run = PackedVector2Array()
 		if run.size() > 1:
-			draw_polyline(run, Color(0.2, 0.5, 0.95, 0.9), px_w)
+			draw_polyline(run, RIVER_INK, px_w, true)
 
 	# Lakes: carved ripples on an indigo stamp at the middle of each.
 	var tr: float = [17.0, 14.0, 12.0, 10.0][zoom_index]
@@ -369,7 +493,7 @@ func _draw() -> void:
 	for tp in trail:
 		var ts: Vector2 = to_screen.call(tp)
 		if inside.call(ts):
-			draw_circle(ts, 2.5, Color(0.3, 1.0, 0.25, 0.85))
+			draw_circle(ts, 2.2, Color(0.25, 0.42, 0.12, 0.8))
 
 	# Termite mounds you have spotted: the Akoben war horn on terracotta while the colony lives,
 	# a cracked grey stone once it is finished.
@@ -422,6 +546,21 @@ func _draw() -> void:
 		MapIcons.token(self, bp, tr * 1.1, MapIcons.TERRACOTTA, rot)
 		MapIcons.akofena(self, bp, tr * 1.1, rot, MapIcons.TERRACOTTA[2])
 		labels.append([1, bp + Vector2(tr + 6, 6), String(bs["name"]), 16, Color(1.0, 0.7, 0.6)])
+
+	# The rival red ant nest: Fihankra, the walled compound, in their red; grey and cracked once beaten.
+	if rival_pos != Vector2.INF:
+		var rp: Vector2 = to_screen.call(rival_pos)
+		if inside.call(rp):
+			var rrot := MapIcons.tilt_for(rival_pos)
+			if rival_dead:
+				MapIcons.token(self, rp, tr * 1.1, MapIcons.STONE, rrot)
+				MapIcons.fihankra(self, rp, tr * 1.1, rrot, Color(MapIcons.STONE[2], 0.45))
+				MapIcons.crack(self, rp, tr * 1.1, rrot, MapIcons.STONE[1])
+				labels.append([1, rp + Vector2(tr + 6, 6), "Red ants (gone)", 16, Color(1, 1, 1)])
+			else:
+				MapIcons.token(self, rp, tr * 1.1, RIVAL_RED, rrot)
+				MapIcons.fihankra(self, rp, tr * 1.1, rrot, RIVAL_RED[2])
+				labels.append([1, rp + Vector2(tr + 6, 6), "Red ant nest (level %d)" % rival_level, 16, Color(1, 1, 1)])
 
 	# Log cabins: Mframadan, the sturdy house, on a stone slab.
 	for cb in cabins:
@@ -519,8 +658,8 @@ func _draw() -> void:
 		if clash:
 			continue
 		placed.append(box)
-		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0, 0, 0), 4)
-		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, lb[4])
+		draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color(PAPER, 0.85))
+		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, INK)
 
 	# Top line: where you are, and where the nearest living mound is.
 	var top := "Map   [M] close   [Z] zoom (%s)   you are at x %d, z %d" % ["whole world" if span >= half * 2.0 else "%d units across" % int(span), int(player_pos.x), int(player_pos.z)]
@@ -550,6 +689,9 @@ func _draw() -> void:
 		draw_string(font, origin + Vector2(side - rw, side + 56.0), river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.45, 0.7, 1.0))
 	var kx := origin.x
 	for i in 7:
-		draw_rect(Rect2(Vector2(kx, origin.y + side + 18.0), Vector2(14, 14)), BIOME_COLORS[i], true)
+		var bc: Color = BIOME_COLORS[i]
+		var grey := Color(bc.get_luminance(), bc.get_luminance(), bc.get_luminance())
+		var wash: Color = Color(1, 1, 1).lerp(grey.lerp(bc, 0.65), 0.68) * PAPER
+		draw_rect(Rect2(Vector2(kx, origin.y + side + 18.0), Vector2(14, 14)), Color(wash, 1.0), true)
 		draw_string(font, Vector2(kx + 20.0, origin.y + side + 31.0), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1))
 		kx += side / 7.0

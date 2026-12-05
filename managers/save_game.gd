@@ -68,6 +68,8 @@ func restore_early() -> void:
 	m.atmos.day_time = float(data.get("day_time", m.atmos.day_time))
 	m.atmos.day_count = int(data.get("day_count", m.atmos.day_count))
 	m.raids.restore_state(data.get("raids", {}))
+	m.journal.load_data(data.get("journal", {}))
+	m.rival.restore_state(data.get("rival", {}))
 	var pr: Dictionary = data.get("progress", {})
 	if not pr.is_empty():
 		m.progression.tier = int(pr.get("tier", 1))
@@ -401,6 +403,7 @@ func restore_crafting() -> void:
 	var slots: Array = c["slots"]
 	for i in mini(slots.size(), m.crafting.slots.size()):
 		m.crafting.slots[i] = slots[i]
+	m.crafting.fill_free_slots()   # anything an older save left without a slot gets a free one
 	m.crafting.refresh_hotbar()
 
 func restore_map() -> void:
@@ -510,6 +513,8 @@ func capture() -> Dictionary:
 		"day_time": m.atmos.day_time,
 		"day_count": m.atmos.day_count,
 		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys()},
+		"journal": m.journal.save_data(),
+		"rival": m.rival.save_state(),
 		"dead_mounds": dead,
 		"live_colonies": m.pop.live_colony_state(),
 		"raids": m.raids.save_state(),

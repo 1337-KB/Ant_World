@@ -179,6 +179,8 @@ func _physics_process(delta: float) -> void:
 		return
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
 		return   # the ground here is not built yet, so wait
+	if shelter_step(delta):
+		return   # going home to her burrow at dawn, or climbing out of it at dusk
 	if not active:
 		return   # hiding for the day
 	time += delta

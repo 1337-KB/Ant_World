@@ -204,6 +204,7 @@ func _rebuild_water(p: Dictionary) -> void:
 	p["dirty"] = false
 	var body: MeshInstance3D = p["mesh"]
 	var fill := float(p["stock"]) / float(p["stock_max"])
+	p["drawn_fill"] = fill   # what the surface shows, so refilling knows when it has risen enough to redraw
 	var floor_y: float = p["floor"]
 	var level := floor_y + (float(p["level0"]) - floor_y) * fill
 	if fill < 0.03 or level - floor_y < 0.5:
@@ -515,12 +516,40 @@ func near_water_cell(p: Dictionary, a: Vector3) -> bool:
 				return true
 	return false
 
+# Pools and pockets you drank from fill back up slowly, seeping in from the ground around them: an
+# empty one is full again after REFILL_TIME. The surface is redrawn only when the level has risen
+# enough to see. Rivers never run low in the first place.
+const REFILL_TIME := 600.0
+const REDRAW_STEP := 0.04     # redraw a refilling pool each time it rises this share of its depth
+var refill_timer := 0.0
+
+func refill(delta: float) -> void:
+	refill_timer += delta
+	if refill_timer < 1.0:
+		return
+	var dt := refill_timer
+	refill_timer = 0.0
+	for list in [built_water, unbuilt_water]:
+		for p in list:
+			var mx := float(p.get("stock_max", 0.0))
+			var st := float(p.get("stock", 0.0))
+			if mx <= 0.0 or st >= mx or p.get("kind", "") == "river":
+				continue
+			if not p.is_empty() and p == water_source and Settings.held(KEY_F):
+				continue   # not while you are drinking from it
+			st = minf(mx, st + mx / REFILL_TIME * dt)
+			p["stock"] = st
+			var drawn := float(p.get("drawn_fill", 1.0))
+			if st / mx - drawn >= REDRAW_STEP or st >= mx:
+				p["dirty"] = true
+
 # Hold F at the water to fill your bar. The water gets lower as you drink.
 func handle_water(delta: float) -> void:
+	refill(delta)
 	water_source = find_water_source()
 	if water_source.is_empty():
 		return
-	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED or m.crafting.is_open or m.storage_ui.is_open or not Input.is_key_pressed(KEY_F):
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED or m.crafting.is_open or m.storage_ui.is_open or not Settings.held(KEY_F):
 		return
 	if m.ant.water >= m.ant.water_cap() - 0.01:
 		m.show_message("Your water bar is full.")

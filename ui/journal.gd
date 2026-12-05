@@ -1,0 +1,860 @@
+extends CanvasLayer
+## The field journal (F2). A notebook open on two pages, in the same aged paper and ink as the
+## goals sheet, with two tabs: Creatures and Plants (A and D switch). Everything you come near gets
+## an entry with an ink sketch and field notes. Beat enough of a creature (STUDY_KILLS) and its page
+## fills in: health, how hard it hits, what it drops and how to beat it. Pull up enough of a plant
+## (STUDY_PULLS) and you learn what it gives and how it grows. Unmet entries are question marks.
+
+const Art := preload("res://ui/parchment_art.gd")
+
+const SEE_RANGE := 24.0        # a creature this close counts as seen
+const KILL_RANGE := 45.0       # a death this close to you counts as one of yours
+const STUDY_KILLS := 3
+const STUDY_PULLS := 2
+const PLANT_SEE := 14.0        # plants are small: you must be this close
+const ROWS := 14               # list rows on a page
+const PAGE_W := 500
+const PAGE_H := 660
+const SKETCH := Vector2i(440, 230)
+
+# Every creature in the world, in the order the journal lists them.
+const CREATURES := [
+	{"id": "firefly", "name": "Firefly", "where": "Meadows and forest edges, after dark.",
+		"notes": "Drifts about near its home and darts off when you come close. Its glow is what lanterns are made from.",
+		"health": "30", "attack": "Harmless", "drops": "Firefly glow",
+		"fight": "It never fights back. Close in slowly, then dash before it can flee."},
+	{"id": "beetle", "name": "Ground beetle", "where": "Open ground, by day.",
+		"notes": "Ignores you until you come close, then rears up and charges in a straight line. Its shell turns most blows.",
+		"health": "120", "attack": "Charge, 16", "drops": "Resin",
+		"fight": "When it rears up, step sideways. It crashes past and rests with its shell open. Hit it then, while its armor is down."},
+	{"id": "spider", "name": "Wolf spider", "where": "Forest floor and tunnels, at night.",
+		"notes": "Wanders until it sees an ant, then chases it down and bites. A little slower than a sprinting ant.",
+		"health": "80", "attack": "Bite, 10", "drops": "Silk",
+		"fight": "Sprint away if you are hurt. It runs when badly wounded, so press the attack once it turns."},
+	{"id": "centipede", "name": "Centipede", "where": "Anywhere on the ground, at night.",
+		"notes": "Long, fast and segmented. Its bite is weak but poisons, so you keep losing health for a while after. It goes for the queen too.",
+		"health": "60", "attack": "Bite, 5 and poison", "drops": "Sugar",
+		"fight": "Eat sugar to clear the poison. Sprint to break away, and finish it when it flees at low health."},
+	{"id": "worm", "name": "Tunnel worm", "where": "Deep rock, far underground.",
+		"notes": "Hidden in the rock until your digging breaks into it. Big, soft and slow, but it hits hard.",
+		"health": "90", "attack": "Bite, 12", "drops": "Sugar",
+		"fight": "It cannot be hurt underground. Strike right after it lunges, while it is stunned, or walk away: it is slower than you and gives up."},
+	{"id": "dragonfly", "name": "Dragonfly", "where": "High over open ground, by day.",
+		"notes": "Leaves you alone until you hurt it. Then it circles above you, marks you with a red disc and dives.",
+		"health": "45", "attack": "Dive, 18", "drops": "Leaf fiber",
+		"fight": "Step out of the red disc before it dives. Stand near trees or rocks: if it crashes into one it lies stunned and easy to finish."},
+	{"id": "fish", "name": "Lake fish", "where": "Lakes, in loose shoals.",
+		"notes": "Drifts with the shoal and darts away when you swim close.",
+		"health": "16", "attack": "Harmless", "drops": "Sugar",
+		"fight": "Swim after it and corner it against the shore."},
+	{"id": "pickerel", "name": "Redfin pickerel", "where": "Lakes. Red, toothed and fast.",
+		"notes": "Only attacks while you are swimming in its lake. On a lily pad or the shore you are out of its reach.",
+		"health": "40", "attack": "Bite, 7", "drops": "Pearl shell",
+		"fight": "Climb onto a lily pad. It circles underneath and waits, so hit it from there each time it comes up."},
+	{"id": "termite_worker", "name": "Termite worker", "where": "Around termite mounds.",
+		"notes": "Pale and nearly blind. Carries food back to the mound one piece at a time. Weak, and runs from ants, but raises the alarm.",
+		"health": "25", "attack": "Harmless", "drops": "What it carries, or leaf fiber",
+		"fight": "Easy to catch, but its alarm brings the soldiers. Catch it well away from the mound."},
+	{"id": "termite_soldier", "name": "Termite soldier", "where": "On guard at termite mounds.",
+		"notes": "A big orange head with long jaws. Chases ants that come near the mound and gives up once you are far away.",
+		"health": "70", "attack": "Bite, 8", "drops": "Pebbles",
+		"fight": "Draw them away from the mound one at a time. They are slower than a walking ant, so you can always back off."},
+	{"id": "termite_queen", "name": "Termite queen", "where": "The royal cell, deep in a mound.",
+		"notes": "Huge, pale and unable to move. She lays every worker and soldier in the colony.",
+		"health": "400", "attack": "None", "drops": "The colony's stores",
+		"fight": "Reach her cell and use acid spray or fire. Once she dies the colony is finished.", "study": 1},
+	{"id": "red_worker", "name": "Red ant worker", "where": "Around the red ants' nest, and in your stores.",
+		"notes": "A rival ant, rust red with a black gaster. Gathers sugar and carries it down to the store chamber under its nest. Bites anything that comes too close, and bands of them come to steal from your boxes.",
+		"health": "35", "attack": "Bite, 4", "drops": "What it carries, sometimes sugar",
+		"fight": "Catch thieves before they get far: once one is well away from you it is home free with your sugar. They are slower than you."},
+	{"id": "red_soldier", "name": "Red ant soldier", "where": "On guard round the red ants' nest. In night raids too.",
+		"notes": "A big head and heavy jaws. Chases you near the nest, and every soldier nearby comes when a red ant is hurt.",
+		"health": "85", "attack": "Bite, 7", "drops": "Sometimes resin",
+		"fight": "Hurting one brings the rest. Pull them away from the nest and fight one or two at a time; they give up once you are far from it."},
+	{"id": "red_queen", "name": "Red ant queen", "where": "The royal chamber, deep under the red ants' nest.",
+		"notes": "She lays the colony's workers and soldiers from the sugar they bring her. The more sugar the colony gathers, the bigger it grows.",
+		"health": "700", "attack": "Bite, 12, at her head", "drops": "The colony's stores",
+		"fight": "Go in through the doorway and follow the spiral tunnel down, past the store and the nursery, or dig your own way in from the side. Two soldiers guard her. Stay by her side or tail, away from her jaws. Killing her ends the colony.", "study": 1},
+]
+
+
+# Field notes for each wild plant (by its id in Flora.NAMES). Leaf litter and twigs are not listed.
+const PLANT_NOTES := {
+	0: "White petals round a yellow eye, in loose patches through meadows and clearings.",
+	1: "A red cup of papery petals on a thin, hairy stalk. Likes dry, open ground.",
+	2: "A tall spike of blue and purple flowers.",
+	3: "Small, glossy yellow cups that carpet the open plains.",
+	4: "Pink petals drooping back from a spiny orange cone.",
+	5: "A torch of orange and yellow tube flowers on a bare stalk.",
+	6: "A tall reed with a brown velvet head. Grows in wet ground and swamp water.",
+	7: "Squat, ribbed and covered in spines. Solid: you climb over it, not through it.",
+	8: "A tall cactus with upturned arms. Solid, like the barrel cactus.",
+	9: "A low desert flower that opens bright in the heat.",
+	10: "Soft green cushions on damp ground and stones.",
+	11: "Tight rosettes with small white flowers, hugging cold rocky ground.",
+	12: "A red cap flecked with white. The toadstool of the forest floor.",
+	13: "A fat brown cap on a thick, pale stem.",
+	14: "A wide, scaly cap held high on a slender stem.",
+	15: "A tight clump of small caps growing from one spot.",
+	16: "Golden, funnel-shaped caps with ridges underneath.",
+	17: "Pale caps that glow softly in the dark.",
+	18: "Arching fronds that unroll from tight coils.",
+	19: "Three round leaves to each stem, in thick green carpets.",
+	20: "A small, rounded leafy bush.",
+	21: "A wiry, grey-brown shrub that survives on very little water.",
+	22: "A yellow flower head on a hollow stalk.",
+	25: "Fallen from the oaks. Planted, it grows into a whole oak tree.",
+	26: "Pale, wind-bent clumps of grass on the cold plains.",
+	27: "A dense, leafy bush. You can hide inside it, and it takes a few bites to chew through.",
+}
+
+static func plant_list() -> Array:
+	var out: Array = []
+	for id in PLANT_NOTES:
+		var name := String(Flora.NAMES[id]).capitalize()
+		if id == 25:
+			name = "Oak acorn"
+		if id == 4:
+			name = "Coneflower"
+		var e := {"id": "f%d" % id, "flora": id, "name": name, "notes": PLANT_NOTES[id], "plant": true, "study": STUDY_PULLS}
+		var places: Array = []
+		var w: Array = Flora.WEIGHTS[id]
+		var order: Array = range(w.size())
+		order.sort_custom(func(a: int, b: int) -> bool: return float(w[a]) > float(w[b]))
+		for b in order:
+			if float(w[b]) >= 1.0 and places.size() < 3:
+				places.append(String(WorldMap.BIOME_NAMES[b]).to_lower())
+		var where := ""
+		for i in places.size():
+			where += String(places[i]) + (", " if i < places.size() - 2 else (" and " if i == places.size() - 2 else ""))
+		e["where"] = ("Grows in the " + where + ".") if not places.is_empty() else "Rare."
+		var cls := Planting.grow_class("oak" if id == 25 else "f%d" % id)
+		match cls:
+			"spore":
+				e["gives"] = "2 spores when pulled up"
+				e["grows"] = "About 45 seconds from a spore"
+			"bush":
+				e["gives"] = "2 seeds when pulled up"
+				e["grows"] = "About 2 and a half minutes"
+			"oak":
+				e["gives"] = "1 acorn when picked up"
+				e["grows"] = "About 10 minutes to a full oak"
+			_:
+				e["gives"] = "2 seeds when pulled up"
+				e["grows"] = "About a minute from a seed"
+		if id == 7 or id == 8:
+			e["grows"] += ". Solid once grown"
+		e["use"] = "Press Shift+T to take out your seeds, pick this one, then left click to plant it. Right click pulls up one you planted and gives the seed back."
+		if id == 27:
+			e["use"] = "Chew through it with E for seeds. Plant a row of them to make a hedge you can hide in."
+		if id == 17:
+			e["use"] += " Plant them along tunnels for soft light."
+		out.append(e)
+	out.append({"id": "clock", "name": "Dandelion clock", "where": "Meadows and river banks.", "study": 0, "plant": true,
+		"notes": "A tall dandelion gone to seed: a ball of seeds on a long stalk. The seeds grow back slowly.",
+		"gives": "Gliding seeds, one at a time", "grows": "A seed every 40 seconds",
+		"use": "Walk up to its foot to pull a seed off. In the air, press Space to open it and glide down."})
+	out.append({"id": "spring", "name": "Spring blade", "where": "Grassy ground.", "study": 0, "plant": true,
+		"notes": "A tall grass blade bent right over by the weight of a dew drop at its tip.",
+		"gives": "A sip of dew, and a launch", "grows": "The drop gathers again after each launch",
+		"use": "Step onto the drop and press Space. The blade snaps upright and flings you far through the air."})
+	return out
+
+var m: Main
+var plants: Array = plant_list()
+var book := 0                  # 0 creatures, 1 plants
+var picks := [0, 0]            # the selected entry in each book
+var seen := {}                 # id -> true
+var kills := {}                # id -> how many you have beaten (creatures) or pulled up (plants)
+var is_open := false
+var scan_timer := 0.0
+
+var spread: Control
+var list_box: VBoxContainer
+var rows: Array = []           # per entry: {"panel": PanelContainer, "name": Label, "tally": Label}
+var found_label: Label
+var tabs_label: RichTextLabel
+var page_label: Label
+var stat_titles: Array = []
+var right_col: VBoxContainer
+var r_name: Label
+var r_where: Label
+var r_notes: Label
+var r_sketch: TextureRect
+var r_study: Label
+var r_stats: GridContainer
+var r_fight: Label
+var r_fight_head: Label
+var stat_values: Array = []    # Labels for health, attack, drops
+
+var sketch_vp: SubViewport
+var sketch_pivot: Node3D
+var sketch_cam: Camera3D
+var sketch_id := ""
+var ink_mat: ShaderMaterial
+var post_mat: ShaderMaterial    # for plants drawn from leaf cards: rendered in colour, then inked in 2D
+var sketch_light: DirectionalLight3D
+
+const INK_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_back, shadows_disabled;
+uniform vec3 light_dir = vec3(-0.85, 0.45, 0.35);
+varying vec3 wn;
+varying vec3 vc;
+void vertex() {
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vc = COLOR.rgb;
+}
+float lines(vec2 p, vec2 dir, float spacing, float width) {
+	float d = abs(fract(dot(p, normalize(dir)) / spacing) - 0.5) * spacing;
+	return 1.0 - smoothstep(width * 0.5, width * 0.5 + 0.9, d);
+}
+void fragment() {
+	float l = clamp(dot(wn, normalize(light_dir)), -1.0, 1.0) * 0.5 + 0.5;
+	float dark = pow(1.0 - l, 0.8);
+	float tone = dot(vc, vec3(0.3, 0.59, 0.11));
+	dark = clamp(dark * 1.15 + (0.6 - clamp(tone, 0.0, 1.0)) * 0.3, 0.0, 1.0);
+	vec2 p = FRAGCOORD.xy;
+	float ink = lines(p, vec2(1.0, 1.0), 4.0, 1.0) * smoothstep(0.28, 0.38, dark);
+	ink = max(ink, lines(p, vec2(1.0, -1.0), 4.0, 0.9) * smoothstep(0.5, 0.6, dark));
+	ink = max(ink, lines(p, vec2(1.0, 0.15), 3.0, 1.0) * smoothstep(0.7, 0.8, dark));
+	vec3 wash = mix(vec3(0.92, 0.85, 0.67), vec3(0.55, 0.43, 0.27), dark * 0.7);
+	ALBEDO = mix(wash, vec3(0.17, 0.12, 0.06), ink * 0.85);
+}
+"""
+
+const OUTLINE_SHADER := """
+shader_type spatial;
+render_mode unshaded, cull_front, shadows_disabled;
+uniform float width = 1.6;
+void vertex() {
+	vec4 clip = PROJECTION_MATRIX * MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
+	vec3 n = mat3(MODELVIEW_MATRIX) * NORMAL;
+	vec2 off = (PROJECTION_MATRIX * vec4(n, 0.0)).xy;
+	if (length(off) > 0.0001) {
+		clip.xy += normalize(off) * width * 2.0 / VIEWPORT_SIZE * clip.w;
+	}
+	POSITION = clip;
+}
+void fragment() {
+	ALBEDO = vec3(0.16, 0.11, 0.05);
+}
+"""
+
+const POST_SHADER := """
+shader_type canvas_item;
+float lines(vec2 p, vec2 dir, float spacing, float width) {
+	float d = abs(fract(dot(p, normalize(dir)) / spacing) - 0.5) * spacing;
+	return 1.0 - smoothstep(width * 0.5, width * 0.5 + 0.9, d);
+}
+void fragment() {
+	vec4 c = texture(TEXTURE, UV);
+	vec2 t = TEXTURE_PIXEL_SIZE * 1.4;
+	float an = max(max(texture(TEXTURE, UV + vec2(t.x, 0.0)).a, texture(TEXTURE, UV - vec2(t.x, 0.0)).a),
+		max(texture(TEXTURE, UV + vec2(0.0, t.y)).a, texture(TEXTURE, UV - vec2(0.0, t.y)).a));
+	float outline = clamp(an - c.a, 0.0, 1.0);
+	float l = dot(c.rgb, vec3(0.3, 0.59, 0.11)) / max(c.a, 0.01);
+	float dark = clamp(1.0 - l * 1.7, 0.0, 1.0);
+	vec2 p = UV / TEXTURE_PIXEL_SIZE;
+	float ink = lines(p, vec2(1.0, 1.0), 4.0, 1.0) * smoothstep(0.28, 0.38, dark);
+	ink = max(ink, lines(p, vec2(1.0, -1.0), 4.0, 0.9) * smoothstep(0.5, 0.6, dark));
+	ink = max(ink, lines(p, vec2(1.0, 0.15), 3.0, 1.0) * smoothstep(0.7, 0.8, dark));
+	vec3 wash = mix(vec3(0.92, 0.85, 0.67), vec3(0.55, 0.43, 0.27), dark * 0.7);
+	vec3 inkc = vec3(0.17, 0.12, 0.06);
+	vec3 col = mix(wash, inkc, ink * 0.85);
+	COLOR = vec4(mix(col, inkc, outline), clamp(max(c.a, outline), 0.0, 1.0));
+}
+"""
+
+func setup(main: Main) -> void:
+	m = main
+	layer = 6
+	build_ui()
+	spread.visible = false
+
+func study_needed(e: Dictionary) -> int:
+	return int(e.get("study", STUDY_KILLS))
+
+func entry_of(c: Node) -> String:
+	if c is Firefly:
+		return "firefly"
+	if c is Beetle:
+		return "beetle"
+	if c is Spider:
+		return "spider"
+	if c is Centipede:
+		return "centipede"
+	if c is TunnelWorm:
+		return "worm"
+	if c is Dragonfly:
+		return "dragonfly"
+	if c is Fish:
+		return "pickerel" if (c as Fish).aggressive else "fish"
+	if c is TermiteWorker:
+		return "termite_worker"
+	if c is TermiteSoldier:
+		return "termite_soldier"
+	if c is TermiteQueen:
+		return "termite_queen"
+	if c is RedAnt:
+		return "red_soldier" if (c as RedAnt).role == RedAnt.Role.SOLDIER else "red_worker"
+	if c is RedQueen:
+		return "red_queen"
+	return ""
+
+func entry_by_id(id: String) -> Dictionary:
+	for e in CREATURES:
+		if e["id"] == id:
+			return e
+	for e in plants:
+		if e["id"] == id:
+			return e
+	return {}
+
+func entries() -> Array:
+	return CREATURES if book == 0 else plants
+
+# Marks an entry seen, with a note the first time.
+func meet(id: String) -> void:
+	if seen.has(id):
+		return
+	seen[id] = true
+	var e := entry_by_id(id)
+	m.show_message("New journal entry: %s. Press F2 to read it." % e["name"])
+	if is_open:
+		refresh()
+
+# Planting calls this whenever you pull a plant up: "f<id>", "oak" or "shrub".
+func plant_pulled(kind: String) -> void:
+	var id := kind
+	if kind == "oak":
+		id = "f25"
+	elif kind == "shrub":
+		id = "f27"
+	var e := entry_by_id(id)
+	if e.is_empty():
+		return
+	seen[id] = true
+	var before := int(kills.get(id, 0))
+	kills[id] = before + 1
+	if before < study_needed(e) and before + 1 >= study_needed(e):
+		m.show_message("Journal: you know the %s now. Press F2 to read." % String(e["name"]).to_lower())
+	if is_open:
+		refresh()
+
+# ---------- Watching the world ----------
+
+func _process(delta: float) -> void:
+	if is_open:
+		fit()
+		if sketch_pivot != null:
+			sketch_pivot.rotate_y(delta * 0.35)
+	if m == null or not is_instance_valid(m.ant):
+		return
+	scan_timer -= delta
+	if scan_timer > 0.0:
+		return
+	scan_timer = 0.5
+	var at: Vector3 = m.ant.global_position
+	for c in Registry.of("creatures"):
+		if not is_instance_valid(c):
+			continue
+		var id := entry_of(c)
+		if id == "":
+			continue
+		if not c.has_meta("journal"):
+			c.set_meta("journal", true)
+			(c as Creature).died.connect(_on_died.bind(id))
+		if not seen.has(id) and (c as Node3D).global_position.distance_to(at) < SEE_RANGE:
+			meet(id)
+	scan_plants(at)
+
+func scan_plants(at: Vector3) -> void:
+	var a2 := Vector2(at.x, at.z)
+	if m.stream != null:
+		for d in m.stream.decor_sets:
+			if not d.has("species") or not (d["rect"] as Rect2).grow(PLANT_SEE).has_point(a2):
+				continue
+			var id := "f%d" % int(d["species"])
+			if seen.has(id) or not PLANT_NOTES.has(int(d["species"])):
+				continue
+			var pos: Array = d["pos"]
+			var hidden: Array = d["hidden"]
+			for i in pos.size():
+				if int(hidden[i]) == 0 and (pos[i] as Vector3).distance_to(at) < PLANT_SEE:
+					meet(id)
+					break
+	for kind in [["bushes", "f27"], ["seed_clocks", "clock"], ["springs", "spring"]]:
+		if seen.has(kind[1]):
+			continue
+		for n in Registry.of(kind[0]):
+			if is_instance_valid(n) and (kind[0] != "bushes" or (n as Node).has_meta("seed_kind")) and (n as Node3D).global_position.distance_to(at) < PLANT_SEE:
+				meet(kind[1])
+				break
+
+func _on_died(c: Creature, id: String) -> void:
+	if not is_instance_valid(m.ant) or not is_instance_valid(c):
+		return
+	if c.is_minion or c.global_position.distance_to(m.ant.global_position) > KILL_RANGE:
+		return
+	seen[id] = true
+	var e := entry_by_id(id)
+	var before := int(kills.get(id, 0))
+	kills[id] = before + 1
+	if before < study_needed(e) and before + 1 >= study_needed(e):
+		m.show_message("Journal: you know the %s's ways now. Press F2 to read." % String(e["name"]).to_lower())
+	if is_open:
+		refresh()
+
+# ---------- Opening and turning pages ----------
+
+func toggle() -> void:
+	is_open = not is_open
+	spread.visible = is_open
+	sketch_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if is_open else SubViewport.UPDATE_DISABLED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if is_open else Input.MOUSE_MODE_CAPTURED
+	if is_open:
+		refresh()
+
+func step(dir: int) -> void:
+	picks[book] = wrapi(int(picks[book]) + dir, 0, entries().size())
+	refresh()
+
+func switch_book(to: int) -> void:
+	book = to
+	sketch_id = ""
+	refresh()
+
+# Keys while the journal is open. Returns true when it used the key.
+func key(keycode: int) -> bool:
+	match keycode:
+		KEY_F2, KEY_ESCAPE:
+			toggle()
+		KEY_UP, KEY_W:
+			step(-1)
+		KEY_DOWN, KEY_S:
+			step(1)
+		KEY_LEFT, KEY_A:
+			switch_book(0)
+		KEY_RIGHT, KEY_D:
+			switch_book(1)
+	return true
+
+func save_data() -> Dictionary:
+	return {"seen": seen.keys(), "kills": kills.duplicate()}
+
+func load_data(d: Dictionary) -> void:
+	seen.clear()
+	for id in d.get("seen", []):
+		seen[String(id)] = true
+	kills.clear()
+	var k: Dictionary = d.get("kills", {})
+	for id in k:
+		kills[String(id)] = int(k[id])
+
+# ---------- Building the notebook ----------
+
+func page(x: int, seed_: int) -> TextureRect:
+	var t := TextureRect.new()
+	t.texture = Art.paper(PAGE_W, PAGE_H)
+	t.position = Vector2(x, 0)
+	t.size = Vector2(PAGE_W, PAGE_H)
+	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if seed_ == 1:
+		t.flip_h = true   # the two pages tear differently
+	spread.add_child(t)
+	return t
+
+func margin(at: Rect2) -> MarginContainer:
+	var mc := MarginContainer.new()
+	mc.position = at.position
+	mc.size = at.size
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	spread.add_child(mc)
+	return mc
+
+func build_ui() -> void:
+	spread = Control.new()
+	spread.size = Vector2(PAGE_W * 2, PAGE_H)
+	spread.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(spread)
+	var shade := ColorRect.new()   # the world behind the book is dimmed
+	shade.color = Color(0, 0, 0, 0.6)
+	shade.position = Vector2(-4000, -4000)
+	shade.size = Vector2(9000, 9000)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	spread.add_child(shade)
+	var cover := Panel.new()   # the leather boards the pages are bound into
+	var leather := StyleBoxFlat.new()
+	leather.bg_color = Color(0.22, 0.12, 0.07)
+	leather.border_color = Color(0.13, 0.07, 0.04)
+	leather.set_border_width_all(3)
+	leather.set_corner_radius_all(12)
+	leather.shadow_color = Color(0, 0, 0, 0.5)
+	leather.shadow_size = 18
+	cover.add_theme_stylebox_override("panel", leather)
+	cover.position = Vector2(-18, -16)
+	cover.size = Vector2(PAGE_W * 2 + 30, PAGE_H + 32)
+	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	spread.add_child(cover)
+	page(0, 0)
+	page(PAGE_W - 6, 1)
+	var spine := Control.new()   # the fold, with its stitches
+	spine.position = Vector2(PAGE_W - 22, 0)
+	spine.size = Vector2(36, PAGE_H)
+	spine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	spine.draw.connect(func() -> void:
+		for i in 18:
+			var a := 1.0 - absf(float(i) - 9.0) / 9.0
+			spine.draw_line(Vector2(i * 2, 14), Vector2(i * 2, PAGE_H - 14), Color(0.25, 0.17, 0.06, 0.05 * a * a), 2.0)
+		var n := 9
+		for i in n:
+			var y := 50.0 + (PAGE_H - 100.0) * float(i) / float(n - 1)
+			spine.draw_line(Vector2(17, y - 9), Vector2(17, y + 9), Color(0.35, 0.22, 0.10, 0.75), 2.0)
+	)
+	spread.add_child(spine)
+
+	# Left page: the list of creatures.
+	var left := margin(Rect2(52, 34, PAGE_W - 104, PAGE_H - 70))
+	var lcol := VBoxContainer.new()
+	lcol.add_theme_constant_override("separation", 2)
+	lcol.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_child(lcol)
+	lcol.add_child(Art.ink_label("Field Journal", Art.CAVEAT, 700, 46, Art.INK))
+	tabs_label = RichTextLabel.new()
+	tabs_label.bbcode_enabled = true
+	tabs_label.fit_content = true
+	tabs_label.scroll_active = false
+	tabs_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	tabs_label.custom_minimum_size = Vector2(300, 0)
+	tabs_label.add_theme_font_override("normal_font", Art.font(Art.CAVEAT, 600))
+	tabs_label.add_theme_font_override("bold_font", Art.font(Art.CAVEAT, 800))
+	tabs_label.add_theme_font_size_override("normal_font_size", 24)
+	tabs_label.add_theme_font_size_override("bold_font_size", 26)
+	tabs_label.add_theme_color_override("default_color", Art.INK)
+	tabs_label.meta_underlined = false
+	tabs_label.meta_clicked.connect(func(meta: Variant) -> void: switch_book(int(str(meta))))
+	lcol.add_child(tabs_label)
+	var sub := HBoxContainer.new()
+	sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lcol.add_child(sub)
+	found_label = Art.ink_label("", Art.CAVEAT, 500, 22, Art.INK_SOFT)
+	found_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub.add_child(found_label)
+	page_label = Art.ink_label("", Art.CAVEAT, 500, 20, Art.INK_SOFT)
+	sub.add_child(page_label)
+	lcol.add_child(Art.rule_rect(51))
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 6)
+	lcol.add_child(gap)
+	list_box = VBoxContainer.new()
+	list_box.add_theme_constant_override("separation", 1)
+	list_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lcol.add_child(list_box)
+	for i in ROWS:
+		var p := PanelContainer.new()
+		p.mouse_filter = Control.MOUSE_FILTER_STOP
+		p.gui_input.connect(func(ev: InputEvent) -> void:
+			if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+				var at := int(picks[book]) / ROWS * ROWS + i
+				if at < entries().size():
+					picks[book] = at
+					refresh()
+		)
+		var h := HBoxContainer.new()
+		h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.add_child(h)
+		var num := Art.ink_label("", Art.CAVEAT, 600, 21, Art.INK_SOFT)
+		num.custom_minimum_size = Vector2(34, 0)
+		h.add_child(num)
+		var nm := Art.ink_label("", Art.LORA, 500, 16, Art.INK)
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(nm)
+		var tally := Art.ink_label("", Art.CAVEAT, 700, 21, Art.INK_OK)
+		h.add_child(tally)
+		list_box.add_child(p)
+		rows.append({"panel": p, "num": num, "name": nm, "tally": tally})
+	var fill := Control.new()
+	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lcol.add_child(fill)
+	lcol.add_child(Art.rule_rect(52))
+	lcol.add_child(Art.ink_label("[F2] close    [W] [S] turn pages    [A] [D] creatures or plants", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
+
+	# Right page: the open entry.
+	var right := margin(Rect2(PAGE_W + 36, 34, PAGE_W - 92, PAGE_H - 70))
+	right_col = VBoxContainer.new()
+	right_col.add_theme_constant_override("separation", 4)
+	right_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right.add_child(right_col)
+	r_name = Art.ink_label("", Art.CAVEAT, 700, 42, Art.INK)
+	right_col.add_child(r_name)
+	r_where = Art.ink_label("", Art.LORA_ITALIC, 400, 15, Art.INK_SOFT)
+	r_where.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	r_where.custom_minimum_size = Vector2(PAGE_W - 100, 0)
+	right_col.add_child(r_where)
+	r_sketch = TextureRect.new()
+	r_sketch.custom_minimum_size = Vector2(SKETCH)
+	r_sketch.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	r_sketch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right_col.add_child(r_sketch)
+	r_notes = Art.ink_label("", Art.LORA, 400, 15, Art.INK)
+	r_notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	r_notes.custom_minimum_size = Vector2(PAGE_W - 100, 0)
+	right_col.add_child(r_notes)
+	right_col.add_child(Art.rule_rect(53))
+	r_study = Art.ink_label("", Art.CAVEAT, 600, 22, Art.INK_SOFT)
+	right_col.add_child(r_study)
+	r_stats = GridContainer.new()
+	r_stats.columns = 2
+	r_stats.add_theme_constant_override("h_separation", 18)
+	r_stats.add_theme_constant_override("v_separation", 2)
+	right_col.add_child(r_stats)
+	for t in ["Health", "Attack", "Drops"]:
+		var tl := Art.ink_label(t, Art.CAVEAT, 700, 21, Art.INK_SOFT)
+		r_stats.add_child(tl)
+		stat_titles.append(tl)
+		var v := Art.ink_label("", Art.LORA, 500, 15, Art.INK)
+		r_stats.add_child(v)
+		stat_values.append(v)
+	r_fight_head = Art.ink_label("How to beat it", Art.CAVEAT, 700, 21, Art.INK_SOFT)
+	right_col.add_child(r_fight_head)
+	r_fight = Art.ink_label("", Art.LORA, 400, 15, Art.INK)
+	r_fight.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	r_fight.custom_minimum_size = Vector2(PAGE_W - 100, 0)
+	right_col.add_child(r_fight)
+
+	# The sketch is drawn live in its own little world, in ink.
+	sketch_vp = SubViewport.new()
+	sketch_vp.size = SKETCH
+	sketch_vp.transparent_bg = true
+	sketch_vp.own_world_3d = true
+	sketch_vp.msaa_3d = Viewport.MSAA_4X
+	sketch_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(sketch_vp)
+	sketch_cam = Camera3D.new()
+	sketch_cam.fov = 30.0
+	sketch_vp.add_child(sketch_cam)
+	var s := Shader.new()
+	s.code = INK_SHADER
+	ink_mat = ShaderMaterial.new()
+	ink_mat.shader = s
+	var o := Shader.new()
+	o.code = OUTLINE_SHADER
+	var om := ShaderMaterial.new()
+	om.shader = o
+	ink_mat.next_pass = om
+	r_sketch.texture = sketch_vp.get_texture()
+	var ps := Shader.new()
+	ps.code = POST_SHADER
+	post_mat = ShaderMaterial.new()
+	post_mat.shader = ps
+	sketch_light = DirectionalLight3D.new()
+	sketch_light.rotation = Vector3(-0.7, -0.9, 0.0)
+	sketch_light.light_energy = 1.3
+	sketch_vp.add_child(sketch_light)
+	var env := WorldEnvironment.new()
+	env.environment = Environment.new()
+	env.environment.background_mode = Environment.BG_CLEAR_COLOR
+	env.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.environment.ambient_light_color = Color(0.5, 0.5, 0.5)
+	sketch_vp.add_child(env)
+
+func fit() -> void:
+	var view := spread.get_viewport_rect().size
+	var k := minf(1.0, minf((view.x - 40.0) / (PAGE_W * 2.0), (view.y - 40.0) / PAGE_H))
+	spread.scale = Vector2(k, k)
+	spread.position = ((view - Vector2(PAGE_W * 2, PAGE_H) * k) * 0.5).floor()
+
+# ---------- Filling in the pages ----------
+
+func refresh() -> void:
+	var list := entries()
+	var found := 0
+	for e in list:
+		if seen.has(e["id"]):
+			found += 1
+	found_label.text = "%d of %d %s found" % [found, list.size(), "creatures" if book == 0 else "plants"]
+	tabs_label.text = ("[b][u]Creatures[/u][/b]" if book == 0 else "[url=0]Creatures[/url]") + "  |  " + ("[b][u]Plants[/u][/b]" if book == 1 else "[url=1]Plants[/url]")
+	var sel := int(picks[book])
+	var first := sel / ROWS * ROWS
+	var pages := int(ceil(list.size() / float(ROWS)))
+	page_label.text = "page %d of %d" % [first / ROWS + 1, pages] if pages > 1 else ""
+	for i in ROWS:
+		var r: Dictionary = rows[i]
+		var at := first + i
+		(r["panel"] as PanelContainer).visible = at < list.size()
+		if at >= list.size():
+			continue
+		var e: Dictionary = list[at]
+		var known := seen.has(e["id"])
+		var k := int(kills.get(e["id"], 0))
+		(r["num"] as Label).text = "%d." % (at + 1)
+		(r["name"] as Label).text = e["name"] if known else "? ? ?"
+		(r["name"] as Label).add_theme_color_override("font_color", Art.INK if known else Color(Art.INK_SOFT, 0.45))
+		var need := study_needed(e)
+		(r["tally"] as Label).text = "" if not known or need == 0 else ("studied" if k >= need else "|".repeat(k))
+		var st := StyleBoxFlat.new()
+		st.bg_color = Color(0.45, 0.33, 0.12, 0.16) if at == sel else Color(0, 0, 0, 0)
+		st.corner_radius_top_left = 3
+		st.corner_radius_bottom_right = 3
+		st.content_margin_left = 6
+		st.content_margin_right = 6
+		st.content_margin_top = 1
+		st.content_margin_bottom = 1
+		(r["panel"] as PanelContainer).add_theme_stylebox_override("panel", st)
+	show_entry(list[sel])
+	fit()
+
+func show_entry(e: Dictionary) -> void:
+	var id: String = e["id"]
+	var known := seen.has(id)
+	var k := int(kills.get(id, 0))
+	var need := study_needed(e)
+	var studied := k >= need
+	var plant := bool(e.get("plant", false))
+	r_name.text = e["name"] if known else "Not yet seen"
+	r_where.text = e["where"] if known else ("Explore to find this plant. Its page fills in once you have been close to one." if plant else "Explore to find this creature. Its page fills in once you have been near one.")
+	r_notes.text = e["notes"] if known else ""
+	r_sketch.visible = known
+	if known and sketch_id != id:
+		build_sketch(e)
+	var rest := known and studied
+	r_study.visible = known and need > 0
+	if known and not studied:
+		r_study.text = ("Pulled up %d of %d. Pull up more to learn about it." if plant else "Beaten %d of %d. Beat more to learn its ways.") % [k, need]
+	elif known:
+		r_study.text = ("Studied (pulled up %d)" if plant else "Studied (beaten %d)") % k
+	r_stats.visible = rest
+	r_fight_head.visible = rest
+	r_fight.visible = rest
+	(stat_titles[0] as Label).visible = not plant
+	(stat_values[0] as Label).visible = not plant
+	(stat_titles[1] as Label).text = "Gives" if plant else "Attack"
+	(stat_titles[2] as Label).text = "Grows" if plant else "Drops"
+	r_fight_head.text = "How to use it" if plant else "How to beat it"
+	if rest and plant:
+		(stat_values[1] as Label).text = e["gives"]
+		(stat_values[2] as Label).text = e["grows"]
+		r_fight.text = e["use"]
+	elif rest:
+		(stat_values[0] as Label).text = e["health"]
+		(stat_values[1] as Label).text = e["attack"]
+		(stat_values[2] as Label).text = e["drops"]
+		r_fight.text = e["fight"]
+
+# Builds the creature's own model in the sketch world and dresses every part in ink.
+func build_sketch(e: Dictionary) -> void:
+	var id: String = e["id"]
+	sketch_id = id
+	var colour := false   # plants of leaf cards are drawn in colour and inked afterwards
+	if sketch_pivot != null:
+		sketch_pivot.queue_free()
+	sketch_pivot = Node3D.new()
+	sketch_vp.add_child(sketch_pivot)
+	var body := Node3D.new()
+	sketch_pivot.add_child(body)
+	match id:
+		"firefly":
+			body.add_child(FireflyModel.new())
+		"beetle":
+			body.add_child(BeetleModel.new())
+		"spider":
+			body.add_child(SpiderModel.new())
+		"dragonfly":
+			body.add_child(DragonflyModel.new())
+		"fish", "pickerel":
+			var f := FishModel.new()
+			f.kind = FishModel.PICKEREL if id == "pickerel" else FishModel.PERCH
+			body.add_child(f)
+		"termite_worker", "termite_soldier", "termite_queen":
+			var t := TermiteModel.new()
+			t.caste = {"termite_worker": TermiteModel.WORKER, "termite_soldier": TermiteModel.SOLDIER, "termite_queen": TermiteModel.QUEEN}[id]
+			body.add_child(t)
+		"red_worker", "red_soldier", "red_queen":
+			var am := AntModel.new()
+			am.caste = {"red_worker": AntModel.WORKER, "red_soldier": AntModel.SOLDIER, "red_queen": AntModel.QUEEN}[id]
+			body.add_child(am)
+		"centipede":
+			var kit := CentipedeModel.new()
+			var head := Node3D.new()
+			head.position = Vector3(0, 0.55, -0.4)
+			body.add_child(head)
+			kit.build_head(head)
+			for i in Centipede.SEGMENTS:
+				var node := Node3D.new()
+				node.position = Vector3(0, 0.55, 0.25 + i * Centipede.SEG_SPACING)
+				body.add_child(node)
+				kit.build_segment(node, i, Centipede.SEGMENTS)
+			BugParts.end()
+			for t in 3:
+				kit.animate(0.05, 0.0)   # sets the legs down in their resting pose
+		"worm":
+			var wk := WormModel.new()
+			var wh := Node3D.new()
+			wh.position = Vector3(0, 0.6, -0.2)
+			body.add_child(wh)
+			wk.build_head(wh)
+			for i in TunnelWorm.SEGMENTS:
+				var node := Node3D.new()
+				node.position = Vector3(0, 0.55, 0.7 + float(i) * TunnelWorm.SEG_SPACING)
+				body.add_child(node)
+				wk.build_segment(node, i, TunnelWorm.SEGMENTS)
+			BugParts.end()
+		"clock":
+			var c := SeedClock.new()
+			body.add_child(c)
+			Registry.remove(c, "seed_clocks")
+		"spring":
+			var sg := SpringGrass.new()
+			body.add_child(sg)
+			Registry.remove(sg, "springs")
+			colour = true   # the blade is bent over in its own shader, so it keeps its own materials
+		_:
+			if e.has("flora"):
+				var fid := int(e["flora"])
+				var mi := MeshInstance3D.new()
+				mi.mesh = Flora.get_mesh(fid)
+				body.add_child(mi)
+				if fid in [20, 21, 27]:
+					colour = true
+					mi.material_override = Flora.make_material(fid, 1000.0, 2000.0)
+	if not colour:
+		ink_all(body)
+	r_sketch.material = post_mat if colour else null
+	sketch_light.visible = colour
+	# Frame it: centre the model and pull the camera back until it fits.
+	var box := AABB()
+	var first := true
+	for n in all_meshes(body):
+		var gi := n as VisualInstance3D
+		var b := gi.global_transform * gi.get_aabb()
+		box = b if first else box.merge(b)
+		first = false
+	body.position = -box.get_center()
+	# Back the camera off until the whole thing fits, looking down at it a little.
+	var tilt := deg_to_rad(20.0)
+	var half_v := tan(deg_to_rad(sketch_cam.fov * 0.5))
+	var half_h := half_v * float(SKETCH.x) / float(SKETCH.y)
+	var wide := maxf(box.size.x, box.size.z)
+	var tall := box.size.y * cos(tilt) + wide * sin(tilt)
+	var dist := maxf(tall * 0.5 / half_v, wide * 0.5 / half_h) * 1.02 + wide * 0.3
+	sketch_cam.position = Vector3(0, sin(tilt), cos(tilt)) * maxf(dist, 0.3)
+	sketch_cam.look_at(Vector3.ZERO)
+	sketch_pivot.rotation.y = 0.6
+
+func all_meshes(n: Node) -> Array:
+	var out: Array = []
+	for c in n.get_children():
+		if c is GeometryInstance3D:
+			out.append(c)
+		out.append_array(all_meshes(c))
+	return out
+
+func ink_all(n: Node) -> void:
+	for c in n.get_children():
+		if c is GeometryInstance3D:
+			(c as GeometryInstance3D).material_override = ink_mat
+			(c as GeometryInstance3D).transparency = 0.0
+		elif c is Light3D or c is GPUParticles3D or c is CPUParticles3D:
+			(c as Node3D).visible = false
+		ink_all(c)

@@ -151,28 +151,26 @@ func reset_camera() -> void:
 
 func start_dust() -> void:
 	stop_dust()
+	# Fine soil sifting down from the cracking ceiling: ragged wisps that sink and spread (effects.gd).
 	dust = CPUParticles3D.new()
-	dust.amount = 60
-	dust.lifetime = 1.4
+	dust.amount = 26
+	dust.lifetime = 2.4
 	dust.local_coords = false
 	dust.direction = Vector3(0, -1, 0)
-	dust.spread = 25.0
-	dust.initial_velocity_min = 0.5
-	dust.initial_velocity_max = 1.5
-	dust.gravity = Vector3(0, -1.2, 0)
+	dust.spread = 30.0
+	dust.initial_velocity_min = 0.3
+	dust.initial_velocity_max = 0.9
+	dust.gravity = Vector3(0, -0.5, 0)
+	dust.damping_min = 0.2
+	dust.damping_max = 0.6
 	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	dust.emission_sphere_radius = radius
-	var puff := SphereMesh.new()
-	puff.radius = 0.07
-	puff.height = 0.14
-	puff.radial_segments = 6
-	puff.rings = 3
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.55, 0.45, 0.35, 0.8)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	puff.material = mat
-	dust.mesh = puff
+	dust.scale_amount_min = 0.8
+	dust.scale_amount_max = 1.6
+	var sheet := QuadMesh.new()
+	sheet.size = Vector2(1.6, 1.6)
+	sheet.material = Effects.wisp_material(Color(0.6, 0.5, 0.4, 0.5), 1.0, 0.03)
+	dust.mesh = sheet
 	m.add_child(dust)
 	dust.global_position = spot + Vector3(0, 0.8, 0)
 

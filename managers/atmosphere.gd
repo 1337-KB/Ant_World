@@ -87,6 +87,11 @@ const MIST_BY_BIOME := [0.8, 0.1, 0.7, 0.5, 1.0, 0.35, 0.6]   # forest, desert, 
 var mist_now := 0.0
 var wet := 0.0         # 0 to 1: how far a rain shower's clouds have rolled in (set by rain_look.gd)
 var snow_blue := 0.0   # 0 to 1: how much the sky light is tinted blue over snow (tundra)
+var dust := 0.0        # 0 to 1 each, set by weather.gd: a sandstorm,
+var snow_fall := 0.0   # falling snow,
+var thick_mist := 0.0  # a swamp mist that hangs all day,
+var storm := 0.0       # thunderstorm clouds (darker than rain),
+var flash := 0.0       # and a lightning flash
 
 const MOON_ENERGY := 0.6   # how bright the moon is. Raise for brighter nights.
 
@@ -95,13 +100,14 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 	var morning := 1.0 if cos(phase) > 0.0 else 0.3
 	var target := low_sun * morning * float(MIST_BY_BIOME[clampi(current_biome, 0, 6)]) * openness
 	target = maxf(target, Woodlands.light_here.a * 0.6 * openness)   # some woods are misty all day (woodlands.gd)
+	target = maxf(target, thick_mist * openness)   # a swamp mist (weather.gd) hangs all day
 	mist_now = lerpf(mist_now, target, minf(1.0, delta * 0.5))
 	if "fog_depth_end" in env:
-		env.set("fog_depth_end", lerpf(m.content.FOG_FULL_AT, m.content.FOG_FULL_AT * 0.4, mist_now))
+		env.set("fog_depth_end", lerpf(m.content.FOG_FULL_AT, m.content.FOG_FULL_AT * lerpf(0.4, 0.15, thick_mist), mist_now))
 	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82), mist_now * 0.5)
 	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", mist_now > 0.05)
-		env.set("volumetric_fog_density", 0.012 * mist_now)
+		env.set("volumetric_fog_density", 0.012 * mist_now * (1.0 + 2.5 * thick_mist))
 		env.set("volumetric_fog_albedo", Color(0.9, 0.88, 0.8))
 		env.set("volumetric_fog_length", 90.0)
 		env.set("volumetric_fog_anisotropy", 0.6)
@@ -145,6 +151,7 @@ func update_daynight(delta: float) -> void:
 	moon.shadow_enabled = h < -0.05   # moonlight casts shadows too, so the night has shape
 	if wet > 0.001:
 		apply_wet(day)
+	apply_weather(day)
 	env.glow_intensity = lerpf(1.0, 0.6, day)                 # emissive things (glow mushrooms, fireflies) bloom more at night
 	env.glow_hdr_threshold = lerpf(0.7, 1.5, day)
 
@@ -162,10 +169,11 @@ func update_daynight(delta: float) -> void:
 	if night != night_creatures:
 		night_creatures = night
 		for c in Registry.of("creatures"):
+			# They go home to their dens and come back out of them, instead of vanishing (creature.gd).
 			if (c as Creature).nocturnal:
-				(c as Creature).set_active(night)
+				(c as Creature).set_active(night, true)
 			elif (c as Creature).diurnal:
-				(c as Creature).set_active(not night)
+				(c as Creature).set_active(not night, true)
 
 func update_biome(delta: float) -> void:
 	biome_timer -= delta
@@ -183,7 +191,7 @@ func update_biome(delta: float) -> void:
 	Woodlands.light_here = Woodlands.light_at(m.ant.global_position.x, m.ant.global_position.z)
 	biome_tint_target *= Color(Woodlands.light_here.r * 2.0, Woodlands.light_here.g * 2.0, Woodlands.light_here.b * 2.0)
 	var b := m.terrain.biome_at(m.ant.global_position.x, m.ant.global_position.z)
-	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b]
+	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b] * (m.weather.walk_factor() if m.weather != null else 1.0)
 	m.ant.sprint_cost_mult = Main.BIOME_SPRINT_COST[b]
 	var mm := m.terrain.mound_near(m.ant.global_position.x, m.ant.global_position.z)
 	if not mm.is_empty() and not mm["dead"]:
@@ -219,6 +227,48 @@ func apply_wet(day: float) -> void:
 	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.7, 0.74, 0.78), wet * 0.6)
 	if "fog_depth_end" in env:
 		env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.5, wet))
+
+# The weather's own looks on top of the rain's (weather.gd sets the amounts): thunderstorm clouds are
+# darker still; a sandstorm turns everything tan and closes the view in to a few steps; falling snow
+# whitens the distance; a lightning bolt lights up the whole sky for a blink.
+func apply_weather(day: float) -> void:
+	if storm > 0.001:
+		sun.light_energy *= lerpf(1.0, 0.45, storm)
+		env.ambient_light_energy *= lerpf(1.0, 0.72, storm)
+		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(Color(0.16, 0.18, 0.22) * lerpf(0.2, 1.0, day), storm * 0.7)
+		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(Color(0.3, 0.32, 0.36) * lerpf(0.2, 1.0, day), storm * 0.6)
+		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+		env.fog_light_color = env.fog_light_color.lerp(Color(0.3, 0.32, 0.36) * lerpf(0.2, 1.0, day), storm * 0.6)
+	if dust > 0.001:
+		var sand := Color(0.78, 0.6, 0.4) * lerpf(0.18, 1.0, day)
+		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(sand * 0.85, dust * 0.9)
+		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(sand, dust * 0.95)
+		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+		env.fog_light_color = env.fog_light_color.lerp(sand, dust * 0.95)
+		sun.light_energy *= lerpf(1.0, 0.4, dust)
+		sun.light_color = sun.light_color.lerp(Color(1.0, 0.75, 0.5), dust * 0.6)
+		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.9, 0.75, 0.55), dust * 0.5)
+		if "fog_depth_end" in env:
+			env.set("fog_depth_begin", lerpf(m.content.FOG_CLEAR_UNTIL, 2.0, dust * openness))
+			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.09, dust * openness))
+	elif "fog_depth_begin" in env:
+		env.set("fog_depth_begin", m.content.FOG_CLEAR_UNTIL * lerpf(1.0, 0.3, snow_fall * openness))
+	if snow_fall > 0.001:
+		var white := Color(0.85, 0.88, 0.92) * lerpf(0.2, 1.0, day)
+		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(white * 0.8, snow_fall * 0.7)
+		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(white, snow_fall * 0.8)
+		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+		env.fog_light_color = env.fog_light_color.lerp(white, snow_fall * 0.85)
+		sun.light_energy *= lerpf(1.0, 0.6, snow_fall)
+		if "fog_depth_end" in env:
+			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.35, snow_fall * openness))
+	if flash > 0.001:
+		var f := flash * openness
+		env.ambient_light_energy += 2.2 * f
+		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.8, 0.85, 1.0), f)
+		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(Color(0.75, 0.8, 0.95), f * 0.8)
+		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(Color(0.85, 0.88, 1.0), f * 0.8)
+		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
 
 func setup_environment() -> void:
 	sky_mat = ProceduralSkyMaterial.new()

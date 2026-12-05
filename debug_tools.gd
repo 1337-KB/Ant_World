@@ -37,6 +37,10 @@ func build_spots() -> void:
 	var great := m.terrain.mound_at_cell(Main.GREAT_CELL)
 	if not great.is_empty():
 		spots.append({"name": "Great Mound", "xz": Vector2(float(great["x"]), float(great["z"])) + Vector2(float(great["R"]) + 8.0, 0.0)})
+	# The rival red ants' nest (rival.gd): just outside its doorway, so you face the way in.
+	var rv: Rival = m.rival
+	var door_xz := Vector2(cos(rv.door), sin(rv.door)) * (RedNest.R + 10.0)
+	spots.append({"name": "Red ant nest", "xz": Vector2(rv.site.x, rv.site.z) + door_xz})
 	# The nearest spot of every biome, found by scanning outward from the start. The Output panel
 	# also prints how much of the scanned world each biome covers.
 	var nearest := {}

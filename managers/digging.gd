@@ -92,7 +92,7 @@ func handle_dig(delta: float) -> void:
 					seen[col] = true
 					m.stream.make_deep_now(col)
 
-	if digging and Input.is_key_pressed(KEY_X):
+	if digging and Settings.held(KEY_X):
 		has_last_dig = false
 		fill_ground(point, -cam.global_transform.basis.z)
 		return
@@ -116,7 +116,9 @@ func handle_dig(delta: float) -> void:
 			m.pop.maybe_worm(point)   # deep underground, the rock may burst open
 		return
 	else:
+		var snap := m.content.surface_snapshot(point, clear_radius)   # what stands here, and how high its ground is
 		dirty = m.world.smooth_sphere(point, brush * (Main.SMOOTH_RADIUS / Main.DIG_RADIUS))
+		m.content.lift_from(snap)   # anything whose ground rose goes up with it instead of being buried
 
 	dig_cooldown = Main.DIG_INTERVAL
 	m.stream.mark_edited(dirty)
@@ -238,7 +240,7 @@ func update_brush_preview() -> void:
 		return
 	var point: Vector3 = hit
 	var smoothing := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	var filling := Input.is_key_pressed(KEY_X)
+	var filling := Settings.held(KEY_X)
 	var r := brush
 	var mat2 := preview_mat
 	if smoothing:
@@ -322,9 +324,11 @@ func fill_ground(point: Vector3, aim: Vector3) -> void:
 		m.show_message("You are in the way. Step back to fill here.")
 		dig_cooldown = 0.6
 		return
+	var snap := m.content.surface_snapshot(center, fr + 1.0)
 	var dirty := m.world.fill_sphere(center, fr)
 	if dirty.is_empty():
 		return
+	m.content.lift_from(snap)   # things on the ground you filled under stay on top of it
 	m.ant.soil = maxf(0.0, m.ant.soil - m.world.last_added * Main.SOIL_PER_VOLUME)
 	m.ant.water = maxf(0.0, m.ant.water - m.world.last_added * WATER_PER_FILL)
 	dig_cooldown = Main.DIG_INTERVAL
