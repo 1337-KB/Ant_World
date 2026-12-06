@@ -46,7 +46,19 @@ static func of(kind: String) -> Array:
 	if not sets.has(kind):
 		return []
 	var bucket: Dictionary = sets[kind]
-	return bucket.keys()
+	var out := bucket.keys()
+	# Something freed without ever leaving the scene tree properly (made and freed off-screen, or freed
+	# while its land was being unloaded) never sent tree_exiting, so it can still be listed. Hand out only
+	# live ones, and drop the rest: callers do `x is Creature` and similar, which errors on a freed object.
+	var dead := false
+	for k in out:
+		if not is_instance_valid(k):
+			dead = true
+			break
+	if dead:
+		prune(kind)
+		out = bucket.keys()
+	return out
 
 static func count(kind: String) -> int:
 	if not sets.has(kind):

@@ -958,7 +958,7 @@ var climb_ok := false        # this frame trunks count as walkable instead of as
 # trees and overhangs (a tunnel roof) still block.
 func is_ground(hit: Dictionary) -> bool:
 	var c = hit.get("collider")
-	return c is Node and (c as Node).has_meta("ground")
+	return is_instance_valid(c) and c is Node and (c as Node).has_meta("ground")
 
 func bank_ok(hit: Dictionary, dir: Vector3) -> bool:
 	if not is_ground(hit):
@@ -987,7 +987,7 @@ func watch_stuck(delta: float) -> void:
 
 func is_tree(hit: Dictionary) -> bool:
 	var c = hit.get("collider")
-	return c is Node and (c as Node).has_meta("climbable")
+	return is_instance_valid(c) and c is Node and (c as Node).has_meta("climbable")
 
 # Called at the start of walk_toward. Decides whether trunks are walkable this frame and, when
 # already up a tree with nothing to chase, turns the goal into "go back down".

@@ -45,6 +45,9 @@ func update_ghost() -> void:
 		ghost.visible = false
 		return
 
+	if not is_instance_valid(hit.get("collider")):
+		ghost.visible = false
+		return   # what the ray hit is being removed this frame
 	if hit["collider"] is Piece:
 		target_piece = hit["collider"]
 	elif hit["collider"] is Placeable:
