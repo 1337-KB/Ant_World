@@ -84,11 +84,15 @@ func _physics_process(delta: float) -> void:
 
 	var to_ant := ant.global_position - global_position
 	# Near a fire it runs instead of thinking. A raider heads for your queen unless it is fighting you.
-	if not fire_react(delta) and not raid_step(delta, to_ant.length()):
+	# Hurt badly, it runs for it, and it may dodge a blow up close (creature.gd).
+	if not fire_react(delta) and not survive_step(delta) and not raid_step(delta, to_ant.length()):
 		think(delta, to_ant, to_ant.length())
 
+	hurt_motion(delta)
 	ease_stop(delta)
 	push_apart(delta)
+	if not ghost:
+		earth_push(delta)
 	keep_clear_of_obstacles(delta)
 	stick_to_ground(delta)
 	apply_pain()
@@ -164,7 +168,24 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 	var go := forward
 	if blocked(go, cur_speed * delta + 0.5, true):
 		go = chosen
-	global_position += go * cur_speed * delta
+	var stride := cur_speed * delta
+	var to := global_position + go * stride
+	if not ghost and not room_at(to):
+		# The step would put its body into the earth (the side of a tunnel, a steep bank in a mound).
+		# It slides along instead: up the slope, or angled off the wall, whichever is clearest.
+		var best := Vector3.INF
+		var best_d := INF
+		for cand: Vector3 in [to + up * stride, global_position + go.rotated(up, 0.7) * stride, global_position + go.rotated(up, -0.7) * stride, global_position + go.rotated(up, 1.3) * stride, global_position + go.rotated(up, -1.3) * stride]:
+			if room_at(cand):
+				var dd := body_depth(cand)
+				if dd < best_d:
+					best_d = dd
+					best = cand
+		if best == Vector3.INF:
+			cur_speed *= 0.5
+			return
+		to = best
+	global_position = to
 	last_dir = go
 	moving = true
 
@@ -227,6 +248,14 @@ func stick_to_ground(delta: float) -> void:
 				return
 		if water_float(delta):
 			return
+	# Inside the earth anyway (the ground was dug or built around it, or it was knocked in): it goes
+	# back to the last place it stood, instead of falling through or climbing up through the rock.
+	if body_depth(global_position) > 0.6 and last_good != Vector3.INF:
+		fall_speed = 0.0
+		global_position = global_position.lerp(last_good, minf(1.0, 14.0 * delta))
+		if body_depth(global_position) > 0.6:
+			global_position = last_good
+		return
 	var found := false
 	var inside := false
 	for lift in [1.2, 0.5]:
@@ -234,6 +263,8 @@ func stick_to_ground(delta: float) -> void:
 		var hit := cast(from, global_position + Vector3.DOWN * 3.0)
 		if hit.is_empty():
 			continue
+		if body_depth(hit["position"]) > IN_EARTH:
+			continue   # the top of a tunnel roof, seen from inside the earth: not a floor. It drops into the tunnel.
 		var n: Vector3 = hit["normal"]
 		if n.y <= 0.05:
 			inside = true   # a back face or a ceiling: we are inside rock
@@ -242,6 +273,8 @@ func stick_to_ground(delta: float) -> void:
 		fall_speed = 0.0
 		up = Creature.safe_up(up, n, minf(1.0, 8.0 * delta))
 		global_position = global_position.lerp(hit["position"], minf(1.0, 18.0 * delta))
+		if body_depth(global_position) < IN_EARTH:
+			last_good = global_position
 		break
 	if not found:
 		if inside:
@@ -263,6 +296,8 @@ func stick_to_ground(delta: float) -> void:
 	if f.length() < 0.01:
 		f = Vector3.FORWARD
 	global_transform.basis = Basis.looking_at(f.normalized(), up)
+
+var last_good := Vector3.INF     # the last place it stood on the floor with room for its body
 
 # ---- Model helpers ----
 

@@ -121,17 +121,24 @@ func finish() -> void:
 		if c is MeshInstance3D:
 			var mi := c as MeshInstance3D
 			if is_leafy(mi):
+				if not mi.has_meta("full_scale"):
+					mi.set_meta("full_scale", mi.scale)   # to grow back to (ground_cover.gd)
 				mi.visible = false
 			else:
+				if not mi.has_meta("bark"):
+					mi.set_meta("bark", mi.material_override)
 				mi.material_override = charcoal()
 				bare = false
 	Effects.ash(plant.get_parent(), plant.global_position, clampf(radius * 1.6, 2.5, 7.0))
+	plant.set_meta("bare", bare)
 	if GroundCover.current != null:
 		GroundCover.current.note_plant(plant, GroundCover.BURNT)   # it stays burnt (ground_cover.gd)
 		GroundCover.current.burn(plant.global_position, clampf(radius, 1.5, 4.0))
 	plant.set_meta("burnt", true)
 	plant.set_meta("burning", false)
 	Registry.remove(plant, "plants")
+	if not bare:
+		Registry.add(plant, "burnt_plants")   # a charred tree, waiting to grow back (ground_cover.gd)
 	if bare:
 		plant.get_tree().create_timer(5.0).timeout.connect(plant.queue_free)   # a bush burns away completely
 	else:

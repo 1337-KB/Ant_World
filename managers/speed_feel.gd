@@ -161,8 +161,8 @@ static func soft_dot() -> Texture2D:
 
 func make_dust() -> CPUParticles3D:
 	var d := CPUParticles3D.new()
-	d.amount = 28
-	d.lifetime = 0.8
+	d.amount = 24
+	d.lifetime = 1.1
 	d.local_coords = false
 	d.emitting = false
 	d.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -181,19 +181,14 @@ func make_dust() -> CPUParticles3D:
 	grow.add_point(Vector2(1, 1.6))
 	d.scale_amount_curve = grow
 	var fade := Gradient.new()
-	fade.set_color(0, Color(1, 1, 1, 0.55))
+	fade.set_color(0, Color(1, 1, 1, 0.0))
 	fade.set_color(1, Color(1, 1, 1, 0))
+	fade.add_point(0.2, Color(1, 1, 1, 0.5))
 	d.color_ramp = fade
+	# Ragged, lit wisps of dust (effects.gd), the same as digging dust, not round soft dots.
 	var q := QuadMesh.new()
-	q.size = Vector2(0.6, 0.6)
-	var mat := StandardMaterial3D.new()
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = soft_dot()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.disable_receive_shadows = true
-	q.material = mat
+	q.size = Vector2(0.9, 0.9)
+	q.material = Effects.wisp_material(Color(1, 1, 1, 1), 1.0, 0.05, 0.3, Vector2(0.15, 0.9))
 	d.mesh = q
 	d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return d

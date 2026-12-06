@@ -1,13 +1,17 @@
 class_name TermiteSoldier
 extends Crawler
 
-# A termite soldier: a big orange head with long jaws. It never leaves the mound's guard posts
-# unless something threatens the colony. It chases ants that come near, rushes to anywhere
-# the alarm was raised, and gives up (and returns to its post) if you get far from the mound.
-# It is a little slower than a walking ant, so running away works. If the queen dies, soldiers
-# lose their purpose and fade away.
+# A termite soldier: a big orange head with long jaws. It patrols the tunnels and rooms around its
+# guard post. It chases ants that come near, and once you are inside the mound every soldier within
+# reach knows (they feel you through the walls) and comes for you down the tunnels (mound_nav.gd),
+# instead of standing at a wall it cannot see through. Up close it goes straight at you and bites.
+# It gives up (and goes back to its post) if you get far from the mound. It is a little slower
+# than a walking ant, so running away works. If the queen dies, soldiers fade away.
 
 enum State { GUARD, CHASE, ATTACK, RETURN }
+
+const FEEL_RANGE := 45.0      # inside the mound, soldiers this far away by the tunnels come for you
+const DIRECT_RANGE := 7.0     # this close and in sight, it goes straight at you
 
 const SIGHT_RANGE := 14.0
 const ATTACK_RANGE := 1.7
@@ -26,6 +30,9 @@ var fade_after := -1.0
 var head: Node3D
 var model: TermiteModel
 var last_pos := Vector3.ZERO
+var walker: MoundNav.Walker
+var patrol_to := Vector3.INF
+var patrol_wait := 0.0
 
 func _ready() -> void:
 	max_health = 70.0
@@ -46,7 +53,7 @@ func now() -> float:
 func on_hurt() -> void:
 	colony["alarm_until"] = now() + 25.0
 	if state == State.GUARD or state == State.RETURN:
-		state = State.CHASE
+		begin_chase()
 
 const MODEL_SCALE := 0.9   # the termite body (see termite_model.gd) at this size is about 2 units long with its jaws, a little bigger than your ant
 
@@ -75,30 +82,39 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 
 	if passive:
 		state = State.GUARD
-		if global_position.distance_to(home) > 8.0:
-			walk_toward(home, RETURN_SPEED, delta)
-		else:
-			wander(delta)
+		patrol(delta)
 		return
 
 	var center: Vector3 = colony["center"]
 	var ant_off := Vector2(ant.global_position.x - center.x, ant.global_position.z - center.z).length()
 	var alarmed := now() < float(colony["alarm_until"])
 	var leash := ALARM_LEASH if alarmed else LEASH
+	var ant_in := not ant_hidden() and MoundNav.inside(colony, ant.global_position)
+	var me_in := MoundNav.inside(colony, global_position)
+	if ant_in:
+		colony["alarm_until"] = maxf(float(colony["alarm_until"]), now() + 10.0)   # you are in the mound
 
 	match state:
 		State.GUARD:
 			if dist < SIGHT_RANGE and ant_off < leash and can_see_ant():
-				state = State.CHASE
+				begin_chase()
+			elif ant_in and dist < FEEL_RANGE:
+				begin_chase()
 			elif alarmed and ant_off < leash and dist < 60.0 and not ant_hidden():
-				state = State.CHASE
+				begin_chase()
 			else:
-				wander(delta)
+				patrol(delta)
 		State.CHASE:
-			if ant_off > leash + 10.0 or dist > 70.0 or ant_hidden():
+			if ant_hidden() or (not ant_in and (ant_off > leash + 10.0 or dist > 70.0)):
 				state = State.RETURN
+				nav().clear()
 			elif dist < ATTACK_RANGE:
 				state = State.ATTACK
+			elif dist < DIRECT_RANGE and can_see_ant():
+				walk_toward(ant.global_position, CHASE_SPEED, delta)   # in sight: straight at you
+			elif ant_in or me_in:
+				# Through the tunnels: to you if you are inside, or out of the door if you are not.
+				nav().go(ant.global_position if ant_in else Vector3(colony["entrance_out"]), CHASE_SPEED, delta, 1.0)
 			else:
 				walk_toward(ant.global_position, CHASE_SPEED, delta)
 		State.ATTACK:
@@ -109,12 +125,39 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				bite_cd = BITE_INTERVAL
 				ant.take_damage(DAMAGE)
 		State.RETURN:
-			walk_toward(home, RETURN_SPEED, delta)
-			if global_position.distance_to(home) < 3.0:
+			var back := nav().go(home, RETURN_SPEED, delta) if (me_in or MoundNav.inside(colony, home)) else false
+			if not me_in and not MoundNav.inside(colony, home):
+				walk_toward(home, RETURN_SPEED, delta)
+			if back or global_position.distance_to(home) < 3.0:
 				state = State.GUARD
-				pick_target()
-			elif dist < SIGHT_RANGE * 0.7 and ant_off < leash and can_see_ant():
-				state = State.CHASE
+				patrol_to = Vector3.INF
+			elif (dist < SIGHT_RANGE * 0.7 and ant_off < leash and can_see_ant()) or (ant_in and dist < FEEL_RANGE):
+				begin_chase()
+
+func begin_chase() -> void:
+	state = State.CHASE
+	nav().clear()
+
+func nav() -> MoundNav.Walker:
+	if walker == null:
+		walker = MoundNav.Walker.new(self, colony)
+	return walker
+
+# On guard: walks the tunnels and rooms near its post, stops a while, then walks on. A post
+# outside the tunnels (none, usually) is guarded by pacing around it.
+func patrol(delta: float) -> void:
+	if not MoundNav.inside(colony, home):
+		wander(delta)
+		return
+	if patrol_wait > 0.0:
+		patrol_wait -= delta
+		return
+	if patrol_to == Vector3.INF:
+		patrol_to = MoundNav.spot_near(colony, home, 14.0)
+		nav().clear()
+	if nav().go(patrol_to, wander_speed, delta):
+		patrol_to = Vector3.INF
+		patrol_wait = randf_range(2.0, 6.0)
 
 func animate(delta: float) -> void:
 	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0

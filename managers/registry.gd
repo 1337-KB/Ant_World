@@ -31,6 +31,17 @@ static func remove(node: Node, kind: String) -> void:
 		var bucket: Dictionary = sets[kind]
 		bucket.erase(node)
 
+# Drops anything in this list that has already been freed (a node freed while it was outside the tree
+# never sends tree_exiting, so it can be left behind). Takes no node argument, because passing a freed
+# object to a typed parameter is itself an error.
+static func prune(kind: String) -> void:
+	if not sets.has(kind):
+		return
+	var bucket: Dictionary = sets[kind]
+	for k in bucket.keys():
+		if not is_instance_valid(k):
+			bucket.erase(k)
+
 static func of(kind: String) -> Array:
 	if not sets.has(kind):
 		return []

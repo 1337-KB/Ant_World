@@ -54,6 +54,8 @@ func _ready() -> void:
 	body_radius = 1.5
 	wander_speed = 1.6
 	diurnal = true
+	flee_below = 0.25    # too slow to dodge, but it will lumber off when badly hurt
+	flee_speed = 5.0
 	super()
 
 func loot_kind() -> String:
@@ -74,9 +76,16 @@ func on_hurt() -> void:
 			state = State.CURL
 			timer = CURL_TIME
 		return
-	if state == State.WANDER:
-		state = State.WINDUP
+	if state == State.WANDER and not wary and retreat_t <= 0.0:
+		state = State.WINDUP   # hit from anywhere: it turns on you
 		timer = WINDUP_TIME
+	elif state == State.RECOVER and not is_boss:
+		timer = minf(timer, 0.6)   # hit while resting: it shakes it off and gets up fast
+
+func turned_on_ant() -> void:
+	if state != State.CURL and state != State.ROLL:
+		state = State.WINDUP
+		timer = WINDUP_TIME * 0.6
 
 func build_model() -> void:
 	# A golden ground beetle (see models/beetle_model.gd). Its shell (the elytra) and head are the
@@ -97,9 +106,12 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 	if state == State.CURL or state == State.ROLL:
 		roll_think(delta, to_ant, dist)
 		return
+	if wary and (state == State.WINDUP or state == State.CHARGE):
+		state = State.WANDER   # too hurt to pick a fight
+		pick_target()
 	match state:
 		State.WANDER:
-			if dist < SIGHT_RANGE and can_see_ant():
+			if dist < SIGHT_RANGE and can_see_ant() and not wary:
 				state = State.WINDUP
 				timer = WINDUP_TIME
 			else:
@@ -142,7 +154,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 		State.STUN:
 			timer -= delta
 			if timer <= 0.0:
-				state = State.WINDUP if dist < SIGHT_RANGE * 1.5 else State.WANDER
+				state = State.WINDUP if dist < SIGHT_RANGE * 1.5 and not wary else State.WANDER
 				timer = WINDUP_TIME
 		State.RECOVER:
 			timer -= delta
@@ -153,7 +165,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				elif is_boss and roll_unlocked and charges_since_roll >= 2 and dist < SIGHT_RANGE * 2.0:
 					state = State.CURL
 					timer = CURL_TIME
-				elif dist < SIGHT_RANGE * 1.5:
+				elif (dist < SIGHT_RANGE * 1.5 or (alerted() and dist < 40.0)) and not wary:
 					state = State.WINDUP
 					timer = WINDUP_TIME
 				else:

@@ -83,6 +83,9 @@ func _ready() -> void:
 	max_health = 80.0
 	body_radius = 1.4
 	reach_radius = 2.1   # the legs stick out about this far to each side
+	flee_below = FLEE_BELOW
+	flee_speed = FLEE_SPEED
+	evade_chance = 0.35   # quick on her feet: often skitters aside from a blow
 	super()
 	nocturnal = true
 	build_model()
@@ -126,9 +129,12 @@ func on_hurt() -> void:
 		state = State.SUMMON
 		phase_timer = 1.3
 		return
-	if not is_boss and health < max_health * FLEE_BELOW and state != State.FLEE:
-		state = State.FLEE
-		flee_time = 4.0
+	# Hit from where she could not see you: she knows now, and comes for you (unless she is too hurt).
+	if (state == State.WANDER or state == State.RAID) and not wary and retreat_t <= 0.0:
+		state = State.CHASE
+
+func turned_on_ant() -> void:
+	state = State.CHASE
 
 # ---------- Model ----------
 
@@ -194,11 +200,11 @@ func _physics_process(delta: float) -> void:
 	var dist := to_ant.length()
 
 	var panic := fire_react(delta)   # near a fire she runs instead of hunting
-	var handled := panic or (is_boss and boss_think(delta, to_ant, dist)) or raid_step(delta, dist)
+	var handled := panic or survive_step(delta) or (is_boss and boss_think(delta, to_ant, dist)) or raid_step(delta, dist)
 	if not handled:
 		match state:
 			State.WANDER:
-				if dist < SIGHT_RANGE and can_see_ant():
+				if dist < SIGHT_RANGE and can_see_ant() and not wary:
 					state = State.CHASE
 				elif queen_in_reach():
 					state = State.RAID
@@ -221,7 +227,7 @@ func _physics_process(delta: float) -> void:
 					else:
 						walk_toward(q.global_position, CHASE_SPEED * 0.8, delta)
 			State.CHASE:
-				if dist > LOSE_RANGE or ant_hidden():
+				if (dist > LOSE_RANGE and not alerted()) or ant_hidden() or wary:
 					state = State.WANDER
 					pick_target()
 				elif dist < BITE_RANGE * size:
@@ -274,8 +280,10 @@ func _physics_process(delta: float) -> void:
 					state = State.WANDER
 					pick_target()
 
+	hurt_motion(delta)
 	ease_stop(delta)
 	push_apart(delta)
+	earth_push(delta)
 	keep_clear_of_obstacles(delta)
 	stick_to_ground(delta)
 	apply_pain()
@@ -470,7 +478,13 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 	var go := forward
 	if blocked(go, cur_speed * delta + 0.5, true):
 		go = chosen
-	global_position += go * cur_speed * delta
+	var to := global_position + go * cur_speed * delta
+	if not room_at(to):
+		to += up * cur_speed * delta   # up the slope a little, never into the earth (creature.gd room_at)
+		if not room_at(to):
+			cur_speed = 0.0
+			return
+	global_position = to
 	last_dir = go
 	moving = true
 

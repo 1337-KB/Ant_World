@@ -1,0 +1,354 @@
+class_name Woodlands
+extends RefCounted
+
+# Each biome is split into a few kinds of woodland, so two forests far apart can look nothing alike.
+# Every biome region (about 2,600 units across, see terrain.gd biome_weights) is given one kind for its biome. Trees near a patch's edge sample a slightly
+# shifted spot, so neighbouring kinds mix along the border instead of meeting in a straight line.
+# The start keeps the woods it always had ("Mixed forest" and the other first entries).
+#
+# The first entry in each list is the biome's original planting (content.gd add_plant does it). The others
+# are planted here, mostly with the trees in more_trees.gd. The number is how common the kind is.
+
+const START_R := 1600.0        # around the start, every biome keeps its original woods
+const EDGE_MIX := 110.0        # how far trees near a border reach into the neighbouring patch
+
+const TYPES := {
+	Main.FOREST: [["Mixed forest", 1.0], ["Oak woodland", 1.0], ["Birch grove", 1.0], ["Autumn maple wood", 1.0], ["Spruce taiga", 1.0], ["Ancient grove", 0.35]],
+	Main.SWAMP: [["Willow marsh", 1.0], ["Cypress bayou", 1.0], ["Mangrove tangle", 0.8]],
+	Main.SAVANNA: [["Acacia plain", 1.0], ["Baobab stand", 0.8], ["Marula scrub", 1.0]],
+	Main.DESERT: [["Cactus flats", 1.0], ["Joshua tree desert", 1.0], ["Palm oasis", 0.6]],
+	Main.HIGHLANDS: [["Pine slopes", 1.0], ["Larch woods", 1.0], ["Wind-bent ridge", 0.8]],
+	Main.TUNDRA: [["Dead woods", 1.0], ["Snow-laden firs", 1.0], ["Dwarf birch scrub", 1.0]],
+	Main.PLAINS: [["Open grassland", 1.0], ["Cherry blossom groves", 0.9], ["Hedgerow meadow", 1.0]],
+}
+
+# Which kind of woodland (an index into TYPES[biome]) grows at (x, z).
+static func index_at(terrain: Terrain, x: float, z: float, biome: int) -> int:
+	if Vector2(x, z).distance_to(Main.STORAGE_XZ) < START_R or not TYPES.has(biome):
+		return 0
+	var k: int = region_kinds(terrain).get(terrain.region_value(x, z), 0)
+	var n := (TYPES[biome] as Array).size()
+	# Here and there inside a woodland grows a stand of another kind (a few hundred units across), so one
+	# region is not the same thing all the way through. Away from the start only, like the rest.
+	if n > 1 and terrain.variety(x, z) > 0.5:
+		var st: float = terrain.char_c.get_noise_2d(x * 5.0 + 900.0, z * 5.0 - 700.0)
+		if st > 0.42:
+			k = (k + 1 + int(absf(terrain.char_a.get_noise_2d(x * 3.0, z * 3.0)) * 10.0) % (n - 1)) % n
+	return k if k < n else 0   # (on a border, the neighbouring region's biome may have fewer kinds)
+
+# Which woodland each biome region gets: worked out once by visiting every region in the world, then dealing the
+# kinds out to each biome's regions in proportion to their weights, at least one of each, shuffled from the world
+# seed. So every kind of woodland exists somewhere, however few regions a biome has.
+static var kinds_by_region := {}
+static var kinds_seed := -1
+
+static func region_kinds(terrain: Terrain) -> Dictionary:
+	if kinds_seed == terrain.noise.seed:
+		return kinds_by_region
+	kinds_seed = terrain.noise.seed
+	kinds_by_region = {}
+	var regions := {}   # biome -> list of region values
+	var seen := {}
+	var step := 150.0
+	var y := -float(Main.HALF)
+	while y < float(Main.HALF):
+		var x := -float(Main.HALF)
+		while x < float(Main.HALF):
+			var v := terrain.region_value(x, y)
+			if not seen.has(v):
+				seen[v] = true
+				var b := Main.FOREST if absf(v - terrain.start_cell) < 0.000001 else terrain.biome_of_cell(v)
+				if absf(v - terrain.start_cell) >= 0.000001:
+					if not regions.has(b):
+						regions[b] = []
+					regions[b].append(v)
+			x += step
+		y += step
+	var rng := RandomNumberGenerator.new()
+	rng.seed = terrain.noise.seed + 4711
+	for b in regions:
+		if not TYPES.has(b):
+			continue
+		var list: Array = regions[b]
+		list.sort()
+		var types: Array = TYPES[b]
+		var total := 0.0
+		for e in types:
+			total += float(e[1])
+		var deck: Array = []
+		for i in types.size():
+			var n := maxi(1, roundi(float(list.size()) * float(types[i][1]) / total))
+			for k in n:
+				deck.append(i)
+		# Shuffle with the world's dice.
+		for i in range(deck.size() - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			var t = deck[i]
+			deck[i] = deck[j]
+			deck[j] = t
+		for i in list.size():
+			kinds_by_region[list[i]] = deck[i % deck.size()]
+	return kinds_by_region
+
+static func name_at(terrain: Terrain, x: float, z: float, biome: int) -> String:
+	if not TYPES.has(biome):
+		return ""
+	return str(TYPES[biome][index_at(terrain, x, z, biome)][0])
+
+# The angle hedgerows run at in this patch, so each meadow has its own field pattern.
+static func field_angle(terrain: Terrain, x: float, z: float) -> float:
+	var v := (terrain.region_value(x, z) + 1.0) * 0.5
+	return v * PI * 40.0
+
+# ---------- What makes each woodland feel like its own place ----------
+# ground: the floor colour multiplier (1 = unchanged), a carpet colour (fallen leaves, needles, moss, petals)
+#         and how much of the floor it covers. Painted by the ground shader (terrain_look.gd) from a map of the
+#         whole world, so borders blend smoothly; the grass blades (hill_grass.gd) take the same floor colour.
+# light:  a tint on the sun and haze, and extra mist that hangs in the woods all day.
+# under:  how thick the undergrowth is (1 = as before), and which ground plants grow more or less here
+#         (species numbers as in flora.gd NAMES).
+const LOOK := {
+	"Oak woodland": {"ground": [Color(1.05, 0.97, 0.85), Color(0.36, 0.22, 0.09), 0.35], "light": [Color(1.04, 1.0, 0.92), 0.0],
+		"under": [1.1, {25: 5.0, 23: 2.5, 13: 2.0, 20: 1.5, 0: 0.5}]},
+	"Birch grove": {"ground": [Color(1.18, 1.18, 1.0), Color(0.62, 0.56, 0.24), 0.2], "light": [Color(1.07, 1.07, 1.0), 0.0],
+		"under": [0.7, {0: 4.0, 19: 2.0, 14: 1.5, 3: 1.0, 18: 0.3, 23: 0.5, 20: 0.4, 27: 0.4}]},
+	"Autumn maple wood": {"ground": [Color(1.08, 0.9, 0.72), Color(0.45, 0.11, 0.03), 0.6], "light": [Color(1.12, 0.98, 0.8), 0.15],
+		"under": [0.9, {23: 5.0, 16: 2.0, 24: 2.0, 0: 0.2, 2: 0.2, 3: 0.2, 19: 0.3}]},
+	"Spruce taiga": {"ground": [Color(0.72, 0.72, 0.66), Color(0.3, 0.18, 0.09), 0.6], "light": [Color(0.88, 0.93, 0.96), 0.35],
+		"under": [1.5, {10: 3.0, 12: 3.0, 15: 2.0, 24: 2.0, 18: 1.5, 0: 0.15, 1: 0.15, 2: 0.15, 3: 0.15, 4: 0.15, 22: 0.15}]},
+	"Ancient grove": {"ground": [Color(0.7, 0.95, 0.7), Color(0.12, 0.24, 0.05), 0.55], "light": [Color(0.84, 0.96, 0.88), 0.7],
+		"under": [1.6, {18: 5.0, 10: 4.0, 17: 2.5, 15: 1.5, 0: 0.1, 1: 0.1, 2: 0.1, 3: 0.1, 4: 0.1, 22: 0.1}]},
+	"Cypress bayou": {"ground": [Color(0.8, 0.85, 0.75), Color(0.1, 0.08, 0.05), 0.3], "light": [Color(0.92, 0.98, 0.9), 0.45],
+		"under": [1.2, {6: 1.5, 18: 1.5, 17: 1.5}]},
+	"Mangrove tangle": {"ground": [Color(0.85, 0.82, 0.75), Color(0.16, 0.12, 0.07), 0.35], "light": [Color(0.95, 1.0, 0.95), 0.2],
+		"under": [1.0, {}]},
+	"Baobab stand": {"ground": [Color(1.12, 0.9, 0.75), Color(0.48, 0.22, 0.1), 0.35], "light": [Color(1.1, 0.98, 0.85), 0.0],
+		"under": [0.8, {}]},
+	"Marula scrub": {"ground": [Color(0.95, 1.05, 0.85), Color(0.6, 0.48, 0.12), 0.15], "light": [Color(1.02, 1.02, 0.95), 0.0],
+		"under": [1.1, {}]},
+	"Joshua tree desert": {"ground": [Color(1.05, 1.02, 0.95), Color(0.62, 0.58, 0.48), 0.2], "light": [Color(1.05, 1.02, 0.97), 0.0],
+		"under": [1.0, {}]},
+	"Palm oasis": {"ground": [Color(1.0, 1.08, 0.85), Color(0.42, 0.3, 0.12), 0.2], "light": [Color(1.08, 1.02, 0.9), 0.0],
+		"under": [1.2, {}]},
+	"Larch woods": {"ground": [Color(1.05, 0.98, 0.8), Color(0.6, 0.4, 0.08), 0.55], "light": [Color(1.08, 1.02, 0.88), 0.1],
+		"under": [1.0, {}]},
+	"Wind-bent ridge": {"ground": [Color(0.9, 0.9, 0.92), Color(0.5, 0.52, 0.45), 0.25], "light": [Color(0.95, 0.98, 1.05), 0.2],
+		"under": [0.7, {}]},
+	"Snow-laden firs": {"ground": [Color(0.95, 0.98, 1.06), Color(0.85, 0.9, 0.96), 0.3], "light": [Color(0.94, 0.97, 1.06), 0.25],
+		"under": [1.0, {}]},
+	"Dwarf birch scrub": {"ground": [Color(1.05, 0.92, 0.85), Color(0.5, 0.16, 0.05), 0.35], "light": [Color(1.03, 0.99, 0.95), 0.0],
+		"under": [1.0, {}]},
+	"Cherry blossom groves": {"ground": [Color(1.05, 1.02, 1.0), Color(0.85, 0.5, 0.6), 0.45], "light": [Color(1.06, 1.0, 1.02), 0.0],
+		"under": [1.0, {0: 1.5, 19: 1.5}]},
+	"Hedgerow meadow": {"ground": [Color(0.95, 1.08, 0.9), Color(0.2, 0.3, 0.08), 0.0], "light": [Color(1.0, 1.02, 0.98), 0.0],
+		"under": [1.1, {3: 2.0, 0: 1.5, 19: 2.0}]},
+}
+
+const MAP_SIZE := 256                 # pixels across the whole world (about 94 units each)
+static var tint_img: Image            # rgb: floor colour / 2, a: carpet cover
+static var over_img: Image            # rgb: carpet colour
+static var light_img: Image           # rgb: light tint / 2, a: extra mist
+static var light_here := Color(0.5, 0.5, 0.5, 0.0)   # the light at the ant, sampled by atmosphere.gd
+
+static func look_of(terrain: Terrain, x: float, z: float, biome: int) -> Dictionary:
+	return LOOK.get(name_at(terrain, x, z, biome), {})
+
+# Paints the maps of the whole world and hands them to the ground and grass shaders. Called once at start-up.
+static func setup(m: Main) -> void:
+	tint_img = Image.create(MAP_SIZE, MAP_SIZE, false, Image.FORMAT_RGBA8)
+	over_img = Image.create(MAP_SIZE, MAP_SIZE, false, Image.FORMAT_RGBA8)
+	light_img = Image.create(MAP_SIZE, MAP_SIZE, false, Image.FORMAT_RGBA8)
+	var span := float(Main.HALF) * 2.0
+	for py in MAP_SIZE:
+		for px in MAP_SIZE:
+			var x := (float(px) + 0.5) / MAP_SIZE * span - float(Main.HALF)
+			var z := (float(py) + 0.5) / MAP_SIZE * span - float(Main.HALF)
+			var look := look_of(m.terrain, x, z, m.terrain.biome_at(x, z))
+			if look.is_empty():
+				tint_img.set_pixel(px, py, Color(0.5, 0.5, 0.5, 0.0))
+				over_img.set_pixel(px, py, Color(0, 0, 0, 1))
+				light_img.set_pixel(px, py, Color(0.5, 0.5, 0.5, 0.0))
+				continue
+			var g: Array = look["ground"]
+			var tc: Color = g[0]
+			var oc: Color = g[1]
+			var lc: Color = look["light"][0]
+			tint_img.set_pixel(px, py, Color(tc.r * 0.5, tc.g * 0.5, tc.b * 0.5, float(g[2])))
+			over_img.set_pixel(px, py, Color(oc.r, oc.g, oc.b, 1.0))
+			light_img.set_pixel(px, py, Color(lc.r * 0.5, lc.g * 0.5, lc.b * 0.5, float(look["light"][1])))
+	var tint_tex := ImageTexture.create_from_image(tint_img)
+	var over_tex := ImageTexture.create_from_image(over_img)
+	for mat: ShaderMaterial in [m.material]:
+		mat.set_shader_parameter("wl_tint", tint_tex)
+		mat.set_shader_parameter("wl_over", over_tex)
+		mat.set_shader_parameter("wl_half", float(Main.HALF))
+		mat.set_shader_parameter("wl_on", 1.0)
+
+# The floor colour at (x, z) (1 = unchanged), for the grass blades (hill_grass.gd tints each tile by it).
+static func ground_tint_at(x: float, z: float) -> Color:
+	if tint_img == null:
+		return Color(1, 1, 1)
+	var c := sample(tint_img, x, z)
+	return Color(c.r * 2.0, c.g * 2.0, c.b * 2.0)
+
+static func sample(img: Image, x: float, z: float) -> Color:
+	var f := (Vector2(x, z) + Vector2.ONE * float(Main.HALF)) / (float(Main.HALF) * 2.0) * MAP_SIZE - Vector2(0.5, 0.5)
+	var i := Vector2i(clampi(floori(f.x), 0, MAP_SIZE - 2), clampi(floori(f.y), 0, MAP_SIZE - 2))
+	var t := (f - Vector2(i)).clamp(Vector2.ZERO, Vector2.ONE)
+	var a := img.get_pixel(i.x, i.y).lerp(img.get_pixel(i.x + 1, i.y), t.x)
+	var b := img.get_pixel(i.x, i.y + 1).lerp(img.get_pixel(i.x + 1, i.y + 1), t.x)
+	return a.lerp(b, t.y)
+
+# The light tint and mist at (x, z), blended smoothly between neighbouring map pixels.
+static func light_at(x: float, z: float) -> Color:
+	if light_img == null:
+		return Color(0.5, 0.5, 0.5, 0.0)
+	return sample(light_img, x, z)
+
+# Undergrowth: how many tries to plant ground plants here (1 = as before) and which plant.
+static func undergrowth(terrain: Terrain, x: float, z: float, biome: int) -> float:
+	var look := look_of(terrain, x, z, biome)
+	return 1.0 if look.is_empty() else float(look["under"][0])
+
+static func pick_flora(terrain: Terrain, x: float, z: float, biome: int, roll: float) -> int:
+	var look := look_of(terrain, x, z, biome)
+	if look.is_empty() or (look["under"][1] as Dictionary).is_empty():
+		return Flora.pick(biome, roll)
+	var mult: Dictionary = look["under"][1]
+	var total := 0.0
+	for i in Flora.WEIGHTS.size():
+		total += float(Flora.WEIGHTS[i][biome]) * float(mult.get(i, 1.0))
+	if total <= 0.0:
+		return -1
+	var r := roll * total
+	for i in Flora.WEIGHTS.size():
+		var w := float(Flora.WEIGHTS[i][biome]) * float(mult.get(i, 1.0))
+		r -= w
+		if r <= 0.0 and w > 0.0:
+			return i
+	return 0
+
+# Plants something at (x, z) for its woodland. False when it is the biome's original planting, which
+# content.gd then does as before.
+static func plant(c: Content, x: float, z: float, rng: RandomNumberGenerator, biome: int) -> bool:
+	var w := index_at(c.terrain, x + rng.randf_range(-EDGE_MIX, EDGE_MIX), z + rng.randf_range(-EDGE_MIX, EDGE_MIX), biome)
+	if w == 0:
+		return false
+	var roll := rng.randf()
+	match str(TYPES[biome][w][0]):
+		"Oak woodland":
+			if roll < 0.75:
+				c.add_round_tree(x, z, rng, null)
+			else:
+				c.add_spruce(x, z, rng)
+		"Birch grove":
+			tree(c, x, z, rng, "birch")
+		"Autumn maple wood":
+			if roll < 0.85:
+				tree(c, x, z, rng, "maple")
+			else:
+				tree(c, x, z, rng, "birch")
+		"Spruce taiga":
+			c.add_spruce(x, z, rng)
+		"Ancient grove":
+			if roll < 0.45:
+				if not c.near_obstacle(x, z, 18.0):
+					tree(c, x, z, rng, "redwood")
+			else:
+				c.add_spruce(x, z, rng)
+		"Cypress bayou":
+			if roll < 0.85:
+				tree(c, x, z, rng, "cypress")
+			else:
+				c.add_willow(x, z, rng)
+		"Mangrove tangle":
+			if roll < 0.8:
+				tree(c, x, z, rng, "mangrove")
+			else:
+				c.add_willow(x, z, rng)
+		"Baobab stand":
+			if roll < 0.35:
+				if not c.near_obstacle(x, z, 20.0):
+					tree(c, x, z, rng, "baobab")
+			elif roll < 0.65:
+				c.add_acacia(x, z, rng)
+			else:
+				c.add_shrub(x, z, rng)
+		"Marula scrub":
+			if roll < 0.65:
+				tree(c, x, z, rng, "marula")
+			else:
+				c.add_shrub(x, z, rng)
+		"Joshua tree desert":
+			if roll < 0.75:
+				tree(c, x, z, rng, "joshua")
+			else:
+				c.add_cactus(x, z, rng)
+		"Palm oasis":
+			if roll < 0.6 or c.terrain.near_pool(x, z, 30.0):
+				tree(c, x, z, rng, "palm")
+			else:
+				c.add_cactus(x, z, rng)
+		"Larch woods":
+			if roll < 0.85:
+				tree(c, x, z, rng, "larch")
+			else:
+				c.add_pine(x, z, rng, Color(0.08, 0.28, 0.14))
+		"Wind-bent ridge":
+			if roll < 0.85:
+				tree(c, x, z, rng, "bristlecone")
+			else:
+				c.add_pine(x, z, rng, Color(0.08, 0.28, 0.14))
+		"Snow-laden firs":
+			if roll < 0.9:
+				tree(c, x, z, rng, "snow_fir")
+			else:
+				c.add_dead_tree(x, z, rng)
+		"Dwarf birch scrub":
+			# A patch of knee-high scrub.
+			for k in rng.randi_range(3, 6):
+				var a := rng.randf() * TAU
+				var d := rng.randf_range(0.0, 6.0)
+				tree(c, x + cos(a) * d, z + sin(a) * d, rng, "dwarf_birch")
+		"Cherry blossom groves":
+			if roll < 0.5:
+				# Cherries grow in little groves of three or four.
+				for k in rng.randi_range(2, 4):
+					var a := rng.randf() * TAU
+					var d := 0.0 if k == 0 else rng.randf_range(9.0, 14.0)
+					var px := x + cos(a) * d
+					var pz := z + sin(a) * d
+					if k == 0 or not c.near_obstacle(px, pz, 6.0):
+						tree(c, px, pz, rng, "cherry")
+			else:
+				c.add_shrub(x, z, rng)
+		"Hedgerow meadow":
+			if roll < 0.3:
+				hedge(c, x, z, rng)
+			elif roll < 0.4:
+				tree(c, x, z, rng, "poplar")
+			else:
+				c.add_shrub(x, z, rng)
+		_:
+			return false
+	return true
+
+static func tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String) -> void:
+	if c.terrain.near_pool(x, z, 2.5) or not c.inland(x, z):
+		return
+	if c.terrain.streams != null and c.terrain.streams.near(x, z, 6.0):
+		return
+	Trees.place(c, x, z, rng, kind)
+
+# A row of hawthorns along the field boundary, the way old hedgerows divide a meadow.
+static func hedge(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
+	var a := field_angle(c.terrain, x, z)
+	if rng.randf() < 0.5:
+		a += PI * 0.5   # the fields are squared off: hedges run one way or across it
+	var d := Vector2(cos(a), sin(a))
+	var n := rng.randi_range(6, 10)
+	for k in n:
+		var p := Vector2(x, z) + d * (float(k) - float(n) * 0.5) * 5.5 + Vector2(rng.randf_range(-0.6, 0.6), rng.randf_range(-0.6, 0.6))
+		if c.near_obstacle(p.x, p.y, 3.0) and k > 0:
+			continue
+		tree(c, p.x, p.y, rng, "hawthorn")

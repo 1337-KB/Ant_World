@@ -1,7 +1,7 @@
 class_name Content
 extends Node3D
 
-const LogMaker := preload("res://world_content/log_maker.gd")
+const LogMaker := preload("res://world_content/structures/log_maker.gd")
 
 # Everything that decorates the ground: trees, boulders, grass, flowers, resources, creatures,
 # and what lives in the caves. It is built one 32 x 32 region at a time as the ground appears.
@@ -37,8 +37,6 @@ const RELIC_CHANCE := 0.002   # chance a region holds a relic (never in the fore
 var relics_taken := {}        # region key -> true once its relic was collected, so it never comes back
 
 var cave_decor: Array = []   # mushroom patches stuck to cave surfaces, so they can drop away when the ground is dug
-var cave_shroom_mat: StandardMaterial3D
-var cave_stem_mat: StandardMaterial3D
 
 func spawn_cave_contents(col: Vector2i) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -148,55 +146,21 @@ func basis_from_up(n: Vector3) -> Basis:
 	return Basis(x, n, z)
 
 func add_glow_shrooms(pos: Vector3, nrm: Vector3, surf_basis: Basis, rng: RandomNumberGenerator) -> void:
-	if cave_shroom_mat == null:
-		cave_shroom_mat = StandardMaterial3D.new()
-		cave_shroom_mat.albedo_color = Color(0.3, 0.9, 0.8)
-		cave_shroom_mat.emission_enabled = true
-		cave_shroom_mat.emission = Color(0.15, 0.9, 0.75)
-		cave_shroom_mat.emission_energy_multiplier = 1.8
-		cave_stem_mat = StandardMaterial3D.new()
-		cave_stem_mat.albedo_color = Color(0.75, 0.8, 0.7)
-		cave_stem_mat.roughness = 0.9
 	var node := Node3D.new()
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(node)
 	node.global_transform = Transform3D(surf_basis, pos + nrm * 0.03)
 	cave_decor.append(node)
-	for i in rng.randi_range(3, 6):
-		var h := rng.randf_range(0.5, 1.3)
-		var off := Vector3(rng.randf_range(-0.9, 0.9), 0.0, rng.randf_range(-0.9, 0.9))
-		var stem := MeshInstance3D.new()
-		var sm := CylinderMesh.new()
-		sm.top_radius = 0.05
-		sm.bottom_radius = 0.08
-		sm.height = h
-		sm.radial_segments = 6
-		sm.rings = 1
-		stem.mesh = sm
-		stem.material_override = cave_stem_mat
-		stem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		stem.position = off + Vector3(0, h * 0.5, 0)
-		node.add_child(stem)
-		var cap := MeshInstance3D.new()
-		var cm := SphereMesh.new()
-		cm.radius = rng.randf_range(0.22, 0.4)
-		cm.height = cm.radius * 1.1
-		cm.radial_segments = 8
-		cm.rings = 3
-		cap.mesh = cm
-		cap.material_override = cave_shroom_mat
-		cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		cap.position = off + Vector3(0, h, 0)
-		node.add_child(cap)
+	GlowShrooms.cluster(node, surf_basis.inverse() * Vector3.UP, rng)   # a clump of glowing mushrooms: see glow_shrooms.gd
 	if rng.randf() < 0.5:
 		var light := OmniLight3D.new()
-		light.light_color = Color(0.3, 1.0, 0.85)
-		light.light_energy = 0.8
-		light.omni_range = 7.0
+		light.light_color = GlowShrooms.LIGHT
+		light.light_energy = 0.25
+		light.omni_range = 5.0
 		light.shadow_enabled = false
 		light.distance_fade_enabled = true
 		light.distance_fade_begin = 35.0
 		light.distance_fade_length = 15.0
-		light.position = Vector3(0, 1.0, 0)
+		light.position = Vector3(0, 0.5, 0)
 		node.add_child(light)
 	# Glow to gather, sitting among the mushrooms.
 	var g := Pickup.new()
@@ -918,6 +882,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["colony"])
 	items.append(["rival"])
 	items.append(["planted"])
+	items.append(["thicket"])
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
@@ -974,6 +939,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			m.rival.region(job)   # the red ants' nest, if it stands here (rival.gd)
 		"planted":
 			m.planting.region(job)   # what you planted here (planting.gd)
+		"thicket":
+			region_thicket(job)   # extra trees where the woods grow dense
 
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
@@ -1071,7 +1038,46 @@ func region_tree(job: Dictionary) -> void:
 	var glade := terrain.glade_at(x, z)
 	if glade > 0.0 and rng.randf() < glade * 1.25:
 		return   # an open meadow: no trees
+	# Thin patches inside the woods (terrain.gd stand_density). A hash, not the region's dice, so the
+	# layout everywhere else stays the same.
+	var dens: float = terrain.stand_density(x, z)
+	if dens < 1.0 and spot_roll(x, z, 11) > dens:
+		return
 	add_plant(x, z, rng, biome, get_bark())
+
+# A fixed random number 0..1 for a spot, the same every time the land is built.
+func spot_roll(x: float, z: float, salt: int) -> float:
+	return float(hash(Vector3i(roundi(x * 10.0), roundi(z * 10.0), salt)) % 100000) / 100000.0
+
+# Dense stands: extra trees where the woods grow thick (terrain.gd stand_density above 1). Its own dice,
+# after everything else in the square, so nothing else moves. Nothing changes near the start.
+func region_thicket(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if terrain.variety(mid.x, mid.y) <= 0.0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 4242))
+	for t in int(Main.TREES_PER_REGION * 1.2 + rng.randf()):
+		var x := rect.position.x + rng.randf_range(4.0, Main.REGION_SIZE - 4.0)
+		var z := rect.position.y + rng.randf_range(4.0, Main.REGION_SIZE - 4.0)
+		var extra: float = terrain.stand_density(x, z) - 1.0
+		if extra <= 0.0 or rng.randf() > extra:
+			continue
+		if not inland(x, z) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 6.0):
+			continue
+		if terrain.streams != null and terrain.streams.near(x, z, 7.0):
+			continue
+		if terrain.on_grass_hill(x, z) or terrain.glade_at(x, z) > 0.2:
+			continue
+		var biome := terrain.biome_at(x, z)
+		if rng.randf() > Main.TREE_CHANCE[biome]:
+			continue
+		var kind := terrain.surface_kind(x, z)
+		if kind == Blocks.MOUND or kind == Blocks.DEAD_MOUND:
+			continue
+		add_plant(x, z, rng, biome, get_bark())
 
 # Boulders, some with smaller rocks leaning against them.
 func region_boulder(job: Dictionary) -> void:
@@ -1432,6 +1438,9 @@ func region_flora(job: Dictionary, count: int) -> void:
 		# Each woodland has its own undergrowth: thick under spruce and redwood, open in birch woods (woodlands.gd).
 		if rng.randf() > Woodlands.undergrowth(terrain, cx, cz, biome) / 1.6:
 			continue
+		var sd: float = terrain.stand_density(cx, cz)
+		if sd < 1.0 and spot_roll(cx, cz, 23) > lerpf(0.45, 1.0, sd):
+			continue   # open patches have less undergrowth too (not as bare as the trees)
 		var species := Woodlands.pick_flora(terrain, cx, cz, biome, rng.randf())
 		if species < 0:
 			continue

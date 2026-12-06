@@ -34,14 +34,15 @@ const HINTS := {
 	"craft": [["craft"], "You have enough to craft something"],
 	"ring": [["ring"], "Hold for your hotbar ring"],
 	"map": [["map"], "Your map"],
-	"journal": [["journal"], "Your journal of creatures and plants"],
+	"journal": [["=Esc"], "Your journal of creatures and plants is in this menu"],
 	"night": [[], "Night is falling. Creatures get bolder; head underground."],
 	"rain": [[], "Each drop hits like a rock. Get under a bush, a roof or into a tunnel."],
 	"lightning": [[], "Lightning! A leaf umbrella will not stop it. Get under real cover."],
+	"hungry": [["eat"], "You are hungry: your queen cannot heal you. Eat sugar before you starve."],
 }
 # Pressing one of these keys means you did what the hint says.
 const DONE_BY := {"walk": ["forward", "left", "back", "right"], "jump": ["jump"], "sprint": ["sprint"], "drink": ["drink"],
-		"craft": ["craft"], "ring": ["ring"], "map": ["map"], "journal": ["journal"]}
+		"craft": ["craft"], "ring": ["ring"], "map": ["map"], "hungry": ["eat"]}
 
 func setup(main: Main) -> void:
 	m = main
@@ -111,6 +112,7 @@ func next_due() -> String:
 			"night": due = sin(m.atmos.day_time * TAU) < -0.05 and open > 0.6
 			"rain": due = m.travel.rain_time > 0.0 and open > 0.6
 			"lightning": due = m.weather.kind == "storm" and open > 0.6
+			"hungry": due = ant.hungry()
 		if due:
 			return name
 	return ""
@@ -140,7 +142,7 @@ func show_hint(name: String) -> void:
 	row.add_child(leaf)
 	for action in HINTS[name][0]:
 		var k := KeyCap.new()
-		k.text = m.settings.key_name(action)
+		k.text = action.substr(1) if action.begins_with("=") else m.settings.key_name(action)   # "=Esc": a key shown as it is
 		k.custom_minimum_size = Vector2(maxf(44.0, 14.0 * k.text.length() + 18.0), 34)
 		k.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(k)

@@ -1,12 +1,16 @@
 class_name TermiteWorker
 extends Crawler
 
-# A pale, blind-looking termite worker. It walks out from the mound to find resources lying on
-# the ground (sugar, pebbles, leaf fiber), takes one at a time back through the entrance and
-# adds it to the colony's stores. It is weak and runs from ants, but it raises the alarm, so
-# the soldiers come. If the colony's queen dies, workers wander lost and soon fade away.
+# A pale, blind-looking termite worker. There are two kinds of work:
+#   - foragers walk out of the mound to find things lying on the ground (sugar, pebbles, leaf
+#     fiber), carry one at a time in through the entrance and down the tunnels to the larder, put it
+#     on the heap there (you can follow one and watch the heap grow), then go back out.
+#   - nurses stay inside: they carry eggs from the queen's cell to the nurseries, take food from the
+#     larder to the queen, and tend the fungus gardens, walking the tunnels between the rooms.
+# Inside, they find their way along the tunnels (mound_nav.gd). It is weak and runs from ants, but
+# it raises the alarm, so the soldiers come. If the queen dies, workers wander lost and soon fade.
 
-enum State { SEEK, FETCH, HAUL, FLEE }
+enum State { SEEK, FETCH, HAUL, FLEE, STORE, LEAVE, CHORE, WORK }
 
 const FETCH_SPEED := 4.0
 const HAUL_SPEED := 3.6
@@ -19,7 +23,11 @@ var colony: Dictionary
 var state := State.SEEK
 var carrying := ""
 var fetch_node: Pickup
-var haul_stage := 0            # 0: head for the entrance, 1: go inside to the store
+var haul_stage := 0            # 0: head for the entrance, 1: down the tunnels to the larder
+var nurse := false             # works inside the mound instead of foraging (set by population.gd)
+var walker: MoundNav.Walker
+var chore := {}                # nurse: {"from": Vector3, "to": Vector3, "carry": String}
+var work_time := 0.0
 var search_cd := 0.0
 var flee_time := 0.0
 var fade_after := -1.0         # after the queen dies, seconds until it fades away
@@ -37,7 +45,7 @@ func _ready() -> void:
 func loot_kind() -> String:
 	if colony.get("dead", false):
 		return ""
-	return carrying if carrying != "" else "fiber"
+	return carrying if carrying != "" and carrying != "egg" else "fiber"
 
 const MODEL_SCALE := 0.6   # the termite body (see termite_model.gd) at this size is about 1 unit long, a little shorter than your ant
 
@@ -75,7 +83,9 @@ func on_hurt() -> void:
 func set_carrying(kind: String) -> void:
 	carrying = kind
 	carry_mesh.visible = kind != ""
-	if kind != "":
+	if kind == "egg":
+		carry_mesh.material_override = MoundLife.mat("egg")
+	elif kind != "":
 		var info: Dictionary = Pickup.KINDS[kind]
 		var m := make_mat(info["color"], 0.5)
 		carry_mesh.material_override = m
@@ -137,6 +147,13 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 		state = State.FLEE
 		flee_time = 3.0
 
+	if state == State.SEEK:
+		if nurse:
+			new_chore()   # a nurse's first job
+		elif MoundNav.inside(colony, global_position):
+			state = State.LEAVE   # a new forager: out through the tunnels first
+			nav().clear()
+
 	match state:
 		State.SEEK:
 			search_cd -= delta
@@ -162,24 +179,105 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 					else:
 						state = State.SEEK
 		State.HAUL:
-			var pt := haul_point()
-			walk_toward(pt, HAUL_SPEED, delta)
-			if haul_stage == 0 and global_position.distance_to(colony["entrance_out"]) < 3.5:
-				haul_stage = 1
-			if haul_stage == 1 and global_position.distance_to(colony["entrance_in"]) < 2.5:
+			if haul_stage == 0:
+				walk_toward(haul_point(), HAUL_SPEED, delta)
+				if global_position.distance_to(colony["entrance_out"]) < 3.5 or MoundNav.inside(colony, global_position):
+					haul_stage = 1
+					nav().clear()
+			elif nav().go(MoundLife.larder_spot(colony), HAUL_SPEED, delta):
+				state = State.STORE
+				work_time = 1.2
+		State.STORE:
+			# Puts its load on the heap: a short pause with its head down, then the heap grows.
+			work_time -= delta
+			if work_time <= 0.0:
 				var stock: Dictionary = colony["stock"]
-				stock[carrying] = int(stock.get(carrying, 0)) + 1
+				if carrying != "":
+					stock[carrying] = int(stock.get(carrying, 0)) + 1
 				set_carrying("")
+				MoundLife.update_larder(colony)
+				state = State.LEAVE
+				nav().clear()
+		State.LEAVE:
+			if nav().go(colony["entrance_out"], FETCH_SPEED, delta) or not MoundNav.inside(colony, global_position) and global_position.distance_to(colony["entrance_out"]) < 6.0:
 				state = State.SEEK
 				search_cd = 0.0
+		State.CHORE:
+			var leg: Vector3 = chore["to"] if bool(chore.get("picked", false)) else chore["from"]
+			if nav().go(leg, HAUL_SPEED, delta):
+				state = State.WORK
+				work_time = randf_range(1.5, 4.0)
+		State.WORK:
+			work_time -= delta
+			if work_time <= 0.0:
+				if not bool(chore.get("picked", false)):
+					chore["picked"] = true   # picked up what it came for: now take it where it goes
+					var take := String(chore.get("carry", ""))
+					if take == "sugar":
+						# Food for the queen comes off the larder heap: whatever is there, or nothing.
+						take = ""
+						var stock: Dictionary = colony["stock"]
+						for k in ["sugar", "fiber"]:
+							if int(stock.get(k, 0)) > 0:
+								stock[k] = int(stock[k]) - 1
+								take = k
+								MoundLife.update_larder(colony)
+								break
+					set_carrying(take)
+					state = State.CHORE
+					nav().clear()
+				else:
+					set_carrying("")
+					new_chore()
 		State.FLEE:
 			flee_time -= delta
-			walk_toward(global_position - to_ant, FLEE_SPEED, delta)
+			if MoundNav.inside(colony, global_position):
+				# Inside it runs down the tunnels to a room away from you, not into a wall.
+				if not chore.has("hide"):
+					chore["hide"] = MoundNav.spot_near(colony, global_position - to_ant.normalized() * 12.0, 10.0)
+				nav().go(chore["hide"], FLEE_SPEED, delta)
+			else:
+				walk_toward(global_position - to_ant, FLEE_SPEED, delta)
 			if flee_time <= 0.0:
-				if carrying != "":
+				chore.erase("hide")
+				nav().clear()
+				if nurse:
+					new_chore()
+				elif carrying != "":
 					state = State.HAUL
 				else:
 					state = State.SEEK
+
+func nav() -> MoundNav.Walker:
+	if walker == null:
+		walker = MoundNav.Walker.new(self, colony)
+	return walker
+
+# A nurse's next job: carry an egg from the queen to a nursery, food from the larder to the queen,
+# or go and tend a fungus garden or a nursery.
+func new_chore() -> void:
+	var rooms := {}
+	for chm: Dictionary in colony.get("chambers", []):
+		var role := String(chm["role"])
+		if not rooms.has(role):
+			rooms[role] = []
+		(rooms[role] as Array).append(MoundLife.floor_of(null, chm) + Vector3.UP * 0.3)
+	var pick := func(role: String) -> Vector3:
+		var list: Array = rooms.get(role, [])
+		return list[randi() % list.size()] if not list.is_empty() else Vector3(colony["hall"])
+	var queen: Vector3 = colony["queen_pos"]
+	var nearq := queen + (Vector3(colony["hall"]) - queen).normalized() * 6.0   # in front of her, not under her
+	nearq.y = queen.y
+	var roll := randf()
+	if roll < 0.4 and rooms.has("nursery"):
+		chore = {"from": nearq, "to": pick.call("nursery"), "carry": "egg"}
+	elif roll < 0.7:
+		chore = {"from": MoundLife.larder_spot(colony), "to": nearq, "carry": "sugar"}
+	else:
+		var role := "fungus" if rooms.has("fungus") else "nursery"
+		chore = {"from": pick.call(role), "to": pick.call("sleep" if rooms.has("sleep") else "hall"), "carry": ""}
+	state = State.CHORE
+	nav().clear()
 
 func animate(delta: float) -> void:
 	# The legs step at the speed the body really moves, so the feet do not slide.

@@ -6,6 +6,8 @@ extends Control
 ##   right arc           acid (green), fills from the bottom up
 ##   small arc, low left   water (blue)
 ##   small arc, low right  soil (brown)
+##   arc across the top    fullness (amber), fills left to right. Shows once you are getting hungry
+##                         or just ate; pulses when you are hungry, and turns red-orange when you starve.
 ## Each arc only shows while it matters and fades away otherwise: health and acid while they are not
 ## full, water and soil for a few seconds after they change. Low health pulses so you notice.
 
@@ -14,6 +16,9 @@ const ACID := Color("9bd14a")
 const WATER := Color("4a9be0")
 const SOIL := Color("a0743f")
 const SHELL := Color("c9ced6")   # steel, like the armour on the ant
+const FOOD := Color("d9a441")
+const STARVING := Color("d0532c")
+const TOP_SPAN := deg_to_rad(52.0)
 const SPAN := deg_to_rad(84.0)       # how far round each main arc reaches
 const SMALL_SPAN := deg_to_rad(34.0)
 const SHOW_AFTER_CHANGE := 3.0       # seconds an arc stays after its value changes
@@ -38,7 +43,7 @@ const CROP_SHOW := 2.5
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for k in ["health", "acid", "water", "soil"]:
+	for k in ["health", "acid", "water", "soil", "food"]:
 		since[k] = 99.0
 		shown[k] = 0.0
 
@@ -52,6 +57,7 @@ func _process(delta: float) -> void:
 	vals["acid"] = clampf(ant.acid / Ant.ACID_MAX, 0.0, 1.0)
 	vals["water"] = clampf(ant.water / maxf(ant.water_cap(), 1.0), 0.0, 1.0)
 	vals["soil"] = clampf(ant.soil / maxf(ant.soil_cap(), 1.0), 0.0, 1.0)
+	vals["food"] = clampf(ant.fullness / Ant.FULL_MAX, 0.0, 1.0)
 	for k in vals:
 		var v: float = vals[k]
 		if absf(v - float(last.get(k, v))) > 0.0005:
@@ -62,6 +68,8 @@ func _process(delta: float) -> void:
 		var want := float(since[k]) < SHOW_AFTER_CHANGE
 		if k == "health" or k == "acid":
 			want = want or v < 0.995
+		elif k == "food":
+			want = v < 0.5 or ant.eating > 0.0   # it drains all the time, so it shows from half empty, and while you eat
 		shown[k] = move_toward(float(shown[k]), 1.0 if want else IDLE, FADE * delta)
 	var kind := ""
 	if Farm.chosen != last_crop:
@@ -152,6 +160,17 @@ func _draw() -> void:
 	# Water and soil: small arcs underneath, filling outward from the middle.
 	arc(c, r2, w2, PI * 0.5 + 0.06, -1.0, SMALL_SPAN, float(vals.get("water", 0.0)), WATER, float(shown["water"]), 1.0)
 	arc(c, r2, w2, PI * 0.5 - 0.06, 1.0, SMALL_SPAN, float(vals.get("soil", 0.0)), SOIL, float(shown["soil"]), 1.0)
+	# Fullness: across the top, filling left to right. Hungry, it pulses; empty, it turns red-orange.
+	var food := float(vals.get("food", 1.0))
+	var fpulse := 1.0
+	if food <= Ant.HUNGRY_AT / Ant.FULL_MAX:
+		fpulse = 0.6 + 0.4 * sin(clock * (9.0 if food <= 0.0 else 5.0))
+	var fcol := STARVING if food <= 0.0 else FOOD
+	arc(c, r2, w2, -PI * 0.5 - TOP_SPAN * 0.5, -1.0, TOP_SPAN, food, fcol, maxf(float(shown["food"]), 1.0 if food <= 0.0 else 0.0), fpulse)
+	if food <= 0.0:
+		# Starving: the empty track itself glows, so it reads even with nothing filled in.
+		var a0 := -PI * 0.5 - TOP_SPAN * 0.5
+		cap_arc(c, r2, a0, a0 + TOP_SPAN, w2 * 0.5, Color(STARVING, 0.35 + 0.35 * fpulse))
 	# Shell plates: little steel dots above the health arc.
 	var hs := float(shown["health"])
 	if ant.armor > 0 and hs > 0.01:

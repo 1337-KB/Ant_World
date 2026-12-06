@@ -96,27 +96,17 @@ func make_materials() -> void:
 	soft_mat.rim_enabled = true
 	soft_mat.rim = 0.12
 	soft_mat.rim_tint = 0.6
+	soft_mat.normal_texture = BugParts.wrinkles()
+	BugParts.weather(soft_mat, true, 5.0)   # patchy colour and shine, see bug_parts.gd
 
-	var grain := FastNoiseLite.new()
-	grain.noise_type = FastNoiseLite.TYPE_CELLULAR
-	grain.frequency = 0.05
-	var grain_tex := NoiseTexture2D.new()
-	grain_tex.noise = grain
-	grain_tex.seamless = true
-	grain_tex.as_normal_map = true
-	grain_tex.bump_strength = 2.5
 	hard_mat = StandardMaterial3D.new()
 	hard_mat.albedo_color = HARD_BASE
 	hard_mat.vertex_color_use_as_albedo = true
 	hard_mat.roughness = 0.42
 	hard_mat.clearcoat_enabled = true
-	hard_mat.clearcoat = 0.35
-	hard_mat.clearcoat_roughness = 0.3
-	hard_mat.normal_enabled = true
-	hard_mat.normal_texture = grain_tex
-	hard_mat.normal_scale = 0.3
-	hard_mat.uv1_triplanar = true
-	hard_mat.uv1_scale = Vector3(6, 6, 6)
+	hard_mat.clearcoat = 0.5
+	hard_mat.clearcoat_roughness = 0.18
+	BugParts.weather(hard_mat, false, 6.0)
 	hard_mat.rim_enabled = true
 	hard_mat.rim = 0.15
 
@@ -126,6 +116,7 @@ func make_materials() -> void:
 	jaw_mat.roughness = 0.3
 	jaw_mat.clearcoat_enabled = true
 	jaw_mat.clearcoat = 0.6
+	BugParts.weather(jaw_mat)
 
 	eye_mat = StandardMaterial3D.new()
 	eye_mat.albedo_color = Color(0.06, 0.05, 0.04)

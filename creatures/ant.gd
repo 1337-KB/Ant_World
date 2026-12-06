@@ -64,6 +64,15 @@ const HEALTH_REGEN := 0.5    # health gained per second, but only while the colo
 const REGEN_CAP := 60.0      # the queen only heals you up to here. Above it you must eat sugar.
 const SUGAR_HEAL := 15.0     # health from eating one sugar (press T)
 const NO_QUEEN_RESPAWN_HEALTH := 30.0
+# Hunger. Fullness runs from full to empty over one day (Main.DAY_LENGTH). Hungry (below HUNGRY_AT)
+# the queen stops healing you; empty, you starve and lose health until you eat. Sugar fills you up.
+const FULL_MAX := 100.0
+const HUNGRY_AT := 25.0
+const STARVE_EVERY := 4.0     # seconds between each point of health lost while starving
+const STARVE_DAMAGE := 1.0
+const SUGAR_FILL := 35.0      # fullness from one sugar
+const EFFORT_HUNGER := 1.5    # sprinting or dashing burns food this many times faster
+const RESPAWN_FULL := 50.0
 const SPRINT_MULT := 1.7     # sprint speed compared with walking
 const ENERGY_MAX := 100.0
 const SPRINT_DRAIN := 25.0   # energy used per second while sprinting (4 seconds from full)
@@ -83,6 +92,9 @@ var key_turn := 0.0          # current A/D turning speed
 var spawn_point := Vector3(0, 70, 0)   # where you respawn (the queen, once placed)
 var pick_spawn: Callable   # (where you fell) -> where to wake up: the queen or the nearest outpost (outposts.gd)
 var health := MAX_HEALTH
+var fullness := FULL_MAX       # how fed you are (see Hunger above)
+var starve_clock := 0.0
+var starved := false           # the last death was hunger (for the message when you wake)
 var role := 0                  # 0 = worker, 1 = soldier
 var max_health := MAX_HEALTH
 var rocks := 0                 # soldiers make these from soil and throw them
@@ -345,9 +357,10 @@ func _input(event: InputEvent) -> void:
 		deposit_requested.emit()
 
 func _process(delta: float) -> void:
+	hunger(delta)
 	var regen_cap := REGEN_CAP * max_health / MAX_HEALTH
-	if has_queen and health < regen_cap:
-		health = minf(regen_cap, health + HEALTH_REGEN * delta)
+	if has_queen and health < regen_cap and fullness > HUNGRY_AT:
+		health = minf(regen_cap, health + HEALTH_REGEN * delta)   # the queen's care needs a fed ant
 	# Apply a fraction of the queued mouse movement each frame, so looking is soft.
 	var k := minf(1.0, MOUSE_SMOOTH * delta)
 	var step_yaw := look_yaw * k
@@ -795,6 +808,8 @@ func set_role(new_role: int) -> Dictionary:
 func apply_role_look() -> void:
 	var soldier := role == 1
 	body_mat.albedo_color = Color(0.33, 0.12, 0.06) if soldier else AntModel.BASE_COLOR   # soldiers are a deeper red-brown
+	if model.head_mat != null:
+		model.head_mat.albedo_color = body_mat.albedo_color
 	update_thorax()
 	model.set_caste(AntModel.SOLDIER if soldier else AntModel.WORKER)   # majors have a huge head and heavy jaws
 	if xray_mat != null:
@@ -863,6 +878,7 @@ func armor_look(mat: StandardMaterial3D) -> void:
 		mat.metallic_specular = body_mat.metallic_specular
 		mat.rim = body_mat.rim
 		mat.backlight_enabled = body_mat.backlight_enabled
+		AntModel.translucent(mat, mat == thorax_mat)   # bare thorax shell lets light through again
 		return
 	# One even metal colour (not the body's painted browns), keeping the pitted surface for texture.
 	mat.vertex_color_use_as_albedo = false
@@ -872,6 +888,29 @@ func armor_look(mat: StandardMaterial3D) -> void:
 	mat.metallic_specular = 0.7
 	mat.rim = 0.35   # a bright edge, so the metal still reads in dark tunnels with nothing to reflect
 	mat.backlight_enabled = false
+	AntModel.translucent(mat, false)   # metal is not see-through
+
+# Fullness drains over a day, faster while you exert yourself. Empty, you lose health every few
+# seconds until you eat (not while you are chewing: the meal gets in first).
+func hunger(delta: float) -> void:
+	var rate := FULL_MAX / Main.DAY_LENGTH
+	if sprinting or dash_time > 0.0:
+		rate *= EFFORT_HUNGER
+	fullness = maxf(0.0, fullness - rate * delta)
+	if fullness > 0.0 or eating > 0.0:
+		starve_clock = 0.0
+		return
+	starve_clock += delta
+	if starve_clock >= STARVE_EVERY:
+		starve_clock -= STARVE_EVERY
+		health -= STARVE_DAMAGE * max_health / MAX_HEALTH   # straight off: armour does not help an empty stomach
+		if health <= 0.0:
+			starved = true
+			respawn()
+			died.emit()
+
+func hungry() -> bool:
+	return fullness <= HUNGRY_AT
 
 func apply_poison(seconds: float, dps: float) -> void:
 	poison_time = maxf(poison_time, seconds)
@@ -882,7 +921,7 @@ func apply_poison(seconds: float, dps: float) -> void:
 func eat_sugar() -> bool:
 	if eating > 0.0:
 		return true
-	if int(inventory["sugar"]) <= 0 or (health >= max_health and poison_time <= 0.0):
+	if int(inventory["sugar"]) <= 0 or (health >= max_health and poison_time <= 0.0 and fullness >= FULL_MAX - 5.0):
 		return false
 	inventory["sugar"] = int(inventory["sugar"]) - 1
 	start_eating()
@@ -903,6 +942,7 @@ func update_eating(delta: float) -> void:
 		return
 	eating -= delta
 	health = minf(max_health, health + SUGAR_HEAL * delta / EAT_TIME)
+	fullness = minf(FULL_MAX, fullness + SUGAR_FILL * delta / EAT_TIME)
 	eat_last_health = health
 	if eating <= 0.0:
 		eating = 0.0
@@ -912,6 +952,8 @@ func update_eating(delta: float) -> void:
 
 func respawn() -> void:
 	health = (REGEN_CAP if has_queen else NO_QUEEN_RESPAWN_HEALTH) * max_health / MAX_HEALTH
+	fullness = maxf(fullness, RESPAWN_FULL)   # you wake fed enough to go and find food
+	starve_clock = 0.0
 	poison_time = 0.0
 	poison_dps = 0.0
 	momentum = 0.0

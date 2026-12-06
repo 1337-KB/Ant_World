@@ -7,6 +7,42 @@ extends Node3D
 
 signal died(creature: Creature)
 
+# (point) -> how far inside the earth it is (above 0 is inside), from the voxel world itself (set by
+# main). Collision rays alone cannot tell "inside the rock" from "in a cave", which let creatures walk
+# into the ground of a termite mound and sink through it.
+static var earth_at: Callable
+const IN_EARTH := 0.25     # this far in, its body is clearly inside the earth, not brushing a bumpy floor
+
+# How deep the middle of its body would be at p.
+func body_depth(p: Vector3) -> float:
+	if not earth_at.is_valid():
+		return -1.0
+	return float(earth_at.call(p + up * 0.5 * maxf(size, 1.0)))
+
+# Eases its body back out of the earth when it is pressed into it (a tunnel wall, a steep bank): it is
+# moved against the slope of the earth's depth, the shortest way out, a little each frame.
+func earth_push(delta: float) -> void:
+	if not earth_at.is_valid():
+		return
+	var c := global_position + up * 0.5 * maxf(size, 1.0)
+	var d := float(earth_at.call(c))
+	if d < 0.05:
+		return
+	var e := 0.25
+	var g := Vector3(
+		float(earth_at.call(c + Vector3(e, 0, 0))) - float(earth_at.call(c - Vector3(e, 0, 0))),
+		float(earth_at.call(c + Vector3(0, e, 0))) - float(earth_at.call(c - Vector3(0, e, 0))),
+		float(earth_at.call(c + Vector3(0, 0, e))) - float(earth_at.call(c - Vector3(0, 0, e))))
+	if g.length() < 0.0001:
+		return
+	global_position -= g.normalized() * minf(0.5, (d + 0.1) * 6.0 * delta)
+
+# May it move from where it is to p? Not if that puts its body into the earth, unless it is already
+# that deep and this does not take it further in (so one that is wedged can always work its way out).
+func room_at(p: Vector3) -> bool:
+	var d := body_depth(p)
+	return d < IN_EARTH or d <= body_depth(global_position) - 0.01
+
 var max_health := 30.0
 var health := 30.0
 var nocturnal := false      # true for creatures that only come out at night
@@ -211,17 +247,195 @@ func _process(delta: float) -> void:
 		bar_time -= delta
 		if bar_time <= 0.0:
 			bar.visible = false
+	if dying >= 0.0:
+		corpse_step(delta)
+		return
+	hurt_clock(delta)
 
 func take_damage(amount: float) -> void:
+	if dying >= 0.0:
+		return
 	health -= amount
 	if is_boss and not enraged and health < max_health * 0.5:
 		enraged = true
 		damage_mult *= 1.3
+	react_to_hit(amount)
 	show_bar()
 	on_hurt()
 	hit_fx()
 	if health <= 0.0:
 		die()
+
+# ---------- Reacting to being hurt ----------
+# Every hit lands on the body: it jerks back and is shoved a little away from you (much less for
+# a boss). Hit from out of sight, it knows where you are for a while (alerted) and the hunters come
+# for you. Some dodge aside when you hit them up close. Badly hurt, the ones that are not brave run
+# for it, back toward home, and keep their distance until they have healed; caught while running,
+# a cornered animal turns and fights. Left alone for a while, a hurt creature slowly heals.
+
+const ALERT_TIME := 8.0        # seconds it remembers where the blow came from
+const KNOCK := 3.0             # how hard a full hit shoves it (units per second, fading fast)
+const REACT_GAP := 300         # ms between reactions, so a steady spray does not jitter it every frame
+const HEAL_AFTER := 12.0       # seconds without being hurt before it starts to heal
+const HEAL_RATE := 0.02        # fraction of its health it gets back per second
+const EVADE_TIME := 0.35
+const EVADE_SPEED := 9.0
+const EVADE_GAP := 2.5
+const RETREAT_TIME := 5.0
+const WARY_DIST := 9.0         # a hurt, wary creature runs again if you come this close
+const CORNERED_TIME := 8.0     # how long a cornered animal fights before it can run again
+
+var flee_below := 0.0          # runs when its health falls below this fraction (0: never runs)
+var flee_speed := 7.0
+var evade_chance := 0.0        # chance to dodge aside when hit up close
+var since_hurt := INF
+var hurt_from := Vector3.ZERO
+var flinch := 0.0
+var flinch_side := 1.0
+var knock := Vector3.ZERO
+var last_react := -10000
+var evade_t := 0.0
+var evade_cd := 0.0
+var evade_dir := Vector3.ZERO
+var retreat_t := 0.0
+var retreat_clock := 0.0
+var wary := false              # badly hurt and keeping away from you until it heals
+var stand_ground := 0.0        # cornered: fights instead of running
+
+func react_to_hit(amount: float) -> void:
+	since_hurt = 0.0
+	var dist := INF
+	if ant != null:
+		dist = ant.global_position.distance_to(global_position)
+		if dist < 40.0:
+			hurt_from = ant.global_position
+	if health <= 0.0 or ridden:
+		return
+	var now := Time.get_ticks_msec()
+	if now - last_react < REACT_GAP:
+		return
+	last_react = now
+	var away := global_position - hurt_from if dist < 40.0 else -forward
+	away -= up * away.dot(up)
+	away = away.normalized() if away.length() > 0.01 else -forward
+	var k := clampf(amount / 12.0, 0.35, 1.0)   # a spray tick still shows, a real blow shows more
+	if is_boss:
+		k *= 0.3
+	flinch = maxf(flinch, k)
+	flinch_side = 1.0 if randf() < 0.5 else -1.0
+	knock += away * KNOCK * k / maxf(size, 1.0)
+	if is_boss:
+		return
+	if flee_below > 0.0 and stand_ground <= 0.0 and retreat_t <= 0.0 and health < max_health * flee_below:
+		start_retreat(RETREAT_TIME)
+	elif evade_chance > 0.0 and evade_cd <= 0.0 and retreat_t <= 0.0 and dist < 4.0 * maxf(size, 1.0) and randf() < evade_chance:
+		evade_t = EVADE_TIME
+		evade_cd = EVADE_GAP
+		var side := up.cross(away).normalized() * (1.0 if randf() < 0.5 else -1.0)
+		evade_dir = (side + away * 0.6).normalized()   # aside and a little back
+
+func start_retreat(t: float) -> void:
+	retreat_t = t
+	retreat_clock = 0.0
+	evade_t = 0.0
+	wary = true
+
+# True for a while after it was hurt by you, even if it cannot see you.
+func alerted() -> bool:
+	return since_hurt < ALERT_TIME and not ant_hidden()
+
+func hurt_clock(delta: float) -> void:
+	since_hurt += delta
+	flinch = move_toward(flinch, 0.0, 4.0 * delta)
+	evade_cd -= delta
+	stand_ground -= delta
+	if since_hurt > HEAL_AFTER and health < max_health and health > 0.0 and not is_boss:
+		health = minf(max_health, health + max_health * HEAL_RATE * delta)
+	if wary and (health >= max_health * minf(1.0, flee_below * 2.0) or stand_ground > 0.0):
+		wary = false
+
+# The animal's own answer when cornered: turn on you (hunters override this).
+func turned_on_ant() -> void:
+	pass
+
+# The shove from a hit. Walkers call this every frame.
+func hurt_motion(delta: float) -> void:
+	if knock.length() < 0.05:
+		knock = Vector3.ZERO
+		return
+	var step := knock * delta
+	if not bool(call("blocked", knock.normalized(), step.length() + 0.4, true)) and room_at(global_position + step):
+		global_position += step
+	knock *= exp(-7.0 * delta)
+
+# Dodging and running away. Walkers call this before their own thinking; true while it is busy.
+func survive_step(delta: float) -> bool:
+	if is_boss or ridden or ant == null:
+		return false
+	if evade_t > 0.0:
+		evade_t -= delta
+		call("walk_toward", global_position + evade_dir * 6.0, EVADE_SPEED, delta)
+		return true
+	var to_ant := ant.global_position - global_position
+	var dist := to_ant.length()
+	if wary and retreat_t <= 0.0 and dist < WARY_DIST and not ant_hidden():
+		start_retreat(2.5)
+	if retreat_t <= 0.0:
+		return false
+	retreat_t -= delta
+	retreat_clock += delta
+	# Caught: you kept up with it and are still hitting it. It turns and fights.
+	if retreat_clock > 1.2 and dist < body_radius * size + 1.8 and since_hurt < 0.6:
+		retreat_t = 0.0
+		stand_ground = CORNERED_TIME
+		wary = false
+		turned_on_ant()
+		return false
+	var away := -to_ant
+	away -= up * away.dot(up)
+	away = away.normalized() if away.length() > 0.01 else -forward
+	var to_home := home - global_position
+	to_home -= up * to_home.dot(up)
+	if to_home.length() > 3.0 and to_home.normalized().dot(away) > -0.2:
+		away = (away + to_home.normalized() * 0.6).normalized()   # makes for home when home is not toward you
+	call("walk_toward", global_position + away * 10.0, flee_speed, delta)
+	if retreat_t <= 0.0 and dist < 14.0 and not ant_hidden():
+		retreat_t = 1.5   # you are still on its tail
+	return true
+
+# ---------- Dying, for creatures without legs to fold (fireflies, dragonflies, fish, the queens) ----------
+# Instead of vanishing, it goes limp: tips over, drops to the ground (or floats up in water), lies a
+# moment, then fades away. Walkers have their own, fuller death (death_anim.gd).
+var dying := -1.0
+var die_basis := Basis.IDENTITY
+var die_axis := Vector3.RIGHT
+var die_roll := 2.4
+var die_fall := 0.0
+
+func corpse_step(delta: float) -> void:
+	dying += delta
+	var tip := clampf(dying / 0.7, 0.0, 1.0)
+	global_transform.basis = die_basis.rotated(die_axis, tip * tip * die_roll)
+	var floor_y := global_position.y
+	var q := PhysicsRayQueryParameters3D.create(global_position + Vector3.UP * 0.5, global_position + Vector3.DOWN * 40.0)
+	q.collision_mask = 1
+	if ant != null:
+		q.exclude = [ant.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty():
+		floor_y = (hit["position"] as Vector3).y + 0.1
+	var surf := -INF
+	if ant != null and ant.water_surface.is_valid():
+		surf = float(ant.water_surface.call(global_position + Vector3.UP * 0.05))
+	if surf > floor_y and surf > -1.0e8:
+		global_position.y = lerpf(global_position.y, surf - 0.05, minf(1.0, 2.0 * delta))   # floats up, belly to the sky
+	elif global_position.y > floor_y:
+		die_fall += 14.0 * delta
+		global_position.y = maxf(floor_y, global_position.y - die_fall * delta)
+	if dying > 2.2:
+		set_fade(clampf((dying - 2.2) / 1.2, 0.0, 1.0))
+	if dying > 3.4:
+		queue_free()
 
 # A small puff where it is hit, at most four times a second so a steady spray does not flood the screen.
 var last_hit_fx := 0
@@ -236,8 +450,23 @@ func on_hurt() -> void:
 	pass   # animals override this to flash, flee, or get angry
 
 func die() -> void:
+	if dying >= 0.0:
+		return
 	died.emit(self)
-	queue_free()
+	Registry.remove(self, "creatures")   # can't be hit or counted any more
+	if not is_inside_tree() or not visible:
+		queue_free()
+		return
+	dying = 0.0
+	set_physics_process(false)            # its own movement stops: it goes limp
+	process_mode = Node.PROCESS_MODE_PAUSABLE   # finishes falling even where the region is asleep
+	if bar != null:
+		bar.visible = false
+	die_basis = global_transform.basis
+	var a := randf() * TAU
+	die_axis = Vector3(cos(a), 0.0, sin(a))
+	if is_boss or size > 1.5 or hit_radius > 2.0:
+		die_roll = 0.3   # something that big slumps instead of rolling over
 
 # Where the ground is under a point, for burrowing and landing. On the surface it is the terrain
 # height, so a boss never comes up on a tree, a boulder or anything else you are standing on. In a
@@ -461,7 +690,9 @@ func push_apart(delta: float) -> void:
 			continue
 		var dir := off / d if d > 0.01 else Vector3(randf() - 0.5, 0, randf() - 0.5).normalized()
 		var share := 1.0 if oc is TermiteQueen else 0.5
-		global_position += dir * (need - d) * share
+		var to := global_position + dir * (need - d) * share
+		if room_at(to):   # never shoved into the earth (a crowded tunnel pushed them into its walls)
+			global_position = to
 
 # Eases the surface normal toward a new one without the error Godot's slerp throws when the two are almost the same
 # or exactly opposite (its axis then fails to normalise).
@@ -627,6 +858,10 @@ func fire_react(delta: float) -> bool:
 
 # Shudder while burning. Runs after the ground logic sets the body's tilt each frame.
 func apply_pain() -> void:
+	if flinch > 0.01:
+		# Jerks back from the blow: the front rears up and it twists a little to one side.
+		var e := Vector3(0.45 * flinch * flinch, 0.0, 0.2 * flinch * flinch * flinch_side)
+		global_transform.basis = global_transform.basis * Basis.from_euler(e)
 	if scorch <= 0.0:
 		return
 	var k := scorch / FIRE_PAIN_TIME

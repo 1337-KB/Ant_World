@@ -4,7 +4,7 @@ extends CanvasLayer
 # picked along the top: Picture, Sound, Controls and Game. Each row is a label in ink and a control drawn
 # in the same ink: a slider with a leaf for its handle, a choice you step through with the arrows on
 # either side, a checkbox, or (on the Controls page) the key you press, in a small inked box you click to
-# change. Along the bottom: back to the game, save, and quit.
+# change. Along the bottom: back to the game, your journal of creatures and plants, save, and quit.
 #
 # The menu only shows and changes values; settings.gd owns them, applies them and saves them to disk.
 
@@ -25,6 +25,7 @@ var is_open := false
 var waiting_for: String = ""   # the action whose key is being changed, or ""
 var on_resume: Callable
 var on_save: Callable
+var on_journal: Callable
 var on_quit: Callable
 
 func setup(s) -> void:
@@ -58,6 +59,7 @@ func setup(s) -> void:
 	foot.add_theme_constant_override("separation", 34)
 	col.add_child(foot)
 	foot.add_child(ink_button("Back to the game", func(): if on_resume.is_valid(): on_resume.call()))
+	foot.add_child(ink_button("Journal", func(): if on_journal.is_valid(): on_journal.call()))
 	foot.add_child(ink_button("Save", func(): if on_save.is_valid(): on_save.call()))
 	foot.add_child(ink_button("Save and quit", func(): if on_quit.is_valid(): on_quit.call()))
 	show_page(0)

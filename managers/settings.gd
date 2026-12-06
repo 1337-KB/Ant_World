@@ -21,7 +21,7 @@ const ACTIONS := [
 	["acid", "Acid spray", KEY_G], ["fire", "Light fire", KEY_H], ["douse", "Douse", KEY_J],
 	["eat", "Eat sugar", KEY_T], ["feed", "Feed queen", KEY_Q], ["fill", "Fill (hold)", KEY_X],
 	["rotate", "Rotate item", KEY_R], ["craft", "Craft", KEY_C], ["build", "Build", KEY_B],
-	["ring", "Hotbar ring", KEY_ALT], ["map", "Map", KEY_M], ["journal", "Journal", KEY_F2],
+	["ring", "Hotbar ring", KEY_ALT], ["map", "Map", KEY_M],
 	["tracker", "Termite tracker", KEY_U], ["trail", "Scent trail", KEY_L], ["seed", "Choose seed", KEY_COMMA],
 	["save", "Save", KEY_F5], ["help", "Key list", KEY_F1],
 ]

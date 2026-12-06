@@ -80,6 +80,9 @@ func _ready() -> void:
 	wander_speed = 3.0
 	nocturnal = true
 	uses_trail = true
+	flee_below = FLEE_BELOW
+	flee_speed = FLEE_SPEED
+	evade_chance = 0.2
 	super()
 
 func loot_kind() -> String:
@@ -94,9 +97,12 @@ func take_damage(amount: float) -> void:
 	super(amount)
 
 func on_hurt() -> void:
-	if not is_boss and health < max_health * FLEE_BELOW and state != State.FLEE:
-		state = State.FLEE
-		flee_time = 4.0
+	# Hit from where it could not see you: it knows now, and comes for you (unless it is too hurt).
+	if (state == State.WANDER or state == State.RAID) and not wary and retreat_t <= 0.0:
+		state = State.CHASE
+
+func turned_on_ant() -> void:
+	state = State.CHASE
 
 func build_model() -> void:
 	# A giant redheaded centipede (see models/centipede_model.gd). The head and each segment node
@@ -129,7 +135,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 			return
 	match state:
 		State.WANDER:
-			if dist < SIGHT_RANGE and can_see_ant():
+			if dist < SIGHT_RANGE and can_see_ant() and not wary:
 				state = State.CHASE
 			elif queen_in_reach():
 				state = State.RAID
@@ -152,7 +158,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				else:
 					walk_toward(q.global_position, CHASE_SPEED * 0.7, delta)
 		State.CHASE:
-			if dist > LOSE_RANGE or ant_hidden():
+			if (dist > LOSE_RANGE and not alerted()) or ant_hidden() or wary:
 				state = State.WANDER
 				pick_target()
 			elif dist < BITE_RANGE * size:

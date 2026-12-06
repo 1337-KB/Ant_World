@@ -274,9 +274,12 @@ func spawn_colony(col: Dictionary, key: Vector2i) -> void:
 		l.omni_range = 16.0
 		rn.add_child(l)
 		l.global_position = lp + Vector3(0, 2.0, 0)
+	# What is in the rooms: the larder heap, eggs, fungus gardens (mound_life.gd).
+	MoundLife.decorate(col, rn, m.world)
+	col["nurses"] = 0
 	for i in (14 if col.get("great", false) else 6):
 		spawn_termite(col, "soldier")
-	for i in 4:
+	for i in 6:
 		spawn_termite(col, "worker")
 
 func spawn_termite(col: Dictionary, kind: String) -> void:
@@ -300,7 +303,14 @@ func spawn_termite(col: Dictionary, kind: String) -> void:
 		w.colony = col
 		w.wander_min = float(col["R"]) + 6.0
 		w.wander_radius = 45.0
-		pos = col["entrance_in"]
+		# About half the workers are nurses who stay inside; the rest forage outside.
+		w.nurse = int(col.get("nurses", 0)) * 2 < int(col["workers"]) + 1
+		if w.nurse:
+			col["nurses"] = int(col.get("nurses", 0)) + 1
+			w.tree_exiting.connect(func(): col["nurses"] = maxi(0, int(col.get("nurses", 1)) - 1))
+			pos = MoundLife.larder_spot(col)
+		else:
+			pos = col["entrance_in"]
 		col["workers"] = int(col["workers"]) + 1
 		c = w
 	c.ant = m.ant

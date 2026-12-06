@@ -36,19 +36,152 @@ static func _key() -> String:
 static var _pits: NoiseTexture2D
 static var _scales: NoiseTexture2D
 
-# Fine pits in a shell, as a normal map.
+static var _mottle: NoiseTexture2D
+static var _mottle_soft: NoiseTexture2D
+static var _sheen: NoiseTexture2D
+static var _wrinkles: NoiseTexture2D
+
+# An uneven, dented shell surface (microsculpture), as a normal map.
 static func pits() -> NoiseTexture2D:
 	if _pits == null:
+		# Soft, uneven dents and ridges (simplex, warped) instead of cells: cells tile into a visible grid or
+		# polka dots at the distance you see a creature from.
 		var n := FastNoiseLite.new()
-		n.noise_type = FastNoiseLite.TYPE_CELLULAR
-		n.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
-		n.frequency = 0.045
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.035
+		n.fractal_type = FastNoiseLite.FRACTAL_FBM
+		n.fractal_octaves = 5
+		n.fractal_gain = 0.55
+		n.domain_warp_enabled = true
+		n.domain_warp_amplitude = 10.0
+		n.domain_warp_frequency = 0.02
 		_pits = NoiseTexture2D.new()
 		_pits.noise = n
 		_pits.seamless = true
 		_pits.as_normal_map = true
-		_pits.bump_strength = 3.0
+		_pits.bump_strength = 4.0
+		_pits.width = 512
+		_pits.height = 512
 	return _pits
+
+# Patchy colour: darker blotches and streaks over the base colour, never brighter than it. Real shells
+# and skins are never one flat colour; a flat colour is the main thing that looks like a toy.
+static func mottle(soft_skin: bool = false) -> NoiseTexture2D:
+	if (_mottle_soft if soft_skin else _mottle) == null:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.006
+		n.fractal_octaves = 5
+		n.fractal_lacunarity = 2.3
+		var g := Gradient.new()
+		g.set_color(0, Color(0.66, 0.64, 0.62) if soft_skin else Color(0.56, 0.53, 0.5))
+		g.set_color(1, Color(1, 1, 1))
+		g.add_point(0.5, Color(0.88, 0.87, 0.86) if soft_skin else Color(0.84, 0.82, 0.8))
+		var t := NoiseTexture2D.new()
+		t.noise = n
+		t.seamless = true
+		t.color_ramp = g
+		t.width = 512
+		t.height = 512
+		if soft_skin:
+			_mottle_soft = t
+		else:
+			_mottle = t
+	return _mottle_soft if soft_skin else _mottle
+
+# Shine that comes and goes in patches (roughness, multiplied with the material's own).
+static func sheen() -> NoiseTexture2D:
+	if _sheen == null:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.03
+		n.fractal_octaves = 4
+		var g := Gradient.new()
+		g.set_color(0, Color(0.55, 0.55, 0.55))
+		g.set_color(1, Color(1, 1, 1))
+		_sheen = NoiseTexture2D.new()
+		_sheen.noise = n
+		_sheen.seamless = true
+		_sheen.color_ramp = g
+		_sheen.width = 256
+		_sheen.height = 256
+	return _sheen
+
+# Soft skin: fine creases and wrinkles rather than pits.
+static func wrinkles() -> NoiseTexture2D:
+	if _wrinkles == null:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.02
+		n.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+		n.fractal_octaves = 4
+		n.domain_warp_enabled = true
+		n.domain_warp_amplitude = 20.0
+		_wrinkles = NoiseTexture2D.new()
+		_wrinkles.noise = n
+		_wrinkles.seamless = true
+		_wrinkles.as_normal_map = true
+		_wrinkles.bump_strength = 4.0
+		_wrinkles.width = 512
+		_wrinkles.height = 512
+	return _wrinkles
+
+# Real animals are earthy: even a bright beetle or a perch is duller and greyer than a paint colour.
+# Every painted colour is pulled a little toward grey and darkened, which is most of what stops a
+# model reading as a toy.
+static func natural(c: Color) -> Color:
+	var out := Color.from_hsv(c.h, c.s * 0.74, c.v * 0.93, c.a)
+	return out
+
+# Puts the surface on any material that is wrapped round a body (triplanar), at two sizes so neither
+# repeats in a visible grid:
+#   - big: patchy colour and patchy shine, about one patch every few tenths of a unit (uv1)
+#   - fine: the dents and ridges of the shell or skin, as a detail normal map (uv2)
+# Roughness is raised to make up for the shine texture, which only ever lowers it.
+static func weather(m: StandardMaterial3D, soft_skin: bool = false, fine: float = 7.0) -> void:
+	var bumps: Texture2D = m.normal_texture if m.normal_texture != null else pits()
+	m.albedo_texture = mottle(soft_skin)
+	m.roughness_texture = sheen()
+	m.roughness = minf(1.0, m.roughness * 1.45 + 0.05)
+	m.uv1_triplanar = true
+	m.uv1_triplanar_sharpness = 2.0
+	m.uv1_scale = Vector3.ONE * 1.3
+	m.normal_enabled = true
+	m.normal_texture = sheen_normal()          # broad, gentle unevenness
+	m.normal_scale = 0.25
+	m.detail_enabled = true                    # fine dents on top
+	m.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+	m.detail_albedo = white()
+	m.detail_normal = bumps
+	m.detail_uv_layer = BaseMaterial3D.DETAIL_UV_2
+	m.uv2_triplanar = true
+	m.uv2_triplanar_sharpness = 2.0
+	m.uv2_scale = Vector3.ONE * fine
+
+static var _white: ImageTexture
+static var _sheen_n: NoiseTexture2D
+
+static func white() -> ImageTexture:
+	if _white == null:
+		var im := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		im.fill(Color(1, 1, 1, 1))
+		_white = ImageTexture.create_from_image(im)
+	return _white
+
+static func sheen_normal() -> NoiseTexture2D:
+	if _sheen_n == null:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.frequency = 0.008
+		n.fractal_octaves = 4
+		_sheen_n = NoiseTexture2D.new()
+		_sheen_n.noise = n
+		_sheen_n.seamless = true
+		_sheen_n.as_normal_map = true
+		_sheen_n.bump_strength = 6.0
+		_sheen_n.width = 512
+		_sheen_n.height = 512
+	return _sheen_n
 
 # Overlapping fish scales, as a normal map.
 static func scales() -> NoiseTexture2D:
@@ -67,21 +200,20 @@ static func scales() -> NoiseTexture2D:
 # A hard shell. Vertex colours multiply the base colour.
 static func chitin(color: Color, rough: float = 0.45, coat: float = 0.3, metal: float = 0.0, detail: float = 7.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
-	m.albedo_color = color
+	m.albedo_color = natural(color)
 	m.vertex_color_use_as_albedo = true
 	m.vertex_color_is_srgb = true   # vertex colours are written as normal (sRGB) colours
 	m.roughness = rough
 	m.metallic = metal
-	m.metallic_specular = 0.4
+	m.metallic_specular = 0.35
+	# A matte shell under a thin, sharp waxy layer: small crisp highlights instead of one broad
+	# plastic sheen.
 	if coat > 0.0:
 		m.clearcoat_enabled = true
-		m.clearcoat = coat
-		m.clearcoat_roughness = 0.3
-	m.normal_enabled = true
+		m.clearcoat = minf(0.5, coat + 0.1)   # never a thick wet coat: that is what looks like plastic
+		m.clearcoat_roughness = 0.2
 	m.normal_texture = pits()
-	m.normal_scale = 0.3
-	m.uv1_triplanar = true
-	m.uv1_scale = Vector3.ONE * detail
+	weather(m, false, detail)
 	m.rim_enabled = true
 	m.rim = 0.15
 	m.rim_tint = 0.5
@@ -90,7 +222,7 @@ static func chitin(color: Color, rough: float = 0.45, coat: float = 0.3, metal: 
 # Soft, living skin that light shines into (worms, membranes, gills).
 static func soft(color: Color, rough: float = 0.4, sss: float = 0.35, wet: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
-	m.albedo_color = color
+	m.albedo_color = natural(color)
 	m.vertex_color_use_as_albedo = true
 	m.vertex_color_is_srgb = true
 	m.roughness = rough
@@ -102,6 +234,8 @@ static func soft(color: Color, rough: float = 0.4, sss: float = 0.35, wet: float
 		m.clearcoat_enabled = true
 		m.clearcoat = wet
 		m.clearcoat_roughness = 0.12
+	m.normal_texture = wrinkles()
+	weather(m, true, 5.0)
 	m.rim_enabled = true
 	m.rim = 0.12
 	return m
@@ -109,7 +243,7 @@ static func soft(color: Color, rough: float = 0.4, sss: float = 0.35, wet: float
 # Glossy eyes. glow > 0 adds a faint eyeshine.
 static func eye(color: Color, glow: Color = Color.BLACK, glow_energy: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
-	m.albedo_color = color
+	m.albedo_color = natural(color)
 	m.roughness = 0.12
 	m.clearcoat_enabled = true
 	m.clearcoat = 1.0
@@ -127,6 +261,7 @@ static func hair_mat(color: Color) -> StandardMaterial3D:
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.backlight_enabled = true
 	m.backlight = color * 0.5
+	weather(m, true)
 	return m
 
 # A see-through membrane (wings, fins). Vertex colour alpha sets how see-through each part is.
@@ -186,13 +321,13 @@ static func _shape(steps: int, around: int, center: Callable, size: Callable, bu
 			var ca := cos(a)
 			var sa := sin(a)
 			var k: float = bump.call(t, a)
-			st.set_color(paint.call(t, a))
+			st.set_color(natural(paint.call(t, a)))
 			st.add_vertex(c + Vector3(signf(ca) * pow(absf(ca), e) * rx * k, signf(sa) * pow(absf(sa), e) * ry * k, 0.0))
 	var dz0 := c0.z - (center.call(1.0 / float(steps)) as Vector3).z
 	var dz1 := c1.z - (center.call(1.0 - 1.0 / float(steps)) as Vector3).z
-	st.set_color(paint.call(0.0, PI * 0.5))
+	st.set_color(natural(paint.call(0.0, PI * 0.5)))
 	st.add_vertex(c0 + Vector3(0, 0, dz0 * 0.35))
-	st.set_color(paint.call(1.0, PI * 0.5))
+	st.set_color(natural(paint.call(1.0, PI * 0.5)))
 	st.add_vertex(c1 + Vector3(0, 0, dz1 * 0.35))
 	var n := steps + 1
 	var pa := n * around
@@ -417,7 +552,7 @@ static func sheet(outline: PackedVector2Array, paint: Callable, thickness: float
 		var b := outline[(i + 1) % outline.size()]
 		for p: Vector2 in [c, a, b]:
 			st.set_normal(Vector3.UP)
-			st.set_color(paint.call(p))
+			st.set_color(natural(paint.call(p)))
 			st.add_vertex(Vector3(p.x, 0.0, p.y))
 	var mesh := st.commit()
 	if key != "":

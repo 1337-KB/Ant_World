@@ -1,5 +1,5 @@
 extends CanvasLayer
-## The field journal (F2). A notebook open on two pages, in the same aged paper and ink as the
+## The field journal (opened from the Esc menu). A notebook open on two pages, in the same aged paper and ink as the
 ## goals sheet, with two tabs: Creatures and Plants (A and D switch). Everything you come near gets
 ## an entry with an ink sketch and field notes. Beat enough of a creature (STUDY_KILLS) and its page
 ## fills in: health, how hard it hits, what it drops and how to beat it. Pull up enough of a plant
@@ -320,7 +320,7 @@ func meet(id: String) -> void:
 		return
 	seen[id] = true
 	var e := entry_by_id(id)
-	m.show_message("New journal entry: %s. Press F2 to read it." % e["name"])
+	m.show_message("New journal entry: %s. It is in your journal (Esc menu)." % e["name"])
 	if is_open:
 		refresh()
 
@@ -338,7 +338,7 @@ func plant_pulled(kind: String) -> void:
 	var before := int(kills.get(id, 0))
 	kills[id] = before + 1
 	if before < study_needed(e) and before + 1 >= study_needed(e):
-		m.show_message("Journal: you know the %s now. Press F2 to read." % String(e["name"]).to_lower())
+		m.show_message("Journal: you know the %s now. See your journal (Esc menu)." % String(e["name"]).to_lower())
 	if is_open:
 		refresh()
 
@@ -402,7 +402,7 @@ func _on_died(c: Creature, id: String) -> void:
 	var before := int(kills.get(id, 0))
 	kills[id] = before + 1
 	if before < study_needed(e) and before + 1 >= study_needed(e):
-		m.show_message("Journal: you know the %s's ways now. Press F2 to read." % String(e["name"]).to_lower())
+		m.show_message("Journal: you know the %s's ways now. See your journal (Esc menu)." % String(e["name"]).to_lower())
 	if is_open:
 		refresh()
 
@@ -428,7 +428,7 @@ func switch_book(to: int) -> void:
 # Keys while the journal is open. Returns true when it used the key.
 func key(keycode: int) -> bool:
 	match keycode:
-		KEY_F2, KEY_ESCAPE:
+		KEY_ESCAPE:
 			toggle()
 		KEY_UP, KEY_W:
 			step(-1)
@@ -578,7 +578,7 @@ func build_ui() -> void:
 	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	lcol.add_child(fill)
 	lcol.add_child(Art.rule_rect(52))
-	lcol.add_child(Art.ink_label("[F2] close    [W] [S] turn pages    [A] [D] creatures or plants", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
+	lcol.add_child(Art.ink_label("[Esc] close    [W] [S] turn pages    [A] [D] creatures or plants", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
 
 	# Right page: the open entry.
 	var right := margin(Rect2(PAGE_W + 36, 34, PAGE_W - 92, PAGE_H - 70))

@@ -27,6 +27,16 @@ const BIOME_BLEND := 110.0               # biomes blend into each other over abo
 var start_cell := 0.0   # the region round the start is always forest, as it has always been
 const BIOME_SHARE := [0.24, 0.12, 0.13, 0.12, 0.12, 0.13, 0.14]   # how much of the land each biome gets: forest, desert, highlands, tundra, swamp, savanna, plains
 var patch_noise := FastNoiseLite.new()
+# Variety: the same biome is not the same everywhere. Slow noise fields give each stretch of land its own
+# character (how tall the dunes are and which way they run, how jagged the highlands are, how wet the swamp
+# is...), and a faster one gives the woods dense stands, thin patches and open ground inside one region.
+# None of it applies near the start, which stays exactly as it always was (VARIETY_FROM, VARIETY_FULL).
+var char_a := FastNoiseLite.new()
+var char_b := FastNoiseLite.new()
+var char_c := FastNoiseLite.new()
+var stand_noise := FastNoiseLite.new()
+const VARIETY_FROM := 1300.0
+const VARIETY_FULL := 1800.0
 var pocket_noise := FastNoiseLite.new()
 var patch_noise2 := FastNoiseLite.new()
 var soil_noise := FastNoiseLite.new()
@@ -93,6 +103,12 @@ func setup_noise() -> void:
 	ridge_noise.seed = 4003
 	ridge_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	ridge_noise.frequency = 0.03
+	for nz: Array in [[char_a, 4101, 1.0 / 1400.0], [char_b, 4102, 1.0 / 1700.0], [char_c, 4103, 1.0 / 1200.0], [stand_noise, 4104, 1.0 / 260.0]]:
+		var fn: FastNoiseLite = nz[0]
+		fn.seed = nz[1]
+		fn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		fn.frequency = nz[2]
+		fn.fractal_octaves = 2
 
 	# Decides where the surface is grass, sand, or clay.
 	patch_noise.seed = 77
@@ -186,28 +202,68 @@ func biome_of_weights(w: PackedFloat32Array) -> int:
 		return Main.FOREST
 	return which + 1   # weights start at DESERT, which is 1
 
+# How much the land's own character shows here: 0 around the start (unchanged), 1 well away from it.
+func variety(x: float, z: float) -> float:
+	return smoothstep(VARIETY_FROM, VARIETY_FULL, Vector2(x - Main.STORAGE_XZ.x, z - Main.STORAGE_XZ.y).length())
+
+# The character of the land here: three slow values from -1 to 1 (0 near the start, where nothing changes).
+func character(x: float, z: float) -> Vector3:
+	var v := variety(x, z)
+	if v <= 0.0:
+		return Vector3.ZERO
+	return Vector3(char_a.get_noise_2d(x, z), char_b.get_noise_2d(x, z), char_c.get_noise_2d(x, z)) * clampf(v * 1.8, 0.0, 1.0) * 1.8
+
 # The hills before pools are carved into them, shaped further by the biome.
 func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
 	var n := noise.get_noise_2d(x, z)
-	var h := clampf(Main.SURFACE_BASE + n * absf(n) * 12.0, Main.SURFACE_BASE - 6.0, Main.SURFACE_BASE + 4.0)
+	var ch := character(x, z)   # each stretch of land's own character (all 0 near the start)
+	var a := clampf(ch.x, -1.0, 1.0)
+	var bb := clampf(ch.y, -1.0, 1.0)
+	var cc := clampf(ch.z, -1.0, 1.0)
+	# Forest floor: from nearly level woods to properly hilly ones.
+	var vv := variety(x, z)
+	var h := clampf(Main.SURFACE_BASE + n * absf(n) * 12.0 * (1.0 + 0.85 * a), Main.SURFACE_BASE - 6.0 - vv, Main.SURFACE_BASE + 4.0 + 2.0 * vv)
 	if w.is_empty():
 		w = biome_weights(x, z)
 	if w[0] + w[1] + w[2] + w[3] + w[4] + w[5] <= 0.0:
 		return h
-	# Desert: rolling dunes.
+	# Desert: rolling dunes. Two dune patterns, one running the other way with a longer swell, mixed in
+	# different amounts from place to place; the dunes are low ripples in some deserts and tall in others.
 	var dune := sin(x * 0.11 + 1.7 * sin(z * 0.06)) * cos(z * 0.08 + 1.3 * sin(x * 0.05))
-	h += w[0] * (dune * 4.0 + 1.0)
-	# Highlands: raised ridges with steep sides.
+	var rx := x * 0.5 - z * 0.866
+	var rz := x * 0.866 + z * 0.5
+	var dune2 := sin(rx * 0.065 + 1.4 * sin(rz * 0.04)) * cos(rz * 0.05 + 1.1 * sin(rx * 0.03))
+	dune = lerpf(dune, dune2, clampf(0.5 + 0.6 * bb, 0.0, 1.0) * vv)
+	h += w[0] * (dune * 4.0 * (1.0 + 0.7 * a) + 1.0)
+	# Highlands: raised ridges with steep sides; jagged and tall in some places, low and rolling in others.
 	var ridge := 1.0 - 2.0 * absf(ridge_noise.get_noise_2d(x, z))
-	h += w[1] * 9.0 * smoothstep(0.0, 0.25, ridge)
-	# Tundra: flatter ground. Swamp: low, flat and wet. Savanna: wide, gentle plains.
-	h = lerpf(h, Main.SURFACE_BASE - 1.0, w[2] * 0.7)
-	h = lerpf(h, Main.SURFACE_BASE - 4.5, w[3] * 0.85)
-	h = lerpf(h, Main.SURFACE_BASE + 0.5, w[4] * 0.92)   # savanna: very flat, wide plains
+	var crag := ridge_noise.get_noise_2d(x * 2.7 + 300.0, z * 2.7) * maxf(0.0, cc) * 3.0
+	h += w[1] * (9.0 * (1.0 + 0.8 * a) * smoothstep(0.0, 0.25 - 0.1 * maxf(0.0, cc), ridge) + crag)
+	# Tundra: flatter ground (some of it gently undulating). Swamp: low and wet, with more open water in
+	# some places and more raised hummocks in others. Savanna: wide plains, flat or softly rolling.
+	h = lerpf(h, Main.SURFACE_BASE - 1.0, w[2] * (0.7 - 0.3 * maxf(0.0, bb)))
+	var hummock := maxf(0.0, -cc) * 1.6 * (0.5 + 0.5 * stand_noise.get_noise_2d(x * 3.0, z * 3.0))
+	h = lerpf(h, Main.SURFACE_BASE - 4.5 - 1.2 * a + hummock * 1.5, w[3] * 0.85)
+	h = lerpf(h, Main.SURFACE_BASE + 0.5, w[4] * (0.92 - 0.3 * maxf(0.0, a)))   # savanna
 	h = lerpf(h, Main.SURFACE_BASE + 1.0 + n * 3.0, w[5] * 0.85)   # plains: soft, rolling, open ground
-	# Rolling grass hills: a wide field of smooth, overlapping swells all across the plains.
-	h += w[5] * hill_noise.get_noise_2d(x, z) * HILL_HEIGHT
+	# Rolling grass hills across the plains: gentle in some stretches, big swells in others.
+	h += w[5] * hill_noise.get_noise_2d(x, z) * HILL_HEIGHT * (1.0 + 0.65 * bb)
 	return h
+
+# How thick the trees grow here, from about 0.15 (thin, open ground) to 1.8 (a dense stand). 1 near the
+# start. Changes over a couple of hundred units, so within one woodland you walk through thickets, thin
+# patches and back again.
+func stand_density(x: float, z: float) -> float:
+	var v := variety(x, z)
+	if v <= 0.0:
+		return 1.0
+	var s := stand_noise.get_noise_2d(x, z) * 1.6
+	var d := 1.0
+	if s > 0.0:
+		d = 1.0 + smoothstep(0.15, 0.6, s) * 0.8
+	else:
+		d = 1.0 - smoothstep(0.1, 0.65, -s) * 0.85
+	return lerpf(1.0, d, v)
 
 # How far inside the world's edge a spot is. 0 at the very edge.
 func edge_dist(x: float, z: float) -> float:
@@ -933,6 +989,7 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 		"entrance_out": eo, "entrance_in": ei, "hall": hall, "larder": larder,
 		"queen_pos": Vector3(qc.x, qc.y - 3.9, qc.z), "royal": qc,
 		"nurseries": nurseries, "sleepers": sleepers, "posts": posts,
+		"chambers": chambers,   # every room with its role, for the life inside (creatures/termites/mound_life.gd)
 	}
 
 # True when a new room at c with radii r fits without touching the rooms already there.

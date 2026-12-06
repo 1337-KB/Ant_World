@@ -62,7 +62,7 @@ func setup(main: Main) -> void:
 	m = main
 	process_physics_priority = 11
 	event_timer = randf_range(EVENT_MIN, EVENT_MAX)
-	rain_look = preload("res://managers/rain_look.gd").new()
+	rain_look = preload("res://managers/weather/rain_look.gd").new()
 	add_child(rain_look)
 	rain_look.setup(m)
 	chute = make_chute()

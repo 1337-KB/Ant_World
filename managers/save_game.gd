@@ -385,6 +385,7 @@ func restore_ant() -> void:
 	ant.soil = float(a.get("soil", 0.0))
 	ant.water = float(a.get("water", 0.0))
 	ant.energy = float(a.get("energy", ant.energy))
+	ant.fullness = float(a.get("fullness", Ant.FULL_MAX))
 	ant.acid = float(a.get("acid", ant.acid))
 	ant.rocks = int(a.get("rocks", 0))
 	ant.seeds = int(a.get("seeds", 0))
@@ -507,7 +508,7 @@ func capture() -> Dictionary:
 		"ant": {
 			"xf": ant.global_transform, "health": ant.health, "role": ant.role,
 			"inv": ant.inventory.duplicate(), "soil": ant.soil, "water": ant.water,
-			"armor": ant.armor, "armor_wear": ant.armor_wear, "umbrella_wear": ant.umbrella_wear, "umbrella_age": ant.umbrella_age, "energy": ant.energy, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
+			"armor": ant.armor, "armor_wear": ant.armor_wear, "umbrella_wear": ant.umbrella_wear, "umbrella_age": ant.umbrella_age, "energy": ant.energy, "fullness": ant.fullness, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
 		},
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,

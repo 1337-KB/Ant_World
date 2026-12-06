@@ -222,7 +222,7 @@ var content := Content.new()   # trees, flora, pickups, cave contents: see conte
 var compass := Compass.new()   # the compass strip at the top of the screen: see compass.gd
 var progression := Progression.new()   # tiers and goals: see progression.gd
 const JournalUI := preload("res://ui/journal.gd")
-var journal = JournalUI.new()   # the field journal of creatures and plants (F2): see ui/journal.gd
+var journal = JournalUI.new()   # the field journal of creatures and plants (opened from the Esc menu): see ui/journal.gd
 var save := SaveGame.new()   # saving and loading: see save_game.gd
 var rival := Rival.new()   # the rival red ant colony: see rival.gd
 var debug := DebugTools.new()   # test teleports (backslash key) and printouts: see debug_tools.gd
@@ -285,6 +285,12 @@ func _notification(what: int) -> void:
 		save.save_now(false, true)
 
 func _ready() -> void:
+	# How deep in the earth a point is (creature.gd earth_at): above 0 is inside. Ground that is not loaded
+	# yet counts as open air.
+	Creature.earth_at = func(p: Vector3) -> float:
+		if world.get_chunk(world.world_to_chunk(floori(p.x), floori(p.y), floori(p.z))) == null:
+			return -1.0
+		return world.sample_density(p)
 	settings = Settings.new()
 	settings.setup(self)
 	get_tree().root.add_child.call_deferred(settings)   # last under the root, so it sees each key first
@@ -386,10 +392,10 @@ func _ready() -> void:
 	hiding = Hiding.new()
 	hiding.setup(self, ant)
 	add_child(hiding)
-	var rustle = preload("res://managers/bush_rustle.gd").new()   # leaves rustling as you push through bushes
+	var rustle = preload("res://managers/sound/bush_rustle.gd").new()   # leaves rustling as you push through bushes
 	rustle.setup(self, ant)
 	add_child(rustle)
-	var steps = preload("res://managers/ant_steps.gd").new()   # the feather-light patter of the ant's legs
+	var steps = preload("res://managers/sound/ant_steps.gd").new()   # the feather-light patter of the ant's legs
 	steps.setup(self, ant)
 	add_child(steps)
 	sky_life = SkyLife.new()
@@ -406,6 +412,9 @@ func _ready() -> void:
 	settings_menu.setup(settings)
 	settings_menu.on_resume = close_settings
 	settings_menu.on_save = func(): save.save_now()
+	settings_menu.on_journal = func():
+		close_settings()
+		journal.toggle()
 	settings_menu.on_quit = func():
 		save.save_now(false, true)
 		get_tree().quit()
@@ -454,7 +463,12 @@ func _ready() -> void:
 	abilities.build_class_menu()
 	abilities.setup_douse()
 	ant.plate_broke.connect(func(): show_message("A shell plate cracked and fell off. %s" % ("%d left." % ant.armor if ant.armor > 0 else "Craft a new one from shells.")))
-	ant.died.connect(func(): show_message("You were killed. You woke at %s." % outposts.last_spot))
+	ant.died.connect(func():
+		if ant.starved:
+			ant.starved = false
+			show_message("You starved. You woke at %s. Carry sugar and eat it with [T]." % outposts.last_spot)
+		else:
+			show_message("You were killed. You woke at %s." % outposts.last_spot))
 	ant.dash_hit_creature.connect(func(_c): show_message("Dash hit!"))
 	crafting.crafted.connect(func(t: String):
 		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
@@ -660,7 +674,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						mould.on = false
 					return
 				if not ant.eat_sugar():
-					show_message("Nothing to eat, or you are at full health. You need sugar on you.")
+					show_message("Nothing to eat, or you are full and at full health. You need sugar on you.")
 			KEY_Q:
 				building.feed_queen()
 			KEY_MINUS:
@@ -727,9 +741,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ALT:
 				if not event.echo and not building.build_mode and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					crafting.arc.open_ring()   # hold Alt: the hotbar ring (hotbar_arc.gd)
-			KEY_F2:
-				if not crafting.is_open:
-					journal.toggle()
 			KEY_F5:
 				save.save_now()
 			KEY_F9:

@@ -75,7 +75,8 @@ const CASTES := {
 @export var caste := WORKER
 var P: Dictionary                    # the shape of the current caste (from CASTES)
 
-var body_mat: StandardMaterial3D     # head, gaster, legs, antennae
+var body_mat: StandardMaterial3D     # gaster, legs, antennae, jaws
+var head_mat: StandardMaterial3D     # the head capsule: like body_mat, but a little translucent
 var thorax_mat: StandardMaterial3D   # the mesosoma, so armour can tint it alone
 var sleeve_mat: StandardMaterial3D   # the femur and tibia of each leg, which armour covers like sleeves
 var eye_mat: StandardMaterial3D
@@ -162,34 +163,78 @@ static func scale_keys(k: Array, s: float) -> Array:
 # ---------- Materials ----------
 
 func make_materials() -> void:
-	# Fine pits in the shell (punctures and microsculpture), as a normal map wrapped round the body.
+	# The cuticle, so it reads as shell and not as plastic:
+	#   - microsculpture: fine, irregular pits and ridges (a normal map), wrapped round the body
+	#   - mottling: the brown is not one flat colour, it is patchy and a little streaky (albedo texture)
+	#   - a matte base under a thin, sharp waxy layer, with the shine broken up in patches (roughness)
+	# The head and thorax are a little translucent: light comes through their thin shell as a warm amber
+	# glow at the edges and on the side away from the light (subsurface scattering, see translucent()).
 	var pits := FastNoiseLite.new()
 	pits.noise_type = FastNoiseLite.TYPE_CELLULAR
 	pits.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
-	pits.frequency = 0.045
+	pits.frequency = 0.06
+	pits.fractal_type = FastNoiseLite.FRACTAL_FBM
+	pits.fractal_octaves = 3
+	pits.fractal_gain = 0.45
+	pits.domain_warp_enabled = true      # bends the pits out of a regular honeycomb
+	pits.domain_warp_amplitude = 12.0
+	pits.domain_warp_frequency = 0.03
 	var pit_tex := NoiseTexture2D.new()
 	pit_tex.noise = pits
 	pit_tex.seamless = true
 	pit_tex.as_normal_map = true
-	pit_tex.bump_strength = 3.0
-	pit_tex.width = 256
-	pit_tex.height = 256
+	pit_tex.bump_strength = 5.0
+	pit_tex.width = 512
+	pit_tex.height = 512
+
+	var mottle := FastNoiseLite.new()
+	mottle.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	mottle.frequency = 0.0035
+	mottle.fractal_octaves = 5
+	mottle.fractal_lacunarity = 2.3
+	var tone := Gradient.new()       # dark patches to the base colour, never brighter than it
+	tone.set_color(0, Color(0.56, 0.53, 0.5))
+	tone.set_color(1, Color(1.0, 1.0, 1.0))
+	tone.add_point(0.5, Color(0.84, 0.82, 0.8))
+	var mottle_tex := NoiseTexture2D.new()
+	mottle_tex.noise = mottle
+	mottle_tex.seamless = true
+	mottle_tex.color_ramp = tone
+	mottle_tex.width = 512
+	mottle_tex.height = 512
+
+	var sheen := FastNoiseLite.new()
+	sheen.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	sheen.frequency = 0.03
+	sheen.fractal_octaves = 4
+	var rough_ramp := Gradient.new()
+	rough_ramp.set_color(0, Color(0.55, 0.55, 0.55))
+	rough_ramp.set_color(1, Color(1.0, 1.0, 1.0))
+	var rough_tex := NoiseTexture2D.new()
+	rough_tex.noise = sheen
+	rough_tex.seamless = true
+	rough_tex.color_ramp = rough_ramp
+	rough_tex.width = 256
+	rough_tex.height = 256
 
 	body_mat = StandardMaterial3D.new()
 	body_mat.albedo_color = BASE_COLOR
+	body_mat.albedo_texture = mottle_tex
 	body_mat.vertex_color_use_as_albedo = true
-	body_mat.roughness = 0.56
-	body_mat.metallic_specular = 0.3
+	body_mat.roughness = 0.82
+	body_mat.roughness_texture = rough_tex
+	body_mat.metallic_specular = 0.35
 	body_mat.metallic = 0.0
-	# A thin waxy layer on top of the shell: the sharp highlight real ants have.
+	# A thin waxy layer on top of the shell: the small, sharp highlight real ants have.
 	body_mat.clearcoat_enabled = true
-	body_mat.clearcoat = 0.2
-	body_mat.clearcoat_roughness = 0.4
+	body_mat.clearcoat = 0.45
+	body_mat.clearcoat_roughness = 0.18
 	body_mat.normal_enabled = true
 	body_mat.normal_texture = pit_tex
-	body_mat.normal_scale = 0.35
+	body_mat.normal_scale = 0.55
 	body_mat.uv1_triplanar = true
-	body_mat.uv1_scale = Vector3(7, 7, 7)
+	body_mat.uv1_triplanar_sharpness = 2.0
+	body_mat.uv1_scale = Vector3(9, 9, 9)
 	# Light shining through thin parts (legs, antennae, plate edges) turns them warm amber.
 	body_mat.backlight_enabled = true
 	body_mat.backlight = Color(0.16, 0.06, 0.02)
@@ -197,7 +242,10 @@ func make_materials() -> void:
 	body_mat.rim_enabled = true
 	body_mat.rim = 0.18
 	body_mat.rim_tint = 0.5
+	head_mat = body_mat.duplicate() as StandardMaterial3D
+	translucent(head_mat, true)
 	thorax_mat = body_mat.duplicate() as StandardMaterial3D
+	translucent(thorax_mat, true)
 	sleeve_mat = body_mat.duplicate() as StandardMaterial3D
 
 	var facets := FastNoiseLite.new()
@@ -229,6 +277,18 @@ func make_materials() -> void:
 	hair_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	hair_mat.backlight_enabled = true
 	hair_mat.backlight = Color(0.5, 0.38, 0.2)
+
+# A little see-through, like thin amber shell: light scatters inside it and shows through where it is
+# thin, warm and reddish. Armour (ant.gd) turns it off on the thorax and back on when taken off.
+static func translucent(mat: StandardMaterial3D, on: bool) -> void:
+	mat.subsurf_scatter_enabled = on
+	mat.subsurf_scatter_strength = 0.8
+	mat.subsurf_scatter_skin_mode = false
+	mat.subsurf_scatter_transmittance_enabled = on
+	mat.subsurf_scatter_transmittance_color = Color(1.0, 0.45, 0.12)
+	mat.subsurf_scatter_transmittance_depth = 0.9
+	mat.subsurf_scatter_transmittance_boost = 0.6
+	mat.backlight = Color(0.34, 0.13, 0.04) if on else Color(0.16, 0.06, 0.02)
 
 # ---------- Mesh building ----------
 
@@ -451,7 +511,7 @@ func build_head() -> void:
 		if t > 0.85:
 			col = col.lerp(C_HEAD * 1.25, (t - 0.85) / 0.15)   # the clypeus at the front is a little lighter
 		rs.append({"c": Vector3(0, head_y(t), head_z(t)) - pivot_pos, "rx": head_w(t), "ry": head_h(t), "col": col})
-	add_mesh(head_pivot, loft(rs, 32, float(P["head_box"])), body_mat)
+	add_mesh(head_pivot, loft(rs, 32, float(P["head_box"])), head_mat)
 
 	# The clypeus: a raised plate above the jaws.
 	var clyp: Array = []
@@ -460,7 +520,7 @@ func build_head() -> void:
 		var r := sin(PI * t)
 		var ht := lerpf(0.7, 0.985, t)
 		clyp.append({"c": Vector3(0, head_y(ht) + head_h(ht) * 0.35, head_z(ht)) - pivot_pos, "rx": head_w(0.8) * 0.55 * sqrt(r), "ry": 0.03 * float(P["head_h"]) * sqrt(r), "col": C_HEAD * 1.15})
-	add_mesh(head_pivot, loft(clyp, 16), body_mat)
+	add_mesh(head_pivot, loft(clyp, 16), head_mat)
 
 	# Compound eyes: glossy, finely faceted, set on the sides of the head.
 	var et := 0.42 if caste != SOLDIER else 0.48

@@ -44,8 +44,7 @@ func _ready() -> void:
 	K = KINDS[kind]
 	L = K["len"]
 	skin_mat = BugParts.chitin(Color.WHITE, 0.28, 0.6, float(K["metal"]), 16.0)
-	skin_mat.normal_texture = BugParts.scales()
-	skin_mat.normal_scale = 0.25
+	skin_mat.detail_normal = BugParts.scales()   # fine scales over the patchy skin (bug_parts.gd weather)
 	fin_mat = BugParts.membrane(Color.WHITE, 0.6)
 	build_body()
 	build_head()
