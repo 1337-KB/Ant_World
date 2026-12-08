@@ -21,7 +21,7 @@ const SPORE_KINDS := [10, 12, 13, 14, 15, 16, 17, 18]   # moss, mushrooms and fe
 const NO_SEED := [23, 24]        # leaf litter and twigs
 const ACORN := 25
 const BUSHES := [20, 21, 27]     # flora bushes: the small bush, dry shrub and hedge bush
-const SOLID_FLORA := [7, 8]      # barrel cactus and saguaro: solid, planted with a body
+const SOLID_FLORA := [7, 8, 28]  # barrel cactus (also in bloom) and saguaro: solid, planted with a body
 const GRASS_RADIUS := 1.3        # how much ground one grass seed sows
 const GROW := {"flower": 60.0, "spore": 45.0, "bush": 150.0, "shrub": 200.0, "oak": 600.0}
 

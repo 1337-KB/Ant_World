@@ -156,7 +156,7 @@ static func fill_small(b: Flora.Builder, kind: int) -> void:
 	var sb := Flora.Builder.new()   # the big cactus's spine cards are not used for the small ones
 	var dark := Color(0.08, 0.25, 0.14)
 	var light := Color(0.26, 0.50, 0.28)
-	if kind == 0:
+	if kind == 0 or kind == 2:
 		var r := 0.55
 		var path: Array[Vector3] = [Vector3(0, 0.05, 0), Vector3(0, 0.2, 0), Vector3(0, 0.34, 0)]
 		limb(b, sb, path, r, 0.0, dark, light, rng)
@@ -167,7 +167,8 @@ static func fill_small(b: Flora.Builder, kind: int) -> void:
 				var a := TAU * float(k) / float(RIBS) + 0.3 * float(ring)
 				var d := Vector3(cos(a) * cos(el), sin(el) * 0.9, sin(a) * cos(el)).normalized()
 				thorn(b, Vector3(0, 0.3, 0) + d * r * 1.1, d, 0.16)
-		Flora.ball(b, 0.17, Vector3(0, 0.88, 0), Vector3(1, 0.6, 1), Color(0.95, 0.4, 0.6), 6, 3)
+		if kind == 2:
+			crown(b, rng)
 		return
 	var h := 2.4
 	var r := 0.22
@@ -190,4 +191,25 @@ static func fill_small(b: Flora.Builder, kind: int) -> void:
 			var a := TAU * float(k) / float(RIBS) + 0.4 * float(i)
 			var d := Vector3(cos(a), 0.15, sin(a))
 			thorn(b, Vector3(0, y, 0) + Vector3(cos(a), 0, sin(a)) * r * 1.05, d, 0.12)
-	Flora.ball(b, 0.14, Vector3(0, h + 0.05, 0), Vector3(1, 0.6, 1), Color(0.95, 0.4, 0.6), 6, 3)
+	# A saguaro flower: waxy, creamy white, with a yellow heart.
+	Flora.petal_ring(b, 7, Vector3(0, h + 0.02, 0), 0.16, 0.08, 0.6, 0.0, Color(0.86, 0.84, 0.7), Color(0.97, 0.96, 0.9))
+	Flora.ball(b, 0.05, Vector3(0, h + 0.06, 0), Vector3(1, 0.7, 1), Color(0.92, 0.78, 0.25), 6, 3)
+
+# A barrel cactus in bloom: a ring of cup-shaped flowers round the crown, as they really grow, each with
+# glossy petals (yellow at the tips, flushed red-orange toward the middle) and a tuft of stamens.
+static func crown(b: Flora.Builder, rng: RandomNumberGenerator) -> void:
+	var n := 7
+	for i in n:
+		var a := TAU * float(i) / float(n) + rng.randf_range(-0.12, 0.12)
+		var out := Vector3(cos(a), 0, sin(a))
+		var c := Vector3(0, 0.86, 0) + out * 0.2
+		var tilt := (Vector3.UP * 0.8 + out * 0.6).normalized()
+		var side := tilt.cross(out).normalized()
+		var fwd := side.cross(tilt).normalized()
+		var tip := Color(1.0, 0.86, 0.05).lerp(Color(1.0, 0.5, 0.0), rng.randf() * 0.7)
+		for k in 9:
+			var pa := TAU * float(k) / 9.0 + rng.randf() * 0.2
+			var dir := (fwd * cos(pa) + side * sin(pa)).normalized()
+			# Petals open upward from the base, a cup about as wide as it is deep.
+			Flora.petal(b, c, (dir + tilt * 0.9).normalized(), rng.randf_range(0.14, 0.18), 0.07, 0.25, 0.0, Color(0.85, 0.1, 0.02), tip)
+		Flora.ball(b, 0.035, c + tilt * 0.05, Vector3(1, 0.7, 1), Color(0.95, 0.85, 0.35), 5, 3)

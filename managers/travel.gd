@@ -23,8 +23,9 @@ const GLIDE_SINK := 3.0        # fastest you fall while gliding
 const GLIDE_SPEED := 8.0       # the speed you sail forward at while holding W
 const GLIDE_DRIFT := 4.0       # ...and with no key held: the seed just drifts the way you face
 const GLIDE_BRAKE := 1.5       # ...and holding S: almost hanging in the air
-const GLIDE_DRAG := 2.6        # how hard the open seed brakes you (per second): a fast launch is caught within a second
-const GLIDE_CATCH := 6.0       # the extra jolt in the first moment, as the seed opens and catches the air
+const GLIDE_DRAG := 2.6        # how hard the fully open seed brakes you (per second)
+const GLIDE_OPEN := 0.9        # seconds for the seed to open fully and take hold: the braking eases in over this
+const GLIDE_DRAG_START := 0.12 # share of the full braking at the moment it opens
 const GLIDE_LIFT := 0.85       # how much of gravity the parachute cancels
 const FIND_REACH := 1.2
 
@@ -124,19 +125,22 @@ func glide(delta: float, pressed: bool) -> void:
 			stop_glide()
 			return
 		ant.flung = true   # keep the ant's own air steering out of the way
+		glide_time += delta
+		# The seed opens over GLIDE_OPEN seconds and takes hold gradually: the braking and the lift ease
+		# in from almost nothing, so a fast launch off a spring blade bleeds off smoothly instead of
+		# stopping dead. Once it is open it brakes steadily.
+		var open := smoothstep(0.0, GLIDE_OPEN, glide_time)
 		var v := ant.velocity
-		v.y += Ant.GRAVITY * GLIDE_LIFT * delta
-		v.y = maxf(v.y, -GLIDE_SINK)
+		v.y += Ant.GRAVITY * GLIDE_LIFT * open * delta
+		var drag := GLIDE_DRAG * lerpf(GLIDE_DRAG_START, 1.0, open)
+		var k := 1.0 - exp(-drag * delta)
+		if v.y < -GLIDE_SINK:
+			v.y = lerpf(v.y, -GLIDE_SINK, 1.0 - exp(-(0.6 + 3.4 * open) * delta))   # a fast fall is slowed, not stopped
 		var lift := Campfire.updraft_at(ant.global_position)   # hot air rising over a campfire or a grass fire
 		if lift > 0.0:
 			v.y = minf(v.y + lift * delta, 9.0)
-		glide_time += delta
-		# The seed catches the air: a sharp tug as it opens, then steady drag. Rising from a spring launch
-		# stops quickly too (unless hot air is lifting you).
-		var drag := GLIDE_DRAG + GLIDE_CATCH * maxf(0.0, 1.0 - glide_time / 0.45)
-		var k := 1.0 - exp(-drag * delta)
-		if v.y > 0.0 and lift <= 0.0:
-			v.y = lerpf(v.y, 0.0, k)
+		elif v.y > 0.0:
+			v.y = lerpf(v.y, 0.0, k)   # rising from a launch: carried on up a little, then levels off
 		var flat := Vector3(v.x, 0.0, v.z)
 		var fwd := Vector3(-ant.global_transform.basis.z.x, 0.0, -ant.global_transform.basis.z.z).normalized()
 		# W sails forward, S nearly hangs in the air, no key just drifts. Only the key makes you fast.

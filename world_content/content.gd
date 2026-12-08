@@ -464,11 +464,7 @@ func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: i
 	var tint := Color(g, g * rng.randf_range(0.95, 1.0), g * rng.randf_range(0.88, 0.98))
 	var bt: Color = Main.ROCK_TINT[biome]
 	tint = Color(minf(tint.r * bt.r, 1.0), minf(tint.g * bt.g, 1.0), minf(tint.b * bt.b, 1.0))
-	var mat: Material = make_grain_material(tint, Vector3(0.5, 0.5, 0.5), 3.0)
-	(mat as StandardMaterial3D).vertex_color_use_as_albedo = true   # the rock's own banding and shades
-	if biome == 3:
-		var tg := rng.randf_range(0.85, 1.0)
-		mat = make_snowy_rock_material(Color(0.6 * tg, 0.64 * tg, 0.7 * tg))   # one cool grey for every tundra rock   # tundra: snow settles on every upward-facing face
+	var mat := make_rock_material(tint, biome, rng)   # stone, weathered the way this biome weathers it: see ROCK_SHADER
 
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
@@ -489,45 +485,238 @@ func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: i
 
 	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": r * 1.1})
 
-# Rocks in the tundra: the same stone, with snow lying on every face that points up. Faces tilted toward the
-# sky get the most, steep ones stay bare, and a little noise makes the edge of the snow ragged.
-const SNOWY_ROCK_SHADER := """
+# Rock, drawn per pixel, the same stone everywhere but weathered by where it lies:
+#   the stone   its own grain of light and dark mineral specks (granite-like in some, fine and even in others),
+#               layered bands running through it at the rock's own tilt (strong in desert sandstone, faint in
+#               others), fine dark cracks and the odd pale quartz vein, and the rock mesh's own shading
+#   the wear    edges and tops bleached paler by sun and rain, a grimy band low down where it meets the ground
+#               (sand-scoured in the desert, damp and dark in the swamp)
+#   the life    moss on the top and the shady side in the woods, the swamp and the plains, thick and fuzzy-edged;
+#               crusts of lichen in round patches (grey-green, and orange and yellow on high ground)
+#   the climate snow on every upward face in the tundra; in the desert, on some rocks, desert varnish: a dark
+#               brown-black crust on the faces turned to the sky and the sun, chipped in places
+const ROCK_SHADER := """
 shader_type spatial;
-uniform sampler2D grain : repeat_enable, filter_linear_mipmap;
 uniform vec3 tint = vec3(0.7);
-varying vec3 wnrm;
-varying vec3 wpos;
-void vertex() {
-	// Blend each face's flat normal toward the direction out from the rock's middle, so the facets soften.
-	vec3 radial = normalize(VERTEX + vec3(0.0, 0.2, 0.0));
-	NORMAL = normalize(mix(NORMAL, radial, 0.6));
-	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+uniform float speck = 0.5;      // how strongly it is speckled with mineral grains
+uniform float strata = 0.3;     // how strongly layered
+uniform vec3 strata_axis = vec3(0.1, 1.0, 0.2);
+uniform float moss = 0.0;
+uniform vec3 moss_col = vec3(0.16, 0.24, 0.07);
+uniform float lichen = 0.3;
+uniform vec3 lichen_col = vec3(0.62, 0.66, 0.52);
+uniform vec3 lichen_col2 = vec3(0.72, 0.5, 0.18);
+uniform float snow = 0.0;
+uniform float varnish = 0.0;
+uniform vec3 foot_col = vec3(0.35, 0.3, 0.24);   // the grime round its foot
+uniform float wet_foot = 0.0;
+uniform vec3 sun_dir = vec3(0.35, 0.8, -0.45);
+varying vec3 lp;
+varying vec3 wp;
+varying vec3 wn;
+varying float base_y;
+varying float size;
+
+float h31(vec3 p) {
+	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+	p += dot(p, p.yxz + 33.33);
+	return fract((p.x + p.y) * p.z);
 }
+float vn(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = mix(mix(h31(i), h31(i + vec3(1, 0, 0)), f.x), mix(h31(i + vec3(0, 1, 0)), h31(i + vec3(1, 1, 0)), f.x), f.y);
+	float b = mix(mix(h31(i + vec3(0, 0, 1)), h31(i + vec3(1, 0, 1)), f.x), mix(h31(i + vec3(0, 1, 1)), h31(i + vec3(1, 1, 1)), f.x), f.y);
+	return mix(a, b, f.z);
+}
+float fbm(vec3 p) {
+	return vn(p) * 0.5 + vn(p * 2.03 + 7.1) * 0.3 + vn(p * 4.1 + 3.3) * 0.2;
+}
+// Distance to the nearest of a scatter of points: round patches (lichen) and cracks between cells.
+vec2 cell(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	float d1 = 9.0;
+	float d2 = 9.0;
+	for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+		vec3 g = vec3(float(x), float(y), float(z));
+		vec3 o = vec3(h31(i + g), h31(i + g + 11.0), h31(i + g + 23.0));
+		float d = length(g + o - f);
+		if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+	}
+	return vec2(d1, d2 - d1);
+}
+
+void vertex() {
+	vec3 radial = normalize(VERTEX + vec3(0.0, 0.2, 0.0));
+	NORMAL = normalize(mix(NORMAL, radial, 0.35));
+	lp = VERTEX;
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	base_y = MODEL_MATRIX[3].y;
+	size = length(MODEL_MATRIX[0].xyz);
+}
+
 void fragment() {
-	vec3 w = pow(abs(wnrm), vec3(4.0));
-	w /= (w.x + w.y + w.z + 0.0001);
-	float n = texture(grain, wpos.zy * 0.5).r * w.x + texture(grain, wpos.xz * 0.5).r * w.y + texture(grain, wpos.xy * 0.5).r * w.z;
-	float n2 = texture(grain, wpos.zy * 2.2).r * w.x + texture(grain, wpos.xz * 2.2).r * w.y + texture(grain, wpos.xy * 2.2).r * w.z;
-	float lum = dot(COLOR.rgb, vec3(0.33));
-	vec3 rock = mix(COLOR.rgb, vec3(lum), 0.75) * tint * (0.65 + 0.5 * n);
-	float up = wnrm.y + (n - 0.5) * 0.55 + (n2 - 0.5) * 0.2;
-	float snow = smoothstep(0.18, 0.42, up);
-	vec3 snow_c = vec3(0.97, 0.98, 1.0) * (0.92 + 0.08 * n2);
-	ALBEDO = mix(rock, snow_c, snow);
-	ROUGHNESS = mix(1.0, 0.65, snow);
+	vec3 p = lp;
+	// The stone: the mesh's own shading, the rock's colour, mineral specks and broad mottling.
+	float mott = fbm(p * 0.9);
+	float fine = vn(p * 14.0) * 0.6 + vn(p * 31.0) * 0.4;
+	vec3 stone = COLOR.rgb * tint * (0.82 + 0.3 * mott);
+	// Mineral grains: small round specks, some dark, some pale, scattered through it.
+	vec2 sk = cell(p * 7.0);
+	float sk_id = h31(floor(p * 7.0) + 2.0);
+	float spk = smoothstep(0.32, 0.18, sk.x);
+	stone *= 1.0 + speck * spk * (sk_id < 0.5 ? -0.45 : 0.3) + 0.1 * (fine - 0.5);
+	float grain = fine;
+	// Layers, at this rock's own tilt, wavering a little.
+	float layer_pos = dot(p, normalize(strata_axis)) * 2.2 + fbm(p * 0.6) * 1.4;
+	float band = sin(layer_pos * 3.1416) * 0.5 + 0.5;
+	float band2 = sin(layer_pos * 7.3) * 0.5 + 0.5;
+	stone *= 1.0 + strata * (0.22 * (band - 0.5) + 0.08 * (band2 - 0.5));
+	stone = mix(stone, stone * vec3(1.06, 0.98, 0.9), strata * smoothstep(0.6, 0.9, band) * 0.5);
+	float groove = strata * smoothstep(0.9, 0.99, band2) * 0.6;
+	// Cracks, and now and then a pale vein.
+	vec2 c = cell(p * 0.9 + 2.0);
+	// Only a few cracks, here and there, not a net all over it.
+	float crack = (1.0 - smoothstep(0.0, 0.03, c.y)) * smoothstep(0.62, 0.78, fbm(p * 0.45 + 4.0));
+	vec2 c2 = cell(p * 0.5 + 9.0);
+	float vein = (1.0 - smoothstep(0.0, 0.025, c2.y)) * step(0.7, h31(floor(p * 0.5 + 9.0)));
+	stone = mix(stone, vec3(0.86, 0.84, 0.8) * tint * 1.2, vein * 0.7);
+	stone *= 1.0 - crack * 0.5 - groove * 0.25;
+	// Weathering: bleached on top and on the edges, grimy round the foot.
+	float up = wn.y;
+	stone = mix(stone, stone * 1.15 + vec3(0.03), smoothstep(0.4, 0.95, up) * 0.35);
+	float foot_line = base_y + 0.25 * size + (fbm(wp * 0.8) - 0.5) * 0.4 * size;
+	float foot = 1.0 - smoothstep(foot_line - 0.1 * size, foot_line + 0.35 * size, wp.y);
+	stone = mix(stone, stone * 0.55 + foot_col * 0.45, foot * mix(0.45, 0.8, wet_foot));
+	vec3 col = stone;
+	float h = mott * 0.35 + fine * 0.15 + grain * 0.08 - crack * 1.0 - groove * 0.6;
+	float rough = mix(0.9, 0.55, wet_foot * foot);
+	// Lichen: round crusty patches, growing on the sides and tops, not down in the grime.
+	vec2 lc = cell(p * 1.6 + 31.0);
+	float lpatch = smoothstep(0.42, 0.3, lc.x + (vn(p * 9.0) - 0.5) * 0.18);
+	float which = h31(floor(p * 1.6 + 31.0));
+	float lich = lpatch * step(1.0 - lichen, which * 0.9 + 0.05) * (1.0 - foot) * smoothstep(-0.4, 0.2, up);
+	vec3 lcol = mix(lichen_col, lichen_col2, step(0.6, h31(floor(p * 1.6 + 31.0) + 5.0)));
+	lcol *= 0.85 + 0.3 * vn(p * 22.0);
+	col = mix(col, mix(col, lcol, 0.85), lich);
+	h += lich * 0.12;
+	// Moss: on the tops and the shady side, deep and fuzzy-edged.
+	float shade_side = clamp(-dot(wn, normalize(vec3(sun_dir.x, 0.0, sun_dir.z))) * 0.5 + 0.5, 0.0, 1.0);
+	float mreach = moss * (smoothstep(-0.1, 0.7, up) * 0.75 + shade_side * 0.45);
+	float mnoise = fbm(wp * 1.1) * 0.8 + fbm(wp * 4.5) * 0.2;
+	float m = smoothstep(0.6, 0.8, mreach + (mnoise - 0.5) * 0.8);
+	float tufts = fbm(wp * 11.0);
+	vec3 mcol = mix(moss_col * 0.75, moss_col * 1.35, tufts) * (0.88 + 0.25 * mnoise);
+	col = mix(col, mcol, m);
+	h = mix(h, 0.5 + tufts * 0.5, m);
+	rough = mix(rough, 1.0, m);
+	// Desert varnish: dark, faintly glossy, on the faces to the sky and the sun, scoured off low down, chipped.
+	if (varnish > 0.0) {
+		float face = clamp(dot(wn, normalize(sun_dir)) * 0.5 + up * 0.4 + 0.15, 0.0, 1.0);
+		float patch = smoothstep(0.3, 0.7, fbm(wp * 0.25) + (mott - 0.5) * 0.5);
+		float cr = clamp(face * (1.0 - foot) * (0.45 + 0.9 * patch), 0.0, 1.0) * varnish;
+		cr *= 1.0 - smoothstep(0.74, 0.84, vn(p * 6.0)) * 0.85;
+		vec3 thin = stone * vec3(0.72, 0.5, 0.34);
+		vec3 thick = mix(vec3(0.2, 0.11, 0.06), vec3(0.08, 0.055, 0.045), fine) * (0.85 + 0.3 * mott);
+		col = mix(col, mix(thin, thick, smoothstep(0.3, 0.7, cr)), smoothstep(0.15, 0.45, cr));
+		rough = mix(rough, 0.6, smoothstep(0.5, 0.9, cr));
+	}
+	// Snow on every face that points up, its edge ragged.
+	if (snow > 0.0) {
+		float s = smoothstep(0.18, 0.42, up + (mott - 0.5) * 0.55 + (fine - 0.5) * 0.2) * snow;
+		col = mix(col, vec3(0.97, 0.98, 1.0) * (0.92 + 0.08 * fine), s);
+		rough = mix(rough, 0.65, s);
+		h = mix(h, 0.4 + fine * 0.1, s);
+	}
+	ALBEDO = col;
+	ROUGHNESS = rough;
+	SPECULAR = 0.35;
+	AO = 1.0 - crack * 0.5 - foot * 0.2;
+	AO_LIGHT_AFFECT = 0.4;
+	float bump = 0.35 * (1.0 - smoothstep(12.0, 45.0, length(VERTEX)));
+	vec3 dpx = dFdx(VERTEX);
+	vec3 dpy = dFdy(VERTEX);
+	vec3 r1 = cross(dpy, NORMAL);
+	vec3 r2 = cross(NORMAL, dpx);
+	float det = dot(dpx, r1);
+	if (abs(det) > 0.000001) {
+		vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+		NORMAL = normalize(abs(det) * NORMAL - bump * grad);
+	}
 }
 """
-static var snowy_rock_shader: Shader
+var rock_shader: Shader
+const DESERT_VARNISH_SHARE := 0.45
 
-func make_snowy_rock_material(tint: Color) -> ShaderMaterial:
-	if snowy_rock_shader == null:
-		snowy_rock_shader = Shader.new()
-		snowy_rock_shader.code = SNOWY_ROCK_SHADER
+# A rock's material: its colour, and how its biome has weathered it (see ROCK_SHADER).
+func make_rock_material(tint: Color, biome: int, rng: RandomNumberGenerator) -> ShaderMaterial:
+	if rock_shader == null:
+		rock_shader = Shader.new()
+		rock_shader.code = ROCK_SHADER
 	var mat := ShaderMaterial.new()
-	mat.shader = snowy_rock_shader
-	mat.set_shader_parameter("grain", grain_albedo)
-	mat.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+	mat.shader = rock_shader
+	var t := Look.mute(tint)
+	var axis := Vector3(rng.randf_range(-0.5, 0.5), 1.0, rng.randf_range(-0.5, 0.5)).normalized()
+	var speck := rng.randf_range(0.2, 0.9)
+	var strata := rng.randf_range(0.1, 0.5)
+	var moss := 0.0
+	var lichen := rng.randf_range(0.15, 0.45)
+	var lichen2 := Color(0.72, 0.52, 0.2)          # orange-yellow crust
+	var moss_c := Color(0.16, 0.24, 0.07)
+	var foot := Color(0.33, 0.27, 0.2)
+	var wet := 0.0
+	match biome:
+		Main.FOREST:
+			moss = rng.randf_range(0.35, 0.75)
+			foot = Color(0.22, 0.17, 0.12)
+		Main.DESERT:
+			strata = rng.randf_range(0.45, 0.9)    # sandstone: strongly layered
+			speck = rng.randf_range(0.1, 0.4)
+			lichen = rng.randf_range(0.0, 0.1)
+			foot = Color(0.75, 0.6, 0.4)           # sand-scoured, pale
+			if rng.randf() < DESERT_VARNISH_SHARE:
+				mat.set_shader_parameter("varnish", 1.0)
+		Main.HIGHLANDS:
+			speck = rng.randf_range(0.5, 1.0)      # granite
+			lichen = rng.randf_range(0.4, 0.7)
+			moss = rng.randf_range(0.0, 0.3)
+		Main.TUNDRA:
+			var tg := rng.randf_range(0.85, 1.0)
+			t = Color(0.6 * tg, 0.64 * tg, 0.7 * tg)   # one cool grey for every tundra rock
+			mat.set_shader_parameter("snow", 1.0)
+			lichen = rng.randf_range(0.3, 0.55)
+			lichen2 = Color(0.66, 0.7, 0.22)        # yellow-green map lichen
+		Main.SWAMP:
+			moss = rng.randf_range(0.6, 0.95)
+			moss_c = Color(0.12, 0.2, 0.06)
+			foot = Color(0.12, 0.1, 0.07)
+			wet = 1.0
+			lichen = rng.randf_range(0.05, 0.25)
+		Main.SAVANNA:
+			lichen = rng.randf_range(0.05, 0.25)
+			foot = Color(0.6, 0.42, 0.28)           # red dust
+		Main.PLAINS:
+			moss = rng.randf_range(0.15, 0.45)
+	# The shader works in linear colour; these are picked as they look on screen.
+	t = t.srgb_to_linear()
+	moss_c = moss_c.srgb_to_linear()
+	lichen2 = lichen2.srgb_to_linear()
+	foot = foot.srgb_to_linear()
+	var l1 := Color(0.62, 0.66, 0.52).srgb_to_linear()
+	mat.set_shader_parameter("lichen_col", Vector3(l1.r, l1.g, l1.b))
+	mat.set_shader_parameter("tint", Vector3(t.r, t.g, t.b))
+	mat.set_shader_parameter("speck", speck)
+	mat.set_shader_parameter("strata", strata)
+	mat.set_shader_parameter("strata_axis", axis)
+	mat.set_shader_parameter("moss", moss)
+	mat.set_shader_parameter("moss_col", Vector3(moss_c.r, moss_c.g, moss_c.b))
+	mat.set_shader_parameter("lichen", lichen)
+	mat.set_shader_parameter("lichen_col2", Vector3(lichen2.r, lichen2.g, lichen2.b))
+	mat.set_shader_parameter("foot_col", Vector3(foot.r, foot.g, foot.b))
+	mat.set_shader_parameter("wet_foot", wet)
 	return mat
 
 # A lumpy boulder: a sphere with its surface pushed in and out by noise, flat on the bottom.
@@ -852,6 +1041,9 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector3i(key.x, key.y, 31337))
 	var items := []
+	items.append(["desert"])   # first, so the region's rocks and plants keep clear of it
+	items.append(["savanna"])
+	items.append(["rare"])   # a hollow log (forest) or a shed antler (tundra): see rare_finds.gd
 	for i in int(Main.TREES_PER_REGION + rng.randf()):
 		items.append(["tree"])
 	for i in int(Main.BOULDERS_PER_REGION + rng.randf()):
@@ -862,6 +1054,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["build_grass"])
 	for i in ceili(Main.PEBBLES_PER_REGION / 60.0):
 		items.append(["pebbles", 60])
+	items.append(["pavement"])
 	items.append(["build_pebbles"])
 	for i in ceili(Main.FLORA_PATCHES_PER_REGION / 6.0):
 		items.append(["flora", 10])   # 6 before woodlands; each try is now kept in proportion to the woodland's undergrowth
@@ -902,6 +1095,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			build_grass(job)
 		"pebbles":
 			region_pebbles(job, item[1])
+		"pavement":
+			region_pavement(job)
 		"build_pebbles":
 			build_pebbles(job)
 		"landmark":
@@ -954,6 +1149,12 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_sundews(job)
 		"tundra":
 			region_tundra(job)
+		"desert":
+			DesertLandmarks.region(self, job)   # a bleached skull or a rusty tin can: see desert_landmarks.gd
+		"savanna":
+			SavannaLandmarks.region(self, job)   # a weaver tree, a great baobab, dung beetles: see savanna_landmarks.gd
+		"rare":
+			RareFinds.region(self, job)
 
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
@@ -1256,7 +1457,11 @@ func region_boulder(job: Dictionary) -> void:
 	if terrain.glade_at(x, z) > 0.3:
 		return   # no boulders in a meadow
 	var biome := terrain.biome_at(x, z)
-	if rng.randf() > Main.ROCK_CHANCE[biome]:
+	var chance: float = Main.ROCK_CHANCE[biome]
+	if biome == Main.DESERT:
+		# On the dunes hardly any rock; down in the hollows between them, bare rocky ground and more of it.
+		chance = lerpf(0.04, 0.9, terrain.dune_hollow(x, z))
+	if rng.randf() > chance:
 		return
 	add_rock(x, z, r, rng, biome)
 	if r > 2.5:
@@ -1267,6 +1472,8 @@ func region_boulder(job: Dictionary) -> void:
 			var sz := z + sin(a) * dist
 			var sr := r * rng.randf_range(0.3, 0.5)
 			if terrain.near_pool(sx, sz, 1.8) or near_obstacle(sx, sz, sr + 0.5):
+				continue
+			if biome == Main.DESERT and terrain.dune_hollow(sx, sz) < 0.3:
 				continue
 			add_rock(sx, sz, sr, rng, terrain.biome_at(sx, sz))
 
@@ -1409,6 +1616,8 @@ func region_pebbles(job: Dictionary, count: int) -> void:
 			continue
 		if terrain.biome_weights(x, z)[3] > 0.4:
 			continue   # no loose stones in the swamp: everything there is buried in muck
+		if terrain.biome_at(x, z) == Main.DESERT and rng.randf() > terrain.dune_hollow(x, z):
+			continue   # loose stones lie in the hollows between dunes, not out on the sand
 		var size := rng.randf_range(0.25, 1.0)
 		if rng.randf() < 0.1:
 			size *= 1.8
@@ -1462,6 +1671,60 @@ void fragment() {
 	ROUGHNESS = mix(1.0, 0.65, snow);
 }
 """
+
+# Desert pavement: in some of the flat hollows between dunes, the wind has blown the sand away and left a
+# tight layer of small stones, packed edge to edge, dark and polished by the blowing sand.
+const PAVEMENT_CHANCE := 0.35   # per desert region
+const PAVEMENT_STONES := 1300
+
+func region_pavement(job: Dictionary) -> void:
+	var rng: RandomNumberGenerator = job["rng"]
+	var key: Vector2i = job["key"]
+	var prng := RandomNumberGenerator.new()
+	prng.seed = hash(Vector3i(key.x, key.y, 3307))   # its own dice, so nothing else in the region changes
+	if prng.randf() > PAVEMENT_CHANCE:
+		return
+	var rect: Rect2 = m.stream.region_rect(key)
+	# Find the lowest, flattest spot of the region's desert.
+	var best := Vector2.INF
+	var best_h := 0.35
+	for k in 10:
+		var p := rect.position + Vector2(prng.randf(), prng.randf()) * rect.size
+		if terrain.biome_at(p.x, p.y) != Main.DESERT:
+			continue
+		var hh := terrain.dune_hollow(p.x, p.y)
+		if hh > best_h:
+			best_h = hh
+			best = p
+	if best == Vector2.INF or not inland(best.x, best.y) or terrain.near_pool(best.x, best.y, 3.0):
+		return
+	var buckets: Dictionary = job["pebbles"]
+	var radius := prng.randf_range(4.0, 7.0)
+	var lobe := prng.randf() * TAU
+	for i in PAVEMENT_STONES:
+		var a := prng.randf() * TAU
+		# An uneven patch, denser in the middle, thinning out at a ragged edge.
+		var edge := radius * (1.0 + 0.25 * sin(a * 3.0 + lobe) + 0.12 * sin(a * 7.0))
+		var d := sqrt(prng.randf()) * edge
+		var x := best.x + cos(a) * d
+		var z := best.y + sin(a) * d
+		if terrain.dune_hollow(x, z) < 0.25 or near_obstacle(x, z, 0.3):
+			continue
+		var size := prng.randf_range(0.22, 0.5) * (1.0 - 0.45 * d / edge)
+		var squash := Vector3(size, size * prng.randf_range(0.35, 0.55), size * prng.randf_range(0.75, 1.0))
+		var bs := Basis.from_euler(Vector3(prng.randf_range(-0.08, 0.08), prng.randf_range(0.0, TAU), prng.randf_range(-0.08, 0.08))) * Basis().scaled(squash)
+		var pos := Vector3(x, terrain.ground_height(x, z) - size * 0.18, z)
+		var k2 := m.stream.region_key(x, z)
+		if not buckets.has(k2):
+			buckets[k2] = {"xf": [], "tint": [], "pos": [], "bodies": []}
+		var b: Dictionary = buckets[k2]
+		b["xf"].append(Transform3D(bs, pos))
+		# Dark, varnished browns and near-blacks, a few paler ones among them.
+		# (instance colours go to the shader as they are, so these are already the dark linear values)
+		var g := prng.randf_range(0.03, 0.09) if prng.randf() < 0.8 else prng.randf_range(0.16, 0.28)
+		b["tint"].append(Color(g * 1.3, g * 0.95, g * 0.65, 0.0))
+		b["pos"].append(pos)
+		b["bodies"].append(null)
 
 func build_pebbles(job: Dictionary) -> void:
 	var buckets: Dictionary = job["pebbles"]
@@ -1737,6 +2000,7 @@ func region_glade(job: Dictionary, tries: int) -> void:
 
 const SOLID_BARREL := 7    # flora kinds that are solid (see the list of names in flora.gd)
 const SOLID_SAGUARO := 8
+const SOLID_BARREL_BLOOM := 28
 
 func build_flora(job: Dictionary) -> void:
 	var buckets: Dictionary = job["flora"]
@@ -1762,7 +2026,7 @@ func build_flora(job: Dictionary) -> void:
 			hidden.fill(0)
 			var entry := {"mm": mm, "pos": positions, "hidden": hidden, "rect": m.stream.region_rect(key), "species": species}
 			# Cacti are solid: the barrel cactus and the small saguaro get a body each (gone again if the ground under them is dug away).
-			if species == SOLID_BARREL or species == SOLID_SAGUARO:
+			if species == SOLID_BARREL or species == SOLID_SAGUARO or species == SOLID_BARREL_BLOOM:
 				var bodies := []
 				for i in xforms.size():
 					var xf: Transform3D = xforms[i]
@@ -1773,7 +2037,7 @@ func build_flora(job: Dictionary) -> void:
 					body.set_meta("climbable", true)
 					var cs := CollisionShape3D.new()
 					var cap := CapsuleShape3D.new()
-					if species == SOLID_BARREL:
+					if species != SOLID_SAGUARO:
 						cap.radius = 0.5 * sc
 						cap.height = 1.0 * sc
 						cs.position = Vector3(0, 0.45 * sc, 0)

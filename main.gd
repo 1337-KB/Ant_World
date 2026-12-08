@@ -275,6 +275,7 @@ var hiding: Hiding
 var sky_life: SkyLife
 var swamp_life: SwampLife   # leeches, duckweed, lily pads, bubbles and marsh lights in the swamp: see swamp_life.gd
 var tundra_life: TundraLife   # snow fleas (and frost and aurora): see tundra_life.gd
+var desert_bloom: DesertBloom   # flowers coming up after a sandstorm: see desert_bloom.gd
 var cold: Cold   # the tundra's cold: warmth, freezing, frost on the screen: see cold.gd
 var far_terrain: FarTerrain     # the coarse picture out to the horizon
 var mid_terrain: FarTerrain     # a finer picture of the middle distance, between the detailed ground and the horizon
@@ -424,6 +425,9 @@ func _ready() -> void:
 	tundra_life = TundraLife.new()
 	add_child(tundra_life)
 	tundra_life.setup(self)
+	desert_bloom = DesertBloom.new()
+	add_child(desert_bloom)
+	desert_bloom.setup(self)
 	cold = Cold.new()
 	add_child(cold)
 	cold.setup(self)

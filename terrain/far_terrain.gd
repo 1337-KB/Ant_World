@@ -70,6 +70,8 @@ var indices := PackedInt32Array()
 var colors_cache := {}
 var trees_node: MultiMeshInstance3D
 var bare_node: MultiMeshInstance3D
+var umbrella_node: MultiMeshInstance3D   # savanna stand-ins: flat-topped acacias
+var bottle_node: MultiMeshInstance3D     # and baobabs
 var mounds_node: MultiMeshInstance3D
 var marks_node: MultiMeshInstance3D
 
@@ -99,6 +101,16 @@ func _ready() -> void:
 	bare_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	bare_node.extra_cull_margin = 2000.0
 	add_child(bare_node)
+	umbrella_node = MultiMeshInstance3D.new()
+	umbrella_node.material_override = tree_mat
+	umbrella_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	umbrella_node.extra_cull_margin = 2000.0
+	add_child(umbrella_node)
+	bottle_node = MultiMeshInstance3D.new()
+	bottle_node.material_override = tree_mat
+	bottle_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bottle_node.extra_cull_margin = 2000.0
+	add_child(bottle_node)
 	var mound_mat := StandardMaterial3D.new()
 	mound_mat.albedo_color = Color(0.5, 0.35, 0.24)
 	mound_mat.roughness = 1.0
@@ -155,6 +167,53 @@ func tree_mesh() -> ArrayMesh:
 	# Three stacked skirts on a short trunk, about 1 unit wide and 1 unit tall, scaled per tree.
 	return lathe([Vector2(0.05, 0.0), Vector2(0.05, 0.12), Vector2(0.5, 0.12), Vector2(0.14, 0.45), Vector2(0.4, 0.4), Vector2(0.1, 0.72), Vector2(0.28, 0.66), Vector2(0.0, 1.0)], 7)
 
+# Savanna stand-ins. An acacia, in real units (scaled only a little per tree, and turned so no two look the same):
+# a leaning trunk forking into a few limbs, under a broad, flat, uneven canopy of several overlapping layers,
+# about 20 across and 15 tall, the size of the real ones up close.
+func umbrella_tree_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var fork := Vector3(1.0, 7.0, 0.3)
+	add_rod(st, Vector3.ZERO, fork, 0.55, 0.42)
+	var lobes := [Vector3(-3.5, 11.6, 1.5), Vector3(3.8, 12.2, -0.8), Vector3(0.4, 12.6, -3.6), Vector3(1.2, 11.9, 4.0), Vector3(-1.2, 12.9, -0.5)]
+	var sizes := [Vector3(5.2, 1.2, 4.6), Vector3(5.8, 1.3, 5.0), Vector3(4.6, 1.1, 4.2), Vector3(4.4, 1.0, 4.0), Vector3(5.0, 1.3, 5.0)]
+	for i in lobes.size():
+		var c: Vector3 = lobes[i]
+		add_rod(st, fork, Vector3(c.x * 0.7, c.y - 0.8, c.z * 0.7), 0.32, 0.18)
+		var sm := SphereMesh.new()
+		sm.radius = 1.0
+		sm.height = 2.0
+		sm.radial_segments = 10
+		sm.rings = 5
+		st.append_from(sm, 0, Transform3D(Basis.from_scale(sizes[i]), c))
+	return st.commit()
+
+# A tapered rod from a to b, for the stand-ins' trunks and limbs.
+func add_rod(st: SurfaceTool, a: Vector3, b: Vector3, ra: float, rb: float) -> void:
+	var cm := CylinderMesh.new()
+	cm.top_radius = rb
+	cm.bottom_radius = ra
+	cm.height = a.distance_to(b)
+	cm.radial_segments = 6
+	cm.rings = 1
+	var dir := (b - a).normalized()
+	var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
+	st.append_from(cm, 0, Transform3D(Basis(q), (a + b) * 0.5))
+
+# And a baobab: a fat bottle of a trunk with a small, low, spreading crown.
+func bottle_tree_mesh() -> ArrayMesh:
+	return lathe([Vector2(3.6, 0.0), Vector2(4.2, 2.5), Vector2(3.6, 8.0), Vector2(2.3, 13.0), Vector2(5.5, 15.0), Vector2(6.0, 17.0), Vector2(3.5, 18.6), Vector2(0.0, 19.0)], 10)   # about 19 tall, in real units
+
+# The stand-in shape for a tree here: 0 the usual pointed one, 1 a flat-topped acacia, 2 a baobab.
+func tree_shape(biome: int, x: float, z: float) -> int:
+	if biome != 5:
+		return 0
+	if woodland_fn.is_valid():
+		var name := str(woodland_fn.call(x, z, biome))
+		if name == "Baobab stand":
+			return 2
+	return 1
+
 func bare_tree_mesh() -> ArrayMesh:
 	# A thin trunk with a faint, sparse spray of branches, no leaves.
 	return lathe([Vector2(0.045, 0.0), Vector2(0.03, 0.5), Vector2(0.0, 1.0), Vector2(0.0, 0.5), Vector2(0.3, 0.74), Vector2(0.0, 0.62), Vector2(0.2, 0.9), Vector2(0.0, 0.8)], 4)
@@ -177,7 +236,7 @@ func set_handover(d: float) -> void:
 		center = Vector2(INF, INF)
 
 # How common stand-in trees are in each biome, against the forest (1).
-const BIOME_TREES := [1.0, 0.0, 0.9, 0.6, 0.8, 0.3, 0.25]
+const BIOME_TREES := [1.0, 0.0, 0.9, 0.6, 0.8, 0.12, 0.25]   # the savanna: scattered trees, open grass between
 
 # Stand-in colours by kind of woodland, so a birch grove, a maple wood or a cherry grove reads from afar.
 const WOODLAND_COLOR := {
@@ -268,7 +327,7 @@ func update(pos: Vector2) -> void:
 					if float(hh & 255) / 255.0 < chance:
 						var tc := tree_color(biome, hh, x, z)
 						if tc.a > 0.0:
-							(job["trees"] as Array).append([x + float((hh >> 8) & 15) - 7.5, hs[i] + sink, z + float((hh >> 12) & 15) - 7.5, 0.8 + 0.6 * float((hh >> 24) & 255) / 255.0, tc])
+							(job["trees"] as Array).append([x + float((hh >> 8) & 15) - 7.5, hs[i] + sink, z + float((hh >> 12) & 15) - 7.5, 0.8 + 0.6 * float((hh >> 24) & 255) / 255.0, tc, tree_shape(biome, x, z)])
 		job["row"] = r + 1
 		if (Time.get_ticks_usec() - start) / 1000.0 > SLICE_MS:
 			job["h"] = hs      # store the work so far; the arrays above are copies
@@ -307,6 +366,24 @@ func finish(cen: Vector2, hs: PackedFloat32Array, cs: PackedColorArray, ws: Pack
 	build_props(cen, job["trees"])
 	job = {}
 
+# Stand-ins built in real units (the savanna's): scaled evenly, a little, and each turned its own way.
+func make_real_trees(list: Array, mesh: ArrayMesh, k: float) -> MultiMesh:
+	var tm := MultiMesh.new()
+	tm.transform_format = MultiMesh.TRANSFORM_3D
+	tm.use_colors = true
+	tm.mesh = mesh
+	tm.instance_count = list.size()
+	for i in list.size():
+		var t: Array = list[i]
+		var sc: float = lerpf(0.8, 1.15, (float(t[3]) - 0.8) / 0.6) * k
+		var yaw := fposmod(float(t[0]) * 0.37 + float(t[2]) * 0.71, TAU)
+		var wide := 0.9 + 0.25 * fposmod(float(t[0]) * 1.3 + float(t[2]) * 0.2, 1.0)
+		tm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc * wide, sc, sc * wide)), Vector3(t[0], t[1] - 0.5, t[2])))
+		var c: Color = t[4]
+		c.a = 1.0
+		tm.set_instance_color(i, c)
+	return tm
+
 func make_trees(list: Array, mesh: ArrayMesh) -> MultiMesh:
 	var tm := MultiMesh.new()
 	tm.transform_format = MultiMesh.TRANSFORM_3D
@@ -326,14 +403,22 @@ func make_trees(list: Array, mesh: ArrayMesh) -> MultiMesh:
 func build_props(cen: Vector2, trees: Array) -> void:
 	var leafy := []
 	var bare := []
+	var umbrellas := []
+	var bottles := []
 	for t in trees:
 		var tc: Color = t[4]
 		if tc.a < 0.9:
 			bare.append(t)
+		elif int(t[5]) == 1:
+			umbrellas.append(t)
+		elif int(t[5]) == 2:
+			bottles.append(t)
 		else:
 			leafy.append(t)
 	trees_node.multimesh = make_trees(leafy, tree_mesh())
 	bare_node.multimesh = make_trees(bare, bare_tree_mesh())
+	umbrella_node.multimesh = make_real_trees(umbrellas, umbrella_tree_mesh(), 1.0)
+	bottle_node.multimesh = make_real_trees(bottles, bottle_tree_mesh(), 1.0)
 
 	var ms := []
 	if mounds_fn.is_valid() and draw_mounds:

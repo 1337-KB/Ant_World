@@ -173,24 +173,47 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		rough = 0.88;
 		strength = 1.3;
 	} else if (id == 5) {
-		// Sand: fine grain and the odd glint.
-		// Wide dune swells give the far slopes shape: warm and bright on one side, cooler and darker on the other.
+		// Sand: fine grain and the odd glint, never the same twice. Big slow zones decide everything else:
+		// which way the wind ripples run here (and whether there are any: some stretches are smooth and
+		// wind-polished), how coarse the grain is, and a faint shift of colour from golden to paler or pinker
+		// sand. The ripples wander and fork (their lines are warped by noise), and the fine grain is sampled on
+		// a grid turned to a different angle in each zone at odd scales, so no rows or repeats line up.
+		float zone = tri_grain(wp * 0.0055 + vec3(17.0, 0.0, 5.0), w);
+		float zone2 = tri_grain(wp * 0.017 + vec3(2.0, 0.0, 31.0), w);
+		float zone3 = tri_grain(wp * 0.031 + vec3(9.0, 0.0, 13.0), w);
+		float ang = (zone - 0.5) * 5.0 + (zone3 - 0.5) * 1.2;
+		mat2 rot = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang)));
+		vec2 q = rot * wp.xz;
+		vec3 wq = vec3(q.x, wp.y, q.y);
+		// Dune swells give the far slopes shape: warm and bright on one side, cooler and darker on the other.
 		float swell = tri_grain(wp * 0.012, w);
 		float swell2 = tri_grain(wp * 0.04 + vec3(3.0, 0.0, 9.0), w);
-		float rip = tri_grain(vec3(wp.x * 0.1 + wp.z * 0.04, wp.y * 0.1, wp.z * 0.45 - wp.x * 0.1), w);   // long wind ripples
-		float rip_line = smoothstep(0.55, 0.9, 1.0 - abs(rip * 2.0 - 1.0));
-		base *= mix(vec3(0.9, 0.86, 0.86), vec3(1.05, 1.0, 0.93), smoothstep(0.25, 0.75, swell * 0.7 + swell2 * 0.3));
-		// Crumbly dry ground: grain at three sizes, tiny pits, and a scatter of small pebbles, like packed dust.
-		float f1 = tri_grain(wp * 5.0, w);
-		float f2 = tri_grain(wp * 13.0, w);
-		float f3 = tri_grain(wp * 29.0, w);
-		float crumb = f1 * 0.4 + f2 * 0.35 + f3 * 0.25;
-		float pit = 1.0 - smoothstep(0.04, 0.2, tri_cells(wp * 2.2, w));
-		float peb = smoothstep(0.3, 0.45, tri_cells(wp * 4.5, w)) * step(0.7, f1);
-		base = mix(base, base * vec3(0.9, 0.86, 0.8), pit * 0.6);                    // pits are darker and a little browner
+		// Wind ripples: crests across the wind, bending and forking, strong in some zones and gone in others.
+		float warp = tri_grain(wq * 0.06 + vec3(5.0, 0.0, 1.0), w) * 7.0 + tri_grain(wq * 0.23, w) * 1.2;
+		float rip = texture(grain, vec2(q.x * 0.02 + warp * 0.01, q.y * 0.13 + warp * 0.12)).r;
+		float rip_amt = smoothstep(0.35, 0.65, zone2) * (0.6 + 0.4 * zone3);
+		float rip_line = smoothstep(0.55, 0.9, 1.0 - abs(rip * 2.0 - 1.0)) * rip_amt;
+		float trough = smoothstep(0.62, 0.95, abs(rip * 2.0 - 1.0)) * rip_amt;   // darker heavy grains settle in the troughs
+		vec3 golden = vec3(1.06, 0.98, 0.86);
+		vec3 pale = vec3(1.02, 1.0, 0.96);
+		vec3 pink = vec3(1.05, 0.94, 0.9);
+		vec3 hue = mix(mix(golden, pale, smoothstep(0.3, 0.7, zone3)), pink, smoothstep(0.55, 0.8, zone) * 0.6);
+		hue *= 0.94 + 0.12 * tri_grain(wp * 0.09 + vec3(7.0, 0.0, 3.0), w);   // soft mottling a few units across
+		base *= hue * mix(vec3(0.92, 0.88, 0.88), vec3(1.04, 1.0, 0.95), smoothstep(0.25, 0.75, swell * 0.7 + swell2 * 0.3));
+		base = mix(base, base * vec3(0.84, 0.8, 0.76), trough * 0.5);
+		// Grain at three odd sizes on the turned grid; coarse in some zones, fine and smooth in others.
+		float coarse = smoothstep(0.45, 0.72, zone3 * 0.6 + (1.0 - zone2) * 0.4);   // coarse where the ripples are weak
+		float f1 = tri_grain(wq * 4.7 + vec3(0.3, 0.0, 7.1), w);
+		float f2 = tri_grain(wq * 12.3 + vec3(5.2, 0.0, 1.9), w);
+		float f3 = tri_grain(wp * 27.1 + vec3(1.7, 0.0, 3.3), w);
+		float crumb = f1 * 0.45 + f2 * 0.35 + f3 * 0.2;
+		float pit = (1.0 - smoothstep(0.04, 0.2, tri_cells(wq * 2.05 + vec3(3.0, 0.0, 0.0), w))) * coarse;
+		float peb = smoothstep(0.3, 0.45, tri_cells(wq * 4.3, w)) * step(0.72, f1) * (0.3 + 0.7 * coarse);
+		base = mix(base, base * vec3(0.9, 0.86, 0.8), pit * 0.5);                    // pits are darker and a little browner
 		base = mix(base, base * vec3(1.08, 1.05, 1.0) + vec3(0.02), peb * 0.5);   // pebbles are paler
-		k = 0.84 + 0.1 * g3 + 0.25 * (g1 - 0.5) + 0.16 * (swell - 0.5) - 0.05 * rip_line + 0.34 * (crumb - 0.5) - 0.12 * pit;   // faint damp and dry patches
-		h = g2 * 0.2 + crumb * 0.7 - pit * 0.4 + peb * 0.3 + swell * 1.2 + swell2 * 0.5 + rip_line * 0.12;
+		float grit = mix(0.05, 0.27, coarse);   // smooth, wind-polished sand has hardly any
+		k = 0.84 + 0.08 * g3 + 0.2 * (g1 - 0.5) + 0.16 * (swell - 0.5) - 0.07 * rip_line + grit * (crumb - 0.5) - 0.1 * pit;
+		h = g2 * 0.15 + crumb * mix(0.08, 0.7, coarse) - pit * 0.4 + peb * 0.3 + swell * 1.2 + swell2 * 0.5 + rip_line * 0.6 - trough * 0.15;
 		spec = 0.12 + 0.3 * step(0.9, g3);
 		rough = 0.95;
 		strength = 0.85;

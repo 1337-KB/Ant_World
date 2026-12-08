@@ -89,6 +89,7 @@ const PLANT_NOTES := {
 	6: "A tall reed with a brown velvet head. Grows in wet ground and swamp water.",
 	7: "Squat, ribbed and covered in spines. Solid: you climb over it, not through it.",
 	8: "A tall cactus with upturned arms. Solid, like the barrel cactus.",
+	28: "A barrel cactus in bloom, crowned with a ring of yellow and orange cup flowers.",
 	9: "A low desert flower that opens bright in the heat.",
 	10: "Soft green cushions on damp ground and stones.",
 	11: "Tight rosettes with small white flowers, hugging cold rocky ground.",
@@ -142,7 +143,7 @@ static func plant_list() -> Array:
 			_:
 				e["gives"] = "2 seeds when pulled up"
 				e["grows"] = "About a minute from a seed"
-		if id == 7 or id == 8:
+		if id == 7 or id == 8 or id == 28:
 			e["grows"] += ". Solid once grown"
 		e["use"] = "Press Shift+T to take out your seeds, pick this one, then left click to plant it. Right click pulls up one you planted and gives the seed back."
 		if id == 27:

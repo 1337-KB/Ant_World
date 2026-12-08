@@ -221,6 +221,22 @@ func character(x: float, z: float) -> Vector3:
 		return Vector3.ZERO
 	return Vector3(char_a.get_noise_2d(x, z), char_b.get_noise_2d(x, z), char_c.get_noise_2d(x, z)) * clampf(v * 1.8, 0.0, 1.0) * 1.8
 
+# The dune pattern at (x, z): -1 down in the hollow between dunes, 1 on a crest.
+func dune_shape(x: float, z: float, bb := INF, vv := INF) -> float:
+	if bb == INF:
+		bb = clampf(character(x, z).y, -1.0, 1.0)
+		vv = variety(x, z)
+	var dune := sin(x * 0.11 + 1.7 * sin(z * 0.06)) * cos(z * 0.08 + 1.3 * sin(x * 0.05))
+	var rx := x * 0.5 - z * 0.866
+	var rz := x * 0.866 + z * 0.5
+	var dune2 := sin(rx * 0.065 + 1.4 * sin(rz * 0.04)) * cos(rz * 0.05 + 1.1 * sin(rx * 0.03))
+	return lerpf(dune, dune2, clampf(0.5 + 0.6 * bb, 0.0, 1.0) * vv)
+
+# How far down in a hollow between dunes (x, z) is: 1 in the flat bottom, 0 on the slopes and crests.
+# Out in a real dune sea the rock shows only there, where the sand has blown away to the hard ground beneath.
+func dune_hollow(x: float, z: float) -> float:
+	return 1.0 - smoothstep(-0.55, -0.1, dune_shape(x, z))
+
 # The hills before pools are carved into them, shaped further by the biome.
 func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
 	var n := noise.get_noise_2d(x, z)
@@ -237,11 +253,7 @@ func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array(
 		return h
 	# Desert: rolling dunes. Two dune patterns, one running the other way with a longer swell, mixed in
 	# different amounts from place to place; the dunes are low ripples in some deserts and tall in others.
-	var dune := sin(x * 0.11 + 1.7 * sin(z * 0.06)) * cos(z * 0.08 + 1.3 * sin(x * 0.05))
-	var rx := x * 0.5 - z * 0.866
-	var rz := x * 0.866 + z * 0.5
-	var dune2 := sin(rx * 0.065 + 1.4 * sin(rz * 0.04)) * cos(rz * 0.05 + 1.1 * sin(rx * 0.03))
-	dune = lerpf(dune, dune2, clampf(0.5 + 0.6 * bb, 0.0, 1.0) * vv)
+	var dune := dune_shape(x, z, bb, vv)
 	h += w[0] * (dune * 4.0 * (1.0 + 0.7 * a) + 1.0)
 	# Highlands: raised ridges with steep sides; jagged and tall in some places, low and rolling in others.
 	var ridge := 1.0 - 2.0 * absf(ridge_noise.get_noise_2d(x, z))
@@ -399,6 +411,10 @@ func stand_weight(x: float, z: float) -> float:
 # spawn. Changes over a couple of hundred units, so within one woodland you walk through thickets, thin
 # patches and back again.
 func stand_density(x: float, z: float) -> float:
+	var dry := 1.0 - ARID_THIN * smoothstep(0.02, 0.22, aridity(x, z))
+	return woods_density(x, z) * dry
+
+func woods_density(x: float, z: float) -> float:
 	var v := stand_weight(x, z)
 	if v <= 0.0:
 		return 1.0
@@ -409,6 +425,50 @@ func stand_density(x: float, z: float) -> float:
 	else:
 		d = 1.0 - smoothstep(0.1, 0.65, -s) * 0.85
 	return lerpf(1.0, d, v)
+
+# Woods thin out toward the desert: the land beside the dunes is dry, so the pines on the highlands (and the
+# trees of any other biome) give way to bare slopes over several hundred units, instead of a dense conifer
+# forest standing right at the edge of the sand. aridity() is how much desert lies around a spot (0..1): the
+# share of desert among points out to ARID_REACH, read off a coarse grid and blended between its corners so it
+# changes smoothly. The desert itself is not thinned (its Joshua trees and palms keep their own density).
+# stand_density() carries it, so the real trees, the undergrowth and the far stand-ins all agree.
+const ARID_THIN := 0.96
+const ARID_CELL := 160.0
+const ARID_REACH := 1000.0
+var arid_cache := {}
+
+func aridity(x: float, z: float) -> float:
+	if biome_at(x, z) == Main.DESERT:
+		return 0.0
+	var gx := x / ARID_CELL
+	var gz := z / ARID_CELL
+	var ix := floori(gx)
+	var iz := floori(gz)
+	var fx := gx - float(ix)
+	var fz := gz - float(iz)
+	var a := lerpf(arid_corner(ix, iz), arid_corner(ix + 1, iz), fx)
+	var b := lerpf(arid_corner(ix, iz + 1), arid_corner(ix + 1, iz + 1), fx)
+	return lerpf(a, b, fz)
+
+func arid_corner(ix: int, iz: int) -> float:
+	var key := Vector2i(ix, iz)
+	if arid_cache.has(key):
+		return arid_cache[key]
+	var c := Vector2(float(ix), float(iz)) * ARID_CELL
+	var hits := 0.0
+	var total := 0.0
+	for ring in [0.0, ARID_REACH * 0.25, ARID_REACH * 0.55, ARID_REACH]:
+		var count := 1 if ring == 0.0 else 8
+		var wgt := 1.0 - 0.5 * float(ring) / ARID_REACH   # nearer desert counts more
+		for k in count:
+			var a := TAU * (float(k) + 0.5 * float(ring > ARID_REACH * 0.5)) / float(count)
+			var q := c + Vector2(cos(a), sin(a)) * float(ring)
+			total += wgt
+			if biome_at(q.x, q.y) == Main.DESERT:
+				hits += wgt
+	var v := hits / total
+	arid_cache[key] = v
+	return v
 
 # How far inside the world's edge a spot is. 0 at the very edge.
 func edge_dist(x: float, z: float) -> float:

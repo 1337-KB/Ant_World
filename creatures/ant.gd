@@ -136,6 +136,7 @@ var trail_boost := 1.0         # set by your pheromone trail: walking a trail is
 const MOMENTUM_MAX := 12.0      # most extra speed you can carry
 const MOMENTUM_DECAY := 4.0     # extra speed lost per second while you keep running forward
 const MOMENTUM_STOP := 12.0     # ...and while you are not pressing forward (a short skid)
+const MOMENTUM_EASE := 4.0      # below this much extra speed the loss tapers off, so you ease down into your run
 const LAND_KEEP := 0.9          # share of your air speed kept when you land
 const HOP_BONUS := 1.5          # extra speed for each sprint-jump, while you have less than HOP_CAP
 const HOP_CAP := 6.0
@@ -607,9 +608,9 @@ func _physics_process(delta: float) -> void:
 		if dir != Vector3.ZERO and forward:
 			mom_dir = dir
 			momentum += (maxf(0.0, -dir.y) * SLOPE_GAIN - maxf(0.0, dir.y) * SLOPE_LOSS) * delta   # downhill speeds you up, uphill slows you
-			momentum = clampf(momentum - MOMENTUM_DECAY * delta, 0.0, MOMENTUM_MAX)
+			momentum = clampf(momentum - MOMENTUM_DECAY * momentum_taper() * delta, 0.0, MOMENTUM_MAX)
 		else:
-			momentum = maxf(0.0, momentum - MOMENTUM_STOP * delta)
+			momentum = maxf(0.0, momentum - MOMENTUM_STOP * momentum_taper() * delta)
 		var move := dir * speed
 		if momentum > 0.0:
 			if forward:
@@ -653,6 +654,11 @@ func _physics_process(delta: float) -> void:
 
 	if global_position.y < -120.0:
 		respawn()
+
+# How much of the full speed loss applies now: all of it while you are fast, tapering off as the extra speed
+# runs out (never below a small share, so it still ends), so landing from a fling settles into a run smoothly.
+func momentum_taper() -> float:
+	return lerpf(0.2, 1.0, smoothstep(0.0, MOMENTUM_EASE, momentum))
 
 # A boss erupting under you throws you into the air.
 func knock_up(power: float) -> void:

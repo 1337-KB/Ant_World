@@ -13,7 +13,7 @@ const NAMES := [
 	"barrel cactus", "saguaro", "desert bloom", "moss", "saxifrage",
 	"fly agaric", "porcini", "parasol", "mushroom cluster", "chanterelle", "glow mushroom",
 	"fern", "clover", "bush", "dry shrub", "dandelion", "leaf litter", "twigs", "acorn", "snow tussock",
-	"hedge bush",
+	"hedge bush", "flowering barrel cactus",
 ]
 const GLOW := 17   # this kind glows in the dark
 
@@ -25,11 +25,11 @@ const WEIGHTS := [
 	[2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0],   # lupine
 	[2.0, 0.0, 1.0, 0.0, 0.2, 2.0, 4.0],   # buttercup
 	[1.0, 0.0, 0.5, 0.0, 0.2, 2.0, 2.5],   # pink bloom
-	[0.0, 1.5, 0.0, 0.0, 0.0, 3.0, 0.5],   # red hot poker
+	[0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.5],   # red hot poker (a grassland flower: none in the desert)
 	[0.2, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0],   # cattail
-	[0.0, 3.0, 0.0, 0.0, 0.0, 0.3, 0.0],   # barrel cactus
+	[0.0, 2.2, 0.0, 0.0, 0.0, 0.3, 0.0],   # barrel cactus
 	[0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # saguaro
-	[0.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0],   # desert bloom
+	[0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],   # desert bloom (desert marigold): an occasional find, not a carpet
 	[1.5, 0.0, 1.5, 0.5, 4.0, 0.0, 0.0],   # moss
 	[0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0],   # saxifrage
 	[3.0, 0.0, 2.5, 0.0, 0.5, 0.0, 0.0],   # fly agaric
@@ -48,6 +48,7 @@ const WEIGHTS := [
 	[1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],   # acorn
 	[0.0, 0.0, 1.5, 6.0, 0.0, 0.0, 0.0],   # snow tussock
 	[3.0, 0.0, 1.5, 0.0, 1.5, 0.8, 0.8],   # hedge bush
+	[0.0, 0.8, 0.0, 0.0, 0.0, 0.1, 0.0],   # flowering barrel cactus
 ]
 
 # Patch size: how many grow together, and how far they spread (units).
@@ -57,6 +58,7 @@ const PATCH := [
 	[1, 4, 1.4], [1, 3, 1.4], [1, 3, 1.8], [1, 2, 1.0], [1, 4, 1.4], [1, 3, 1.2],
 	[1, 4, 2.0], [4, 12, 2.2], [1, 3, 2.6], [1, 3, 3.0], [2, 6, 2.2], [3, 9, 2.6], [2, 6, 2.4], [1, 3, 1.6], [3, 8, 2.0],
 	[1, 3, 3.5],
+	[1, 2, 3.0],
 ]
 
 static var meshes := {}
@@ -427,8 +429,10 @@ static func build(id: int) -> ArrayMesh:
 			for lf in 4:
 				var la := float(lf) * 1.6 + 0.3
 				petal(b, Vector3(0, 0.1, 0), Vector3(cos(la), 0, sin(la)), 2.0 - 0.2 * float(lf), 0.14, 0.9, 0.5, Color(0.22, 0.45, 0.14), Color(0.36, 0.58, 0.22))
-		7:   # barrel cactus: ribbed, with thorns and a flower (cactus_maker.gd)
+		7:   # barrel cactus: ribbed, with thorns (cactus_maker.gd)
 			CactusMaker.fill_small(b, 0)
+		28:  # flowering barrel cactus: the same, crowned with a ring of cup flowers
+			CactusMaker.fill_small(b, 2)
 		8:   # small saguaro: ribbed, two arms, thorns
 			CactusMaker.fill_small(b, 1)
 		9:   # desert bloom: a rosette of grey-green leaves with yellow daisy-like flowers on slim stems

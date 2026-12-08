@@ -159,6 +159,8 @@ func respawn_creature(home: Vector3, kind: String) -> void:
 			spawn_centipede(home)
 		"woolly_bear":
 			spawn_tundra(WoollyBear.new(), home)
+		"dung_beetle":
+			spawn_tundra(DungBeetle.new(), home)
 		"dragonfly":
 			spawn_dragonfly(home)
 		"fish":
@@ -200,7 +202,8 @@ func spawn_centipede(pos: Vector3, vary := true) -> Creature:
 	c.set_active(m.atmos.night_creatures)
 	return c
 
-# The tundra's own animal: the woolly bear caterpillar (woolly_bear.gd).
+# Animals that keep to one biome: the tundra's woolly bear caterpillar (woolly_bear.gd) and the savanna's
+# dung beetle (dung_beetle.gd).
 func spawn_tundra(c: Crawler, pos: Vector3) -> Crawler:
 	c.ant = m.ant
 	c.queen_getter = func(): return m.queen
@@ -251,6 +254,8 @@ func _on_creature_died(c: Creature) -> void:
 		m.get_tree().create_timer(Main.BEETLE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "beetle"))
 	elif c is Centipede:
 		m.get_tree().create_timer(Main.CENTIPEDE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "centipede"))
+	elif c is DungBeetle:
+		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "dung_beetle"))
 	elif c is WoollyBear:
 		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "woolly_bear"))
 	elif c is Dragonfly:

@@ -56,11 +56,36 @@ func build_spots() -> void:
 				nearest[b] = p
 	for b in counts:
 		print("[biome] %s: %.1f%% of the scanned area" % [Main.BIOME_NAMES[b], 100.0 * float(counts[b]) / float(total)])
+	# A biome that is not within that area (the desert can be 6000 units out): a coarser search over the whole world.
+	for ix in range(-99, 100):
+		for iz in range(-99, 100):
+			var p := Vector2(float(ix), float(iz)) * 120.0
+			var b := m.terrain.biome_at(p.x, p.y)
+			if b != Main.FOREST and not counts.has(b) and (not nearest.has(b) or p.length() < (nearest[b] as Vector2).length()):
+				nearest[b] = p
 	for b in nearest:
 		spots.append({"name": "Nearest " + String(Main.BIOME_NAMES[b]), "xz": nearest[b]})
 	var hills := nearest_hill()
 	if hills != Vector2.ZERO:   # always true unless there is no plains at all
 		spots.append({"name": "Nearest grass hill (top)", "xz": hills})
+	for kind in [["skull", "bleached skull"], ["can", "rusty tin can"]]:
+		var site := DesertLandmarks.find_nearest(m.content, kind[0], Main.STORAGE_XZ)
+		if not site.is_empty():
+			spots.append({"name": "Nearest " + kind[1], "xz": DesertLandmarks.viewpoint(site)})
+		else:
+			print("[desert] no %s found in the world" % kind[1])
+	for kind in [["acacia", "weaver tree (acacia)"], ["baobab", "great baobab"]]:
+		var site := SavannaLandmarks.find_nearest(m.content, kind[0], Main.STORAGE_XZ)
+		if not site.is_empty():
+			spots.append({"name": "Nearest " + kind[1], "xz": SavannaLandmarks.viewpoint(site)})
+		else:
+			print("[savanna] no %s found in the world" % kind[1])
+	for kind in [["hollow_log", "hollow log (forest)"], ["antler", "shed antler (tundra)"]]:
+		var site := RareFinds.find_nearest(m.content, kind[0], Main.STORAGE_XZ)
+		if not site.is_empty():
+			spots.append({"name": "Nearest " + kind[1], "xz": RareFinds.viewpoint(site)})
+		else:
+			print("[rare] no %s found in the world" % kind[1])
 	spots.append({"name": "River edge", "xz": Vector2(float(Main.HALF - Main.RIVER_WIDTH - 6), 0.0)})
 	spots.append({"name": "Chunk corner far away", "xz": Vector2(640.0, 640.0)})
 
