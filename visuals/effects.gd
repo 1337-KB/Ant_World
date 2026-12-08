@@ -153,9 +153,10 @@ static func make(amount: int, life: float, size: float, additive: bool, colors: 
 # Puts a finished one-shot emitter in the world and removes it when it has run its course.
 static func fire_once(parent: Node, pos: Vector3, p: CPUParticles3D, linger: float) -> void:
 	p.one_shot = true
-	p.emitting = true
+	p.emitting = false
 	parent.add_child(p)
 	p.global_position = pos
+	p.emitting = true   # only once it is in place, or the burst can fire at the world's origin
 	parent.get_tree().create_timer(linger).timeout.connect(p.queue_free)
 
 # A rolling cloud of dust, in torn wisps. scale 1.0 is a footstep-sized cloud; a boss slam uses 2 or 3.
@@ -208,25 +209,49 @@ static func impact(parent: Node, pos: Vector3, power: float = 1.0, color: Color 
 	dust(parent, pos + Vector3(0, 0.2, 0), power, color.lightened(0.15))
 	debris(parent, pos + Vector3(0, 0.3, 0), color, int(10.0 * power) + 4, power)
 
-# A ring of dust thrown outward across the ground, for a slam that hits a wide area.
-static func shockwave(parent: Node, pos: Vector3, radius: float) -> void:
-	var c0 := Color(0.6, 0.52, 0.42, 0.0)
-	var c1 := Color(0.6, 0.52, 0.42, 0.5)
-	var c2 := Color(0.65, 0.57, 0.47, 0.0)
-	var p := make(int(clampf(radius * 7.0, 20.0, 90.0)), 1.3, 1.6, false, [c0, c1, c2], [0.5, 1.0, 1.4])
-	p.explosiveness = 1.0
+# A ring of dust thrown outward across the ground, for a slam that hits a wide area (a boss
+# erupting from the ground, a sweep, a stomp). Torn, lit wisps like dust() (not round puffs) that
+# roll outward low along the ground and spread as they slow, with a lighter haze kicked up behind.
+static func shockwave(parent: Node, pos: Vector3, radius: float, color: Color = Color(0.6, 0.52, 0.42)) -> void:
+	var c0 := Color(color.r, color.g, color.b, 0.0)
+	var c1 := Color(color.r, color.g, color.b, 0.6)
+	var c2 := Color(color.r * 1.08, color.g * 1.08, color.b * 1.08, 0.0)
+	# The rolling front: low, wide wisps pushed out from the middle.
+	var p := make(int(clampf(radius * 6.0, 18.0, 70.0)), 1.7, 1.9, false, [c0, c1, c2], [0.45, 1.0, 1.7])
+	(p.mesh as QuadMesh).size = Vector2(2.4, 1.5)
+	(p.mesh as QuadMesh).material = wisp_material(Color(1, 1, 1, 1), 1.6, 0.06, 0.4, Vector2(0.15, 0.9))
+	p.explosiveness = 0.95
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
 	p.emission_ring_axis = Vector3.UP
-	p.emission_ring_radius = radius * 0.85
-	p.emission_ring_inner_radius = radius * 0.6
+	p.emission_ring_radius = radius * 0.7
+	p.emission_ring_inner_radius = radius * 0.35
 	p.emission_ring_height = 0.2
 	p.direction = Vector3.UP
-	p.spread = 35.0
-	p.initial_velocity_min = 0.6
-	p.initial_velocity_max = 2.0
-	p.gravity = Vector3(0, 0.1, 0)
-	fire_once(parent, pos + Vector3(0, 0.3, 0), p, 2.0)
-	debris(parent, pos + Vector3(0, 0.3, 0), Color(0.45, 0.4, 0.34), 16, 1.2)
+	p.spread = 20.0
+	p.initial_velocity_min = 0.3
+	p.initial_velocity_max = 1.1
+	p.radial_accel_min = 2.5
+	p.radial_accel_max = 5.0
+	p.damping_min = 1.2
+	p.damping_max = 2.2
+	p.gravity = Vector3(0, -0.2, 0)
+	fire_once(parent, pos + Vector3(0, 0.45, 0), p, 2.4)
+	# A thinner haze thrown higher from the middle, where the ground broke.
+	var h := make(int(clampf(radius * 2.5, 8.0, 26.0)), 2.0, 1.6, false,
+		[c0, Color(color.r, color.g, color.b, 0.35), c2], [0.4, 1.0, 1.8])
+	(h.mesh as QuadMesh).material = wisp_material(Color(1, 1, 1, 1), 1.0, 0.05, 0.4, Vector2(0.15, 0.9))
+	h.explosiveness = 0.8
+	h.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	h.emission_sphere_radius = radius * 0.3
+	h.direction = Vector3.UP
+	h.spread = 40.0
+	h.initial_velocity_min = 1.0
+	h.initial_velocity_max = 3.0
+	h.damping_min = 1.5
+	h.damping_max = 2.5
+	h.gravity = Vector3(0, 0.15, 0)
+	fire_once(parent, pos + Vector3(0, 0.6, 0), h, 2.4)
+	debris(parent, pos + Vector3(0, 0.3, 0), color.darkened(0.25), 16, 1.2)
 
 # A quick puff where a creature is hit. Pale for most; pass the creature's blood or sap colour.
 static func hit_puff(parent: Node, pos: Vector3, color: Color = Color(0.9, 0.85, 0.7)) -> void:
@@ -250,31 +275,151 @@ static func death_puff(parent: Node, pos: Vector3, size: float = 1.0) -> void:
 	p.gravity = Vector3(0, -6.0, 0)
 	fire_once(parent, pos + Vector3(0, 0.3, 0), p, 1.2)
 
-# Acid hitting the ground: a hissing green splash.
+# Acid hitting the ground: a spatter of drops, then it fizzes.
 static func acid_splash(parent: Node, pos: Vector3) -> void:
-	var p := make(8, 0.5, 0.3, true, [Color(0.7, 1.0, 0.3, 0.9), Color(0.2, 0.8, 0.1, 0.0)], [1.0, 0.2])
-	p.explosiveness = 1.0
-	p.direction = Vector3.UP
-	p.spread = 70.0
-	p.initial_velocity_min = 1.5
-	p.initial_velocity_max = 4.0
-	p.gravity = Vector3(0, -9.0, 0)
-	fire_once(parent, pos + Vector3(0, 0.15, 0), p, 0.9)
+	var col := Color(0.86, 0.84, 0.52)
+	# A little spatter of drops thrown off where the jet lands.
+	var sp := CPUParticles3D.new()
+	sp.amount = 12
+	sp.lifetime = 0.5
+	sp.local_coords = false
+	sp.mesh = LiquidStream.drop_mesh(col, 0.04, 1.5)
+	sp.particle_flag_align_y = true
+	sp.color_ramp = ramp([Color(col.r, col.g, col.b, 0.75), Color(col.r, col.g, col.b, 0.0)])
+	sp.explosiveness = 1.0
+	sp.direction = Vector3.UP
+	sp.spread = 65.0
+	sp.initial_velocity_min = 1.5
+	sp.initial_velocity_max = 4.0
+	sp.gravity = Vector3(0, -9.8, 0)
+	sp.scale_amount_min = 0.5
+	sp.scale_amount_max = 1.6
+	fire_once(parent, pos + Vector3(0, 0.05, 0), sp, 0.8)
+	# It fizzes: tiny bubbles swell on the wet spot and pop.
+	var fz := CPUParticles3D.new()
+	fz.amount = 7
+	fz.lifetime = 0.55
+	fz.local_coords = false
+	fz.mesh = LiquidStream.drop_mesh(Color(0.95, 0.94, 0.8), 0.035)
+	fz.color_ramp = ramp([Color(0.95, 0.94, 0.8, 0.0), Color(0.95, 0.94, 0.8, 0.7), Color(0.95, 0.94, 0.8, 0.0)])
+	fz.scale_amount_curve = curve([0.2, 1.0, 1.3, 0.0])
+	fz.explosiveness = 0.5
+	fz.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	fz.emission_sphere_radius = 0.28
+	fz.direction = Vector3.UP
+	fz.spread = 20.0
+	fz.initial_velocity_min = 0.05
+	fz.initial_velocity_max = 0.25
+	fz.gravity = Vector3.ZERO
+	fire_once(parent, pos + Vector3(0, 0.03, 0), fz, 0.9)
 
-# Water hitting something: a bright spray of drops and a little mist.
+# The Elder Centipede's acid glob bursting on the ground: a crown of thick drops flung up and out,
+# a quick sickly puff, and a few bubbles where it hit.
+static func poison_splash(parent: Node, pos: Vector3) -> void:
+	var col := Color(0.46, 0.56, 0.14)
+	var sp := CPUParticles3D.new()
+	sp.amount = 30
+	sp.lifetime = 0.75
+	sp.local_coords = false
+	sp.mesh = LiquidStream.drop_mesh(col, 0.07, 1.6)
+	sp.particle_flag_align_y = true
+	sp.color_ramp = ramp([Color(col.r, col.g, col.b, 0.9), Color(col.r, col.g, col.b, 0.7), Color(col.r, col.g, col.b, 0.0)])
+	sp.explosiveness = 1.0
+	sp.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	sp.emission_sphere_radius = 0.3
+	sp.direction = Vector3.UP
+	sp.spread = 70.0
+	sp.initial_velocity_min = 2.5
+	sp.initial_velocity_max = 6.5
+	sp.gravity = Vector3(0, -16.0, 0)
+	sp.scale_amount_min = 0.5
+	sp.scale_amount_max = 1.8
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fire_once(parent, pos + Vector3(0, 0.1, 0), sp, 1.0)
+	var c := Color(0.62, 0.72, 0.3)
+	var v := make(8, 1.2, 1.4, false, [Color(c.r, c.g, c.b, 0.0), Color(c.r, c.g, c.b, 0.3), Color(c.r, c.g, c.b, 0.0)], [0.4, 1.0, 1.7])
+	(v.mesh as QuadMesh).material = wisp_material(Color(1, 1, 1, 1), 1.0, 0.06, 0.3, Vector2(0.15, 0.9))
+	v.explosiveness = 0.9
+	v.spread = 60.0
+	v.direction = Vector3.UP
+	v.initial_velocity_min = 0.6
+	v.initial_velocity_max = 1.8
+	v.damping_min = 1.5
+	v.damping_max = 2.5
+	v.gravity = Vector3(0, 0.2, 0)
+	fire_once(parent, pos + Vector3(0, 0.4, 0), v, 1.6)
+
+# Water hitting something: a crown of drops flung up and out.
 static func water_splash(parent: Node, pos: Vector3) -> void:
-	var p := make(8, 0.5, 0.26, true, [Color(0.6, 0.85, 1.0, 0.85), Color(0.3, 0.6, 1.0, 0.0)], [1.0, 0.2])
-	p.explosiveness = 1.0
-	p.direction = Vector3.UP
-	p.spread = 70.0
-	p.initial_velocity_min = 1.5
-	p.initial_velocity_max = 4.0
-	p.gravity = Vector3(0, -9.0, 0)
-	fire_once(parent, pos + Vector3(0, 0.15, 0), p, 0.9)
+	var col := Color(0.75, 0.85, 0.95)
+	var sp := CPUParticles3D.new()
+	sp.amount = 18
+	sp.lifetime = 0.6
+	sp.local_coords = false
+	sp.mesh = LiquidStream.drop_mesh(col, 0.045, 1.5)
+	sp.particle_flag_align_y = true
+	sp.color_ramp = ramp([Color(col.r, col.g, col.b, 0.7), Color(col.r, col.g, col.b, 0.55), Color(col.r, col.g, col.b, 0.0)])
+	sp.explosiveness = 1.0
+	sp.direction = Vector3.UP
+	sp.spread = 55.0
+	sp.initial_velocity_min = 2.2
+	sp.initial_velocity_max = 5.0
+	sp.gravity = Vector3(0, -11.0, 0)
+	sp.scale_amount_min = 0.5
+	sp.scale_amount_max = 1.7
+	fire_once(parent, pos + Vector3(0, 0.05, 0), sp, 0.9)
+
+# A wet patch where a jet keeps landing: darker ground (water), or a darker, faintly yellow etched spot (acid).
+# It dries away over a few seconds.
+static var wet_tex: Texture2D
+static var wet_mats := {}
+static func wet_spot(parent: Node, pos: Vector3, acid: bool, normal: Vector3 = Vector3.UP) -> void:
+	if wet_tex == null:
+		var g := Gradient.new()
+		g.set_color(0, Color(1, 1, 1, 1))
+		g.set_color(1, Color(1, 1, 1, 0.0))   # set both ends before adding the middle point (indices shift)
+		g.add_point(0.5, Color(1, 1, 1, 0.8))
+		var t := GradientTexture2D.new()
+		t.gradient = g
+		t.fill = GradientTexture2D.FILL_RADIAL
+		t.fill_from = Vector2(0.5, 0.5)
+		t.fill_to = Vector2(1.0, 0.5)
+		t.width = 64
+		t.height = 64
+		wet_tex = t
+	if not wet_mats.has(acid):
+		var wm := StandardMaterial3D.new()
+		wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		wm.albedo_texture = wet_tex
+		# Damp ground: darker and a little glossy. Acid leaves a faint yellow-brown etch.
+		wm.albedo_color = Color(0.3, 0.27, 0.12, 0.5) if acid else Color(0.08, 0.09, 0.1, 0.42)
+		wm.roughness = 1.0
+		wm.metallic_specular = 0.0   # no shine: on a see-through surface it shows even where the patch has faded out
+		wm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		wm.render_priority = -1
+		wet_mats[acid] = wm
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	var r := randf_range(0.55, 0.85)
+	pm.size = Vector2(r, r)
+	mi.mesh = pm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = (wet_mats[acid] as StandardMaterial3D).duplicate()
+	parent.add_child(mi)
+	# Lie flat on whatever it landed on, a hair above it.
+	var n := normal.normalized() if normal.length() > 0.01 else Vector3.UP
+	var side := n.cross(Vector3.FORWARD if absf(n.z) < 0.9 else Vector3.RIGHT).normalized()
+	var basis := Basis(side, n, side.cross(n)).rotated(n, randf() * TAU)
+	mi.global_transform = Transform3D(basis, pos + n * 0.015)
+	var tw := mi.create_tween()
+	tw.tween_interval(1.5)
+	tw.tween_property(mi.material_override, "albedo_color:a", 0.0, 2.5 if acid else 3.5)
+	tw.tween_callback(mi.queue_free)
 
 # The cloud of steam when a fire goes out.
 static func steam(parent: Node, pos: Vector3) -> void:
 	var p := make(18, 1.6, 1.3, false, [Color(0.9, 0.9, 0.9, 0.0), Color(0.9, 0.9, 0.9, 0.4), Color(0.9, 0.9, 0.9, 0.0)], [0.5, 1.0, 1.8])
+	(p.mesh as QuadMesh).material = wisp_material(Color(1, 1, 1, 1), 1.0, 0.08, 0.3, Vector2(0.15, 0.9))   # torn wisps, not round puffs
 	p.explosiveness = 0.6
 	p.direction = Vector3.UP
 	p.spread = 25.0

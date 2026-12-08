@@ -130,6 +130,13 @@ const RECIPES := {
 		"time": 3.0,
 		"tool": true,
 	},
+	"nest_chamber": {
+		"label": "Nest chamber",
+		"desc": "A dome of chewed soil with a bed of dry grass. Press E beside it to make it your respawn point. At dusk or at night, E lies you down to sleep: the night passes quickly and you heal. You can't sleep with enemies nearby.",
+		"cost": {"fiber": 10, "pebble": 6},
+		"size": Vector3(3.0, 1.4, 3.0),
+		"color": Color(0.4, 0.29, 0.19),
+	},
 	"collapse_trap": {
 		"label": "Collapse trap",
 		"desc": "Seals a tunnel. When something steps on it, soil drops from the ceiling and buries the spot, hurting nearby creatures for 40. One use. You can dig through it later.",
@@ -138,7 +145,7 @@ const RECIPES := {
 		"color": Color(0.55, 0.52, 0.5),
 	},
 }
-const ORDER := ["box", "barrel", "garden_bed", "campfire", "lamp", "crystal_lamp", "queen", "outpost", "umbrella", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
+const ORDER := ["box", "barrel", "garden_bed", "campfire", "lamp", "crystal_lamp", "queen", "outpost", "nest_chamber", "umbrella", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
 
 var ant: Ant
 var progression: Progression   # decides which recipes are unlocked

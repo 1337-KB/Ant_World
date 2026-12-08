@@ -18,18 +18,19 @@ const NAMES := [
 const GLOW := 17   # this kind glows in the dark
 
 # How common each kind is in each biome: forest, desert, highlands, tundra, swamp, savanna, plains.
+# The swamp is reeds, moss, ferns and fungus, with hardly any meadow flowers.
 const WEIGHTS := [
-	[3.0, 0.0, 3.0, 0.0, 0.5, 1.5, 4.0],   # daisy
+	[3.0, 0.0, 3.0, 0.0, 0.0, 1.5, 4.0],   # daisy
 	[2.0, 0.3, 1.0, 0.0, 0.0, 3.0, 3.0],   # poppy
 	[2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0],   # lupine
-	[2.0, 0.0, 1.0, 0.0, 1.5, 2.0, 4.0],   # buttercup
-	[1.0, 0.0, 0.5, 0.0, 1.5, 2.0, 2.5],   # pink bloom
+	[2.0, 0.0, 1.0, 0.0, 0.2, 2.0, 4.0],   # buttercup
+	[1.0, 0.0, 0.5, 0.0, 0.2, 2.0, 2.5],   # pink bloom
 	[0.0, 1.5, 0.0, 0.0, 0.0, 3.0, 0.5],   # red hot poker
-	[0.2, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0],   # cattail
+	[0.2, 0.0, 0.0, 0.0, 6.0, 0.0, 0.0],   # cattail
 	[0.0, 3.0, 0.0, 0.0, 0.0, 0.3, 0.0],   # barrel cactus
 	[0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # saguaro
 	[0.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0],   # desert bloom
-	[1.5, 0.0, 1.5, 0.5, 2.0, 0.0, 0.0],   # moss
+	[1.5, 0.0, 1.5, 0.5, 4.0, 0.0, 0.0],   # moss
 	[0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0],   # saxifrage
 	[3.0, 0.0, 2.5, 0.0, 0.5, 0.0, 0.0],   # fly agaric
 	[2.5, 0.0, 1.5, 0.0, 1.5, 0.3, 0.0],   # porcini
@@ -37,11 +38,11 @@ const WEIGHTS := [
 	[2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0],   # mushroom cluster
 	[1.0, 0.0, 1.5, 0.0, 0.0, 0.5, 0.0],   # chanterelle
 	[1.0, 0.0, 0.5, 0.8, 3.0, 0.0, 0.0],   # glow mushroom
-	[3.0, 0.0, 1.5, 0.0, 3.0, 0.0, 0.3],   # fern
-	[2.0, 0.0, 2.0, 0.0, 1.0, 1.5, 4.0],   # clover
+	[3.0, 0.0, 1.5, 0.0, 4.5, 0.0, 0.3],   # fern
+	[2.0, 0.0, 2.0, 0.0, 0.2, 1.5, 4.0],   # clover
 	[2.0, 0.5, 1.5, 0.3, 1.5, 1.0, 2.0],   # bush
 	[0.0, 2.5, 0.0, 2.0, 0.0, 1.5, 0.0],   # dry shrub
-	[1.5, 0.0, 1.0, 0.0, 0.3, 2.0, 4.0],   # dandelion
+	[1.5, 0.0, 1.0, 0.0, 0.0, 2.0, 4.0],   # dandelion
 	[4.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.0],   # leaf litter
 	[3.0, 0.5, 2.0, 1.0, 2.0, 1.0, 0.3],   # twigs
 	[1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],   # acorn
@@ -109,6 +110,7 @@ class Builder:
 	var uvs := PackedVector2Array()    # only used by foliage cards (see foliage_cards.gd)
 	var uv2s := PackedVector2Array()
 	var has_cards := false
+	var axis_ranges := []   # [first vertex, count, direction] for each limb, so the bark runs along the wood (oak_tree.gd)
 	var card_kind := "leaf"   # which picture the cards use: "leaf" or "needle"
 
 	func add(prim: PrimitiveMesh, xf: Transform3D, color: Color) -> void:
@@ -163,6 +165,15 @@ class Builder:
 		if has_cards and uvs.size() == verts.size():
 			arrays[Mesh.ARRAY_TEX_UV] = uvs
 			arrays[Mesh.ARRAY_TEX_UV2] = uv2s
+		elif not axis_ranges.is_empty():
+			# Wood: UV carries the direction each piece of wood runs (x and z of it; 0,0 means straight up).
+			var ax := PackedVector2Array()
+			ax.resize(verts.size())
+			for rg in axis_ranges:
+				var dv: Vector3 = rg[2]
+				for k in range(int(rg[0]), int(rg[0]) + int(rg[1])):
+					ax[k] = Vector2(dv.x, dv.z)
+			arrays[Mesh.ARRAY_TEX_UV] = ax
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		# Cards sit on one point and are pushed out by the shader, so give the mesh a box that includes their size.
@@ -743,7 +754,7 @@ static func build_landmark(kind: int, variant: int) -> ArrayMesh:
 				ball(b, 0.4, Vector3(cos(a) * 1.08, 0.2, sin(a) * 1.08), Vector3(1.6, 0.6, 0.7), wood.darkened(0.1), 6, 3, Basis(Vector3.UP, -a))
 			ball(b, 0.3, Vector3(0.5, 1.75, 0.6), Vector3(1.3, 0.4, 1.0), Color(0.24, 0.5, 0.2), 6, 3)
 			bracket_fungus(b, Vector3(0.0, 0.9, 1.08), Vector3(0.0, 0.2, 1.0), 0.3, Color(0.95, 0.6, 0.2))
-			mushroom(b, Vector3(-0.9, 1.2, 0.5), 0.35, 0.2, Color(0.9, 0.85, 0.7), Color(0.85, 0.2, 0.12))
+			mushroom(b, Vector3(-0.9, 1.2, 0.5), 0.35, 0.2, Color(0.84, 0.8, 0.68), Color(0.5, 0.2, 0.1))   # a small brick cap
 		2:   # bottle cap, half buried
 			var cols := [Color(0.78, 0.12, 0.1), Color(0.12, 0.35, 0.75), Color(0.15, 0.6, 0.25)]
 			var c: Color = cols[variant % 3]

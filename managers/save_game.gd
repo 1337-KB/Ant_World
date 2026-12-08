@@ -67,6 +67,8 @@ func restore_early() -> void:
 	repair_old_ground()   # older saves kept whole chunks, which no longer line up with today's ground: see below
 	m.atmos.day_time = float(data.get("day_time", m.atmos.day_time))
 	m.atmos.day_count = int(data.get("day_count", m.atmos.day_count))
+	if m.sleeping != null:
+		m.sleeping.spawn_bed = data.get("bed", Vector3.INF)   # the nest chamber you respawn at
 	m.raids.restore_state(data.get("raids", {}))
 	m.journal.load_data(data.get("journal", {}))
 	m.rival.restore_state(data.get("rival", {}))
@@ -371,6 +373,9 @@ func restore_ant() -> void:
 	var ant: Ant = m.ant
 	ant.global_transform = a["xf"]
 	ant.role = int(a.get("role", 0))
+	if m.upgrades != null:
+		m.upgrades.restore_state(data.get("upgrades", {}))   # speed, acid, health and carrying levels (upgrades.gd)
+		m.upgrades.set_values()   # before health, which depends on the health level
 	ant.max_health = ant.stat("health")
 	ant.health = minf(float(a.get("health", ant.max_health)), ant.max_health)
 	var inv: Dictionary = a.get("inv", {})
@@ -391,6 +396,10 @@ func restore_ant() -> void:
 	ant.seeds = int(a.get("seeds", 0))
 	ant.spawn_point = a.get("spawn", ant.spawn_point)
 	ant.apply_role_look()
+	if m.upgrades != null:
+		m.upgrades.apply_stats()   # anything over the carrying limit is set down beside you
+	if m.settling != null:
+		m.settling.restore_state(data.get("scars", []))   # holes still waiting to fill in
 	if data.has("trail"):
 		m.pheromone.restore_state(data["trail"])   # your scent trails and highways
 
@@ -513,6 +522,9 @@ func capture() -> Dictionary:
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,
 		"day_count": m.atmos.day_count,
+		"bed": m.sleeping.spawn_bed if m.sleeping != null else Vector3.INF,
+		"upgrades": m.upgrades.save_state() if m.upgrades != null else {},
+		"scars": m.settling.save_state() if m.settling != null else [],
 		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys()},
 		"journal": m.journal.save_data(),
 		"rival": m.rival.save_state(),

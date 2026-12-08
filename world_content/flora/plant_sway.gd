@@ -11,6 +11,7 @@ extends RefCounted
 const SHADER_CODE := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 
 global uniform vec3 ant_pos;
 uniform vec4 albedo_color : source_color = vec4(1.0);
@@ -27,6 +28,7 @@ uniform float roughness_v = 0.85;
 uniform vec2 wind_dir = vec2(0.8, 0.6);
 
 varying vec3 vcol;
+varying vec2 pxz;   // where the plant stands, for the regional colour
 varying float dist;
 
 float hash21(vec2 p) {
@@ -41,6 +43,7 @@ void vertex() {
 		vcol = mix(pow((vcol + vec3(0.055)) / vec3(1.055), vec3(2.4)), vcol / vec3(12.92), lessThan(vcol, vec3(0.04045)));
 	}
 	vec3 origin = MODEL_MATRIX[3].xyz;
+	pxz = origin.xz;
 	dist = length(origin - INV_VIEW_MATRIX[3].xyz);
 
 	// The higher on the plant, the more it moves.
@@ -80,7 +83,7 @@ void fragment() {
 	if (radial_normals && !FRONT_FACING) {
 		NORMAL = -NORMAL;   // undo the automatic back-face flip, so both sides of a leaf shade alike
 	}
-	ALBEDO = use_vertex_color ? vcol : albedo_color.rgb;
+	ALBEDO = rt_leaf(use_vertex_color ? vcol : albedo_color.rgb, pxz, pxz, 1.0);   // regional colour on the green parts
 	ROUGHNESS = roughness_v;
 	BACKLIGHT = ALBEDO * 0.3;   // light shines through leaves and petals from behind
 }

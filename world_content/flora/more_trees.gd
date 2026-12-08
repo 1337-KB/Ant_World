@@ -159,18 +159,18 @@ static func birch(rng: RandomNumberGenerator) -> Dictionary:
 		var base := Vector3(cos(a), 0, sin(a)) * (0.0 if stems == 1 else rng.randf_range(0.6, 1.4))
 		var lean := Vector3(cos(a), 0, sin(a)) * rng.randf_range(0.5, 2.5) * (0.4 if stems == 1 else 1.0)
 		var h := H * rng.randf_range(0.85, 1.0)
-		# The trunk in short pieces: chalk white, black at the foot, with dark marks here and there.
-		var pieces := 14
+		# The trunk in a few pieces along its gentle curve: chalk white, greyer and darker at the foot. The bark
+		# shader draws the dark dashes and scars (the lower alpha marks it as birch bark, oak_tree.gd).
+		var pieces := 7
 		var prev := base
 		for k in pieces:
 			var t := float(k + 1) / float(pieces)
 			var p := base + lean * t * t + Vector3(0, h * t, 0)
 			var col := white
-			if t < 0.15:
-				col = mark.lerp(white, t / 0.15 * 0.6)   # old birches are black and rough at the base
-			elif rng.randf() < 0.28:
-				col = mark
-			rod(wb, prev, p, r * lerpf(1.0, 0.25, t - 1.0 / pieces), r * lerpf(1.0, 0.25, t), col, 8)
+			if t <= 1.0 / float(pieces) + 0.001:
+				col = mark.lerp(white, 0.55)   # old birches are dark and rough at the base
+			col.a = 0.5
+			rod(wb, prev, p, r * lerpf(1.0, 0.25, t - 1.0 / pieces), r * lerpf(1.0, 0.25, t), col, 10)
 			prev = p
 		# Slender, slightly drooping branches in the top half, light crowns at their ends.
 		var crown_c := base + lean + Vector3(0, h * 0.72, 0)
@@ -685,9 +685,11 @@ static func card_material(kind: String) -> ShaderMaterial:
 	match kind:
 		"spike":
 			m.set_shader_parameter("leaf_tex", spike_texture())
+			m.set_shader_parameter("can_turn", 0.0)
 			m.set_shader_parameter("sway", 0.08)
 		"frond":
 			m.set_shader_parameter("leaf_tex", frond_texture())
+			m.set_shader_parameter("can_turn", 0.0)
 			m.set_shader_parameter("sway", 0.45)
 		_:
 			m.set_shader_parameter("leaf_tex", blossom_texture())

@@ -16,7 +16,7 @@ const QUEEN_REGEN_DELAY := 10.0   # only after this many seconds without being b
 const SUGAR_HEAL := 25.0          # health she gains from one sugar you feed her
 var health := QUEEN_MAX_HEALTH
 var since_hit := 99.0
-var health_label: Label3D
+var health_label: WorldBar    # the queen's health bar (ui/world_bar.gd)
 var queen_model: AntModel   # the queen's body, which idles: antennae, jaws, breathing
 
 # Silk trap: catches spiders, a few times, then wears out.
@@ -98,17 +98,19 @@ func _ready() -> void:
 		add_child(queen_model)
 		var tag := Label3D.new()
 		tag.text = "Queen"
-		tag.font_size = 48
-		tag.pixel_size = 0.02
+		tag.font = load("res://ui/fonts/Caveat.ttf")
+		tag.font_size = 64
+		tag.pixel_size = 0.009
+		tag.outline_size = 12
+		tag.outline_modulate = Color(0.12, 0.08, 0.03, 0.85)
+		tag.modulate = Color(0.98, 0.9, 0.7)
 		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		tag.position = Vector3(0, size.y * 0.5 + 0.9, 0)
+		tag.no_depth_test = true
+		tag.position = Vector3(0, size.y * 0.5 + 0.95, 0)
 		add_child(tag)
-		health_label = Label3D.new()
-		health_label.font_size = 40
-		health_label.pixel_size = 0.016
-		health_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		health_label.no_depth_test = true
-		health_label.position = Vector3(0, size.y * 0.5 + 0.35, 0)
+		health_label = WorldBar.new()
+		health_label.setup("queen", 1.9, 0.2)
+		health_label.position = Vector3(0, size.y * 0.5 + 0.6, 0)
 		add_child(health_label)
 		update_health_label()
 	elif type == "campfire":
@@ -176,6 +178,9 @@ func _ready() -> void:
 		Farm.build_visual(self, size)
 	elif type == "outpost":
 		Outposts.build_model(self, size)
+	elif type == "nest_chamber":
+		NestChamber.build_model(self, size)   # brings its own collision: walls and a roof, the doorway open
+		return
 	elif type == "barrel":
 		look = FurnitureModel.build_barrel(self, size)
 		update_fill()
@@ -383,10 +388,7 @@ func _process(delta: float) -> void:
 func update_health_label() -> void:
 	if health_label == null:
 		return
-	var frac := clampf(health / QUEEN_MAX_HEALTH, 0.0, 1.0)
-	var filled := roundi(frac * 10.0)
-	health_label.text = "[" + "|".repeat(filled) + ".".repeat(10 - filled) + "]"
-	health_label.modulate = Color(0.4, 1.0, 0.4).lerp(Color(1.0, 0.3, 0.2), 1.0 - frac)
+	health_label.set_value(health / QUEEN_MAX_HEALTH)
 
 # The most this item can hold of one kind of thing (0 if it can't hold it).
 func cap(kind: String) -> float:

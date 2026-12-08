@@ -6,7 +6,7 @@ extends Crawler
 # sprinting ant, so sprint away. It also goes for the queen, but bites her gently.
 # Killing one drops sugar.
 
-enum State { WANDER, CHASE, ATTACK, FLEE, RAID, COIL, SWEEP, BURROW, TUNNEL, RUMBLE, STUN, SPIT, TAIL }
+enum State { WANDER, CHASE, ATTACK, FLEE, RAID, COIL, SWEEP, BURROW, TUNNEL, RUMBLE, STUN, SPIT, TAIL, PROWL }
 
 const CHASE_SPEED := 8.5
 const FLEE_SPEED := 9.0
@@ -44,8 +44,32 @@ const TAIL_WINDUP := 0.6
 const TAIL_RADIUS := 5.0
 const TAIL_DAMAGE := 14.0
 const TAIL_GAP := 3.0          # seconds between tail whips
-const MOVE_GAP_MIN := 6.0
-const MOVE_GAP_MAX := 9.0
+const MOVE_GAP_MIN := 3.5
+const MOVE_GAP_MAX := 5.5
+
+# The Elder's temper. It does not stand and take it:
+#   - once the fight starts it never loses interest while you are within ENGAGE_RANGE
+#   - between moves it spits single globs of poison at you from range
+#   - from far off it burrows and tunnels to you instead of crawling
+#   - up a tree, where it cannot climb, it spits volleys at you
+#   - FRUSTRATED: when it has gone a while without hurting you, it burrows, sweeps and spits again
+#     and again with hardly a pause
+#   - below DESPERATE of its health it is faster and barely rests after a move
+const BOSS_SIGHT := 32.0
+const ENGAGE_RANGE := 70.0
+const FRUSTRATED_AFTER := 5.0
+const DESPERATE := 0.3
+const GLOB_GAP := 3.5          # seconds between single globs at range...
+const GLOB_GAP_ANGRY := 2.0    # ...when enraged, frustrated or desperate
+const UP_HIGH := 2.0           # you are this far above the ground: out of its reach
+# It does not run you down nonstop. It chases at about your walking pace (a sprint gets you away), and after
+# a few seconds of chasing it backs off and circles you at a distance, spitting, before it comes in again.
+const BOSS_CHASE := 6.5
+const BOSS_CHASE_DESPERATE := 7.5
+const CHASE_BURST := 4.0       # seconds it chases before backing off to circle
+const PROWL_TIME := 3.0        # seconds it circles you
+const PROWL_RADIUS := 13.0
+const PROWL_SPEED := 4.0
 
 var state := State.WANDER
 var bite_cd := 0.0
@@ -62,6 +86,14 @@ var erupt_point := Vector3.ZERO
 var segs: Array = []          # each: {"node": Node3D, "z": float, "legs": Array}
 var kit: CentipedeModel        # builds and animates the body parts and legs
 var last_pos := Vector3.ZERO
+var engaged := false
+var frustration := 0.0
+var last_ant_health := -1.0
+var glob_cd := 2.0
+var after_spit := false       # the breather after a spit is short
+var chase_t := 0.0
+var prowl_t := 0.0
+var prowl_side := 1.0
 
 # The size a grown centipede spawns at (1 = the model as built, about 6 ant lengths long).
 # Tried at 2.0 (true to life, 12 ant lengths) and it looked too big.
@@ -97,6 +129,15 @@ func take_damage(amount: float) -> void:
 	super(amount)
 
 func on_hurt() -> void:
+	if is_boss:
+		engaged = true
+		if state == State.WANDER or state == State.RAID or state == State.FLEE:
+			state = State.CHASE
+		# Hit from far off: it answers straight away instead of crawling toward you.
+		if global_position.distance_to(ant.global_position) > 10.0:
+			move_cd = minf(move_cd, 0.8)
+			glob_cd = minf(glob_cd, 0.6)
+		return
 	# Hit from where it could not see you: it knows now, and comes for you (unless it is too hurt).
 	if (state == State.WANDER or state == State.RAID) and not wary and retreat_t <= 0.0:
 		state = State.CHASE
@@ -158,13 +199,18 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				else:
 					walk_toward(q.global_position, CHASE_SPEED * 0.7, delta)
 		State.CHASE:
-			if (dist > LOSE_RANGE and not alerted()) or ant_hidden() or wary:
+			var lose := ENGAGE_RANGE if (is_boss and engaged) else LOSE_RANGE
+			if (dist > lose and not alerted()) or ant_hidden() or wary:
 				state = State.WANDER
+				engaged = false
 				pick_target()
 			elif dist < BITE_RANGE * size:
 				state = State.ATTACK
 			else:
-				walk_toward(ant.global_position, CHASE_SPEED, delta)
+				var speed := CHASE_SPEED
+				if is_boss:
+					speed = BOSS_CHASE_DESPERATE if desperate() else BOSS_CHASE
+				walk_toward(ant.global_position, speed, delta)
 		State.ATTACK:
 			face(to_ant)
 			if dist > BITE_RANGE * size * 1.5:
@@ -186,9 +232,49 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 	phase_time += delta
 	var flat := to_ant - up * to_ant.dot(up)
+	# Has it hurt you lately? A bite, a hit or poison still working all count.
+	if last_ant_health >= 0.0 and ant.health < last_ant_health - 0.01:
+		frustration = 0.0
+	last_ant_health = ant.health
+	var frustrated := frustration > FRUSTRATED_AFTER
 	match state:
-		State.CHASE, State.ATTACK:
+		State.WANDER, State.RAID:
+			if (engaged and dist < ENGAGE_RANGE and not ant_hidden()) or (dist < BOSS_SIGHT and can_see_ant()):
+				engaged = true
+				state = State.CHASE
+			return false
+		State.PROWL:
+			# Circles you at a distance, still spitting, and its moves still come.
+			prowl_t -= delta
+			glob_cd -= delta
 			move_cd -= delta * (1.4 if enraged else 1.0)
+			var away := -flat.normalized() if flat.length() > 0.1 else -forward
+			var side := up.cross(away).normalized() * prowl_side
+			var goal := ant.global_position + (away * PROWL_RADIUS + side * 6.0)
+			walk_toward(goal, PROWL_SPEED, delta)
+			face(to_ant)
+			if glob_cd <= 0.0 and dist > 8.0 and dist < 34.0 and can_see_ant():
+				glob_cd = GLOB_GAP_ANGRY if (enraged or desperate()) else GLOB_GAP
+				spit_poison(1)
+			if prowl_t <= 0.0 or move_cd <= 0.0:
+				state = State.CHASE
+				chase_t = 0.0
+			return true
+		State.CHASE, State.ATTACK:
+			engaged = true
+			frustration += delta
+			if state == State.CHASE:
+				chase_t += delta
+			# Done chasing for now: it backs off and circles (more briefly when frustrated or nearly dead).
+			if chase_t > CHASE_BURST and dist < 30.0:
+				state = State.PROWL
+				prowl_t = PROWL_TIME * (0.5 if (frustrated or desperate()) else 1.0)
+				prowl_side = 1.0 if randf() < 0.5 else -1.0
+				chase_t = 0.0
+				frustration = maxf(0.0, frustration - 2.0)   # it chose to back off
+				return true
+			move_cd -= delta * (1.4 if enraged else 1.0) * (1.6 if desperate() else 1.0)
+			glob_cd -= delta
 			tail_cd -= delta
 			# Stand behind it and the tail whips round.
 			var behind := forward.dot(flat.normalized()) < -0.2 if flat.length() > 0.1 else false
@@ -196,26 +282,33 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				state = State.TAIL
 				phase_time = 0.0
 				return true
-			if move_cd <= 0.0 and dist < 32.0 and dist > 2.0:
-				if dist > 11.0 and randf() < 0.5:
-					state = State.SPIT
-					phase_time = 0.0
-					move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
-				elif dist < SWEEP_RADIUS * moves_k() * 0.8 and randf() < 0.65:
+			if move_cd <= 0.0 and dist < ENGAGE_RANGE and dist > 2.0:
+				var high := ant_height() > UP_HIGH
+				var can_dig := water_depth_at(ant.global_position.x, ant.global_position.z) < 0.5 * size   # never up under you in water
+				if high or not can_dig:
+					start_spit()   # out of reach: poison instead
+				elif dist > 26.0:
+					begin_burrow()   # far off: it tunnels to you
+				elif dist < SWEEP_RADIUS * moves_k() * 0.8 and randf() < (0.5 if frustrated else 0.65):
 					begin_sweep()
-				elif water_depth_at(ant.global_position.x, ant.global_position.z) < 0.5 * size:
-					begin_burrow()   # it will not come up under you in a lake or river
+				elif dist > 11.0 and randf() < (0.25 if frustrated else 0.45):
+					start_spit()
 				else:
-					state = State.SPIT
-					phase_time = 0.0
-					move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
+					begin_burrow()
+				# Frustrated, it hardly pauses between moves.
+				move_cd = randf_range(1.2, 2.0) if frustrated else randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX) / (1.6 if desperate() else 1.0)
 				return true
+			# Between moves, single globs at range.
+			if glob_cd <= 0.0 and dist > 8.0 and dist < 34.0 and can_see_ant():
+				glob_cd = GLOB_GAP_ANGRY if (enraged or frustrated or desperate()) else GLOB_GAP
+				spit_poison(1)
 			return false
 		State.SPIT:
 			face(to_ant)
 			if phase_time >= SPIT_WINDUP:
-				spit_poison()
+				spit_poison(SPIT_COUNT + (2 if desperate() else 0))
 				state = State.STUN   # a short breather after spitting
+				after_spit = true
 				phase_time = 0.0
 			return true
 		State.TAIL:
@@ -237,6 +330,7 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				state = State.SWEEP
 				phase_time = 0.0
 				sweep_hit = false
+				after_spit = false
 			return true
 		State.SWEEP:
 			spin += delta * TAU * 2.0 / SWEEP_TIME
@@ -254,7 +348,6 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				state = State.STUN
 				phase_time = 0.0
 				spin = 0.0
-				move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
 			return true
 		State.BURROW:
 			solid = false
@@ -291,7 +384,16 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 		State.STUN:
 			solid = true
 			dive = maxf(0.0, dive - delta * 4.0)
-			if phase_time >= STUN_TIME:
+			# Less and less of a breather as its patience and health run out.
+			var stun := STUN_TIME
+			if after_spit:
+				stun = 0.5
+			elif frustrated:
+				stun = 0.8
+			elif desperate():
+				stun = 1.0
+			if phase_time >= stun:
+				after_spit = false
 				state = State.CHASE
 			return true
 	return false
@@ -304,11 +406,24 @@ func begin_burrow() -> void:
 	state = State.BURROW
 	phase_time = 0.0
 	chain = 0
-	move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
+	after_spit = false
 
-# Lobs three globs of poison around where you stand now.
-func spit_poison() -> void:
-	for i in SPIT_COUNT:
+func start_spit() -> void:
+	state = State.SPIT
+	phase_time = 0.0
+
+func desperate() -> bool:
+	return is_boss and health < max_health * DESPERATE
+
+# How high you are above the ground (up on a rock, a stump or a tree).
+func ant_height() -> float:
+	if not ground_at.is_valid():
+		return 0.0
+	return ant.global_position.y - float(ground_at.call(ant.global_position.x, ant.global_position.z))
+
+# Lobs globs of poison: the first at where you stand now, the rest around it.
+func spit_poison(count: int = SPIT_COUNT) -> void:
+	for i in count:
 		var shot := PoisonShot.new()
 		shot.ant = ant
 		shot.from = global_position + up * (1.6 * size) + forward * (1.0 * size)
@@ -329,7 +444,7 @@ func erupt() -> void:
 		ant.knock_up(9.0)
 		ant.apply_poison(POISON_SECONDS, POISON_DPS)
 	phase_time = 0.0
-	if health < max_health * 0.25 and chain < 1:
+	if desperate() and chain < 1:
 		chain += 1   # nearly dead: it dives again at once, with a shorter warning
 		state = State.BURROW
 		return

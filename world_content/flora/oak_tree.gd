@@ -7,16 +7,17 @@ extends RefCounted
 # big balls. The wood is one merged mesh with plain dark brown bark and
 # the leaves are another, which sways in the wind. Two draw calls per tree.
 
-# Bark: the colour still comes from the vertices, but a shader cuts deep vertical furrows and ridges into it,
-# with a finer crackle on top, darker in the grooves, a soft bump for the light to catch, and a little moss
-# near the ground. The pattern is 3D noise stretched along the up axis, so a trunk gets long vertical
-# plates with no seams.
+# Bark: the colour comes from the vertices, and a shader draws the wood the same way as the cabin's logs and
+# stools (cabin.gd): fine grain streaks and a finer fibre running along the wood, soft tonal plates, long thin
+# fissures and the odd knot, with a gentle bump and a little moss near the ground. The pattern runs along
+# each piece of wood (a root, a bough) rather than straight up, and birch gets its own smooth marked bark.
 static var bark_mat: ShaderMaterial
 
 const BARK_SHADER = """
 shader_type spatial;
 
-varying vec3 lp;
+varying vec3 lp;   // the point, in the tree's own space (for moss near the ground)
+varying vec3 ap;   // the point turned so the piece of wood it is on runs along y (so furrows follow every bough and root)
 
 float h31(vec3 p) {
 	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -33,38 +34,72 @@ float vnoise(vec3 p) {
 	return mix(a, b, f.z);
 }
 
-// The height of the bark at a point, 0 in a groove to 1 on a ridge.
+// Wood grain: fine streaks running along the wood (y in ap space), slowly wandering, as on the cabin's
+// logs and stools (cabin.gd). Returns 0..1.
+float grain(vec3 p) {
+	vec2 q = p.xz;
+	float wander = vnoise(vec3(q * 0.6, p.y * 0.08)) * 1.5;
+	vec3 g = vec3(q * 9.0 + wander, p.y * 0.25);
+	return vnoise(g) * 0.6 + vnoise(vec3(g.xy * 2.3 + 9.0, p.y * 0.5)) * 0.4;
+}
+
+// Long, thin fissures running along the trunk, in runs that come and go.
+float fissures(vec3 p) {
+	float c = abs(vnoise(vec3(p.xz * 2.2, p.y * 0.05) + 4.0) - 0.5);
+	float runs = smoothstep(0.3, 0.55, vnoise(vec3(p.xz * 0.7, p.y * 0.12) + 21.0));
+	return smoothstep(0.03, 0.008, c) * runs;
+}
+
+// The height of the bark at a point, for the bump: fine grain, with the fissures cut in.
 float bark_h(vec3 p) {
-	// Long ridges: stretched along y, and wobbled so they wander instead of running ruler-straight.
-	float wob = vnoise(vec3(p.x * 0.6, p.y * 0.08, p.z * 0.6)) * 0.7;
-	float n = vnoise(vec3((p.x + wob) * 2.2, p.y * 0.06, (p.z + wob) * 2.2));
-	float ridge = 1.0 - abs(n * 2.0 - 1.0);            // 1 along the crest, falling away both sides
-	ridge = smoothstep(0.5, 0.9, ridge);
-	// Cross cracks that break the ridges into plates.
-	float c = vnoise(vec3(p.x * 1.2, p.y * 0.9, p.z * 1.2));
-	float crack = smoothstep(0.0, 0.08, abs(c - 0.5));
-	// A finer crackle.
-	float f = vnoise(p * vec3(6.0, 0.7, 6.0));
-	return clamp(ridge * (0.8 + 0.2 * crack) * (0.85 + 0.2 * f), 0.0, 1.0);
+	return clamp(0.55 + grain(p) * 0.35 - fissures(p) * 0.8, 0.0, 1.0);
 }
 
 void vertex() {
 	lp = VERTEX;
+	vec3 axis = vec3(0.0, 1.0, 0.0);
+	if (dot(UV, UV) > 0.000001) {
+		axis = normalize(vec3(UV.x, sqrt(max(0.0, 1.0 - dot(UV, UV))), UV.y));
+	}
+	vec3 ref = abs(axis.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+	vec3 t1 = normalize(cross(axis, ref));
+	vec3 t2 = cross(axis, t1);
+	ap = vec3(dot(VERTEX, t1), dot(VERTEX, axis), dot(VERTEX, t2));
 }
 
 void fragment() {
-	float h = bark_h(lp);
+	float birch = step(COLOR.a, 0.9);   // birch bark is marked by a lower vertex alpha (more_trees.gd)
+	float h = mix(bark_h(ap), 0.75, birch * 0.85);   // birch is smooth
 	float moss_n = vnoise(lp * vec3(1.5, 0.6, 1.5));
 	vec3 col = COLOR.rgb;
-	col *= mix(0.66, 0.84, h);                                   // dark grooves, lighter ridge tops
-	float lum = dot(col, vec3(0.3, 0.59, 0.11));
-	col = mix(vec3(lum), col, 1.35);   // keep the brown rich
+	// The same recipe as the cabin's wood: grain streaks, a finer fibre on top, soft tonal plates, and thin
+	// dark fissures, rather than deep blotchy furrows.
+	float g = grain(ap);
+	float fine = vnoise(vec3(ap.xz * 34.0, ap.y * 0.9)) * 0.6 + vnoise(vec3(ap.xz * 70.0, ap.y * 2.0)) * 0.4;
+	float plates = vnoise(ap * vec3(0.7, 0.12, 0.7) + 5.0);
+	float fis = fissures(ap);
+	vec3 wood = col * (0.72 + 0.42 * g + 0.25 * (fine - 0.5)) * (0.9 + 0.2 * plates) * (1.0 - fis * 0.6);
+	float knot = smoothstep(0.86, 0.92, vnoise(ap * vec3(0.9, 0.35, 0.9) + 5.0));
+	wood = mix(wood, col * 0.45, knot * 0.7);
+	wood *= 0.8;   // as deep as the old bark
+	float lum = dot(wood, vec3(0.3, 0.55, 0.15));
+	wood = mix(vec3(lum), wood, 1.3);   // keep the brown rich
+	// Weathered a little toward grey where the rain and sun reach.
+	wood = mix(wood, vec3(lum) * vec3(1.04, 1.0, 0.94), smoothstep(0.45, 0.85, plates) * 0.12);
+	col = mix(wood, col, birch);
+	// Birch: short dark dashes running across the trunk, a few darker scars, and a faint warm tinge where it peels.
+	float dash = smoothstep(0.74, 0.8, vnoise(vec3(ap.x * 1.6, ap.y * 9.0, ap.z * 1.6)));
+	float scar = smoothstep(0.7, 0.78, vnoise(ap * vec3(1.1, 0.45, 1.1) + 11.0));
+	float peel = smoothstep(0.55, 0.8, vnoise(ap * vec3(0.8, 0.3, 0.8) + 23.0));
+	vec3 bc = mix(col, col * vec3(1.0, 0.93, 0.85), peel * 0.5);
+	bc = mix(bc, vec3(0.09, 0.08, 0.07), max(dash * 0.85, scar * 0.9));
+	col = mix(col, bc, birch);
 	float low = 1.0 - smoothstep(0.2, 1.6, lp.y);
 	col = mix(col, vec3(0.16, 0.26, 0.09), low * smoothstep(0.5, 0.75, moss_n) * 0.4 * (0.3 + 0.7 * h));
 	ALBEDO = col;
-	ROUGHNESS = 0.95;
-	// A soft bump from the height, fading out with distance so far trunks do not shimmer.
-	float bump = 0.4 * (1.0 - smoothstep(18.0, 55.0, length(VERTEX)));
+	ROUGHNESS = 0.85;
+	// A gentle bump from the height (like the cabin's logs), fading out with distance so far trunks do not shimmer.
+	float bump = 0.16 * (1.0 - smoothstep(18.0, 55.0, length(VERTEX)));
 	vec3 dpx = dFdx(VERTEX);
 	vec3 dpy = dFdy(VERTEX);
 	float hx = dFdx(h);
@@ -103,23 +138,106 @@ static func end_shapes() -> void:
 	shape_on = false
 	shape_wood = null
 
-# A tapered round segment from a to b, added to the wood mesh.
+# A tapered piece of wood from a to b (a trunk, a root, a bough, a twig), added to the wood mesh. Every
+# tree is built from these, so this is where wood gets its shape:
+#   - it is a smooth tube with rings along it, not a hard-edged cylinder;
+#   - its foot tucks back into whatever it grows from, with a slight swelling (the collar a real branch
+#     has where it joins), and its end is rounded, so pieces flow into each other with no steps or flat lids;
+#   - its cross-section is a little uneven, so a trunk is never a perfect pipe;
+#   - a trunk rising from the ground flares out at the foot into soft root bulges and sinks into the soil.
 static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float, color: Color, seg: int = 8) -> void:
 	var d := to - a
 	var len := d.length()
 	if len < 0.01:
 		return
-	var cm := CylinderMesh.new()
-	cm.bottom_radius = r0
-	cm.top_radius = r1
-	cm.height = len
-	cm.radial_segments = seg
-	cm.rings = 1
 	var dir := d / len
-	var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
-	b.add(cm, Transform3D(Basis(q), (a + to) * 0.5), color)
+	var ref := Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT
+	var u := dir.cross(ref).normalized()
+	var v := dir.cross(u).normalized()
+	var sd := float(b.get_instance_id() % 997) * 0.37   # one shape for the whole tree, so stacked pieces line up at the seams
+	var thick := maxf(r0, r1)
+	var segs := seg + (4 if thick >= 1.0 else 0)
+	var is_base := a.y < 0.6 and dir.y > 0.75 and r0 >= 0.6   # a trunk standing on the ground
+	var tuck := minf(r0 * 0.5, len * 0.25)                     # how far its foot reaches back into its parent
+	var collar := 0.0 if (is_base or dir.y > 0.9) else 1.0      # a trunk carrying straight on up has no collar, only a branch angling off
+	var start := a - dir * tuck
+	if is_base:
+		start = a - dir * minf(1.2, r0)                        # sink the foot into the soil so it never floats on a slope
+	var full := len + (a - start).length()
+	var rings := clampi(int(full / maxf(thick, 0.25) * 1.4), 2, 14)
+	if thick < 0.35:
+		rings = 1   # twigs: too thin to show curves, and an oak has hundreds of them
+	elif thick < 0.7:
+		rings = mini(rings, 3)
+	var lobe := 0.05 if thick >= 0.5 else 0.025                # how uneven the cross-section is
+	var col := Look.mute(color)
+	var first := b.verts.size()
+	for i in rings + 1:
+		var t := float(i) / float(rings)
+		var along := full * t
+		var tt := clampf((along - (a - start).length()) / len, 0.0, 1.0)   # 0 at a, 1 at b
+		var rad := lerpf(r0, r1, tt)
+		rad *= 1.0 + 0.12 * exp(-tt * 10.0) * collar   # the collar where it joins its parent
+		var flare := 0.0
+		if is_base:
+			flare = 0.55 * exp(-maxf(along - 0.4, 0.0) / maxf(r0 * 0.9, 0.5))   # wide at the soil, narrowing fast
+		for j in segs:
+			var ang := TAU * float(j) / float(segs)
+			var radial := u * cos(ang) + v * sin(ang)
+			var height := (start + dir * along).y
+			var wob := 1.0 + lobe * sin(ang * 3.0 + sd) + lobe * 0.6 * sin(ang * 5.0 + sd * 1.7 + height * 0.12)
+			var roots := 1.0 + flare * (0.7 + 0.6 * maxf(0.0, sin(ang * 5.0 + sd * 0.7)))   # bulges where the roots go down
+			b.verts.append(start + dir * along + radial * rad * wob * roots)
+			b.norms.append((radial + dir * flare * 0.3).normalized())
+			b.cols.append(col)
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+	# A rounded end instead of a flat lid.
+	var cap_rings := 1 if thick < 0.7 else 3
+	for k in range(1, cap_rings + 1):
+		var phi := float(k) / float(cap_rings + 1) * PI * 0.5
+		for j in segs:
+			var ang := TAU * float(j) / float(segs)
+			var radial := u * cos(ang) + v * sin(ang)
+			b.verts.append(to + dir * sin(phi) * r1 * 0.8 + radial * r1 * cos(phi))
+			b.norms.append((radial * cos(phi) + dir * sin(phi)).normalized())
+			b.cols.append(col)
+			b.uvs.append(Vector2.ZERO)
+			b.uv2s.append(Vector2(0.0, 1.0))
+	var tip := b.verts.size()
+	b.verts.append(to + dir * r1 * 0.8)
+	b.norms.append(dir)
+	b.cols.append(col)
+	b.uvs.append(Vector2.ZERO)
+	b.uv2s.append(Vector2(0.0, 1.0))
+	# Faces, wound so they point outward.
+	var rows := rings + cap_rings
+	var p0: Vector3 = b.verts[first]
+	var geo := (b.verts[first + segs] - p0).cross(b.verts[first + 1] - p0)
+	var flip := geo.dot(b.norms[first]) > 0.0
+	for i in rows:
+		for j in segs:
+			var a0 := first + i * segs + j
+			var b0 := first + i * segs + (j + 1) % segs
+			var c0 := a0 + segs
+			var d0 := b0 + segs
+			if flip:
+				b.idx.append_array([a0, b0, c0, b0, d0, c0])
+			else:
+				b.idx.append_array([a0, c0, b0, b0, c0, d0])
+	var last := first + rows * segs
+	for j in segs:
+		var a0 := last + j
+		var b0 := last + (j + 1) % segs
+		if flip:
+			b.idx.append_array([a0, b0, tip])
+		else:
+			b.idx.append_array([a0, tip, b0])
+	var dn := dir if dir.y >= 0.0 else Vector3(dir.x, 0.0, dir.z).normalized()   # (the shader rebuilds y as up-pointing)
+	b.axis_ranges.append([first, b.verts.size() - first, dn])
 	# Limbs thicker than shape_min_r are solid, so the ant can stand and walk on them. Only the thinnest twigs are not, to keep physics cheap.
 	if shape_on and b == shape_wood and maxf(r0, r1) >= shape_min_r:
+		var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
 		var sh := CylinderShape3D.new()
 		sh.radius = maxf((r0 + r1) * 0.5 * 1.05, 0.3)   # thin branches get a slightly fatter collider so you cannot slip through
 		sh.height = len

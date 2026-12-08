@@ -9,7 +9,8 @@ extends RefCounted
 # The first entry in each list is the biome's original planting (content.gd add_plant does it). The others
 # are planted here, mostly with the trees in more_trees.gd. The number is how common the kind is.
 
-const START_R := 1600.0        # around the start, every biome keeps its original woods
+const START_R := 1600.0        # around the start, every biome keeps its original woods...
+const STAND_FROM := 450.0      # ...except for the odd stand of another kind, from this far out (none round the spawn)
 const EDGE_MIX := 110.0        # how far trees near a border reach into the neighbouring patch
 
 const TYPES := {
@@ -24,8 +25,19 @@ const TYPES := {
 
 # Which kind of woodland (an index into TYPES[biome]) grows at (x, z).
 static func index_at(terrain: Terrain, x: float, z: float, biome: int) -> int:
-	if Vector2(x, z).distance_to(Main.STORAGE_XZ) < START_R or not TYPES.has(biome):
+	if not TYPES.has(biome):
 		return 0
+	var from_start := Vector2(x, z).distance_to(Main.STORAGE_XZ)
+	if from_start < START_R:
+		# Inside the start ring the original woods stay, but from STAND_FROM out a stand of another kind of
+		# woodland (a couple of hundred units across) grows here and there, a little more often further out.
+		var kinds := (TYPES[biome] as Array).size()
+		if from_start < STAND_FROM or kinds < 2:
+			return 0
+		var stand := terrain.char_c.get_noise_2d(x * 4.0 + 1700.0, z * 4.0 - 300.0)
+		if stand < lerpf(0.4, 0.26, smoothstep(STAND_FROM, START_R, from_start)):
+			return 0
+		return 1 + int(absf(terrain.char_b.get_noise_2d(x * 2.0 - 500.0, z * 2.0 + 800.0)) * 10.0) % (kinds - 1)
 	var k: int = region_kinds(terrain).get(terrain.region_value(x, z), 0)
 	var n := (TYPES[biome] as Array).size()
 	# Here and there inside a woodland grows a stand of another kind (a few hundred units across), so one

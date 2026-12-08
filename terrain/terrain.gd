@@ -27,6 +27,7 @@ const BIOME_BLEND := 110.0               # biomes blend into each other over abo
 var start_cell := 0.0   # the region round the start is always forest, as it has always been
 const BIOME_SHARE := [0.24, 0.12, 0.13, 0.12, 0.12, 0.13, 0.14]   # how much of the land each biome gets: forest, desert, highlands, tundra, swamp, savanna, plains
 var patch_noise := FastNoiseLite.new()
+var polygon_noise := FastNoiseLite.new()   # tundra: the frozen ground cracked into big polygons (tundra_relief)
 # Variety: the same biome is not the same everywhere. Slow noise fields give each stretch of land its own
 # character (how tall the dunes are and which way they run, how jagged the highlands are, how wet the swamp
 # is...), and a faster one gives the woods dense stands, thin patches and open ground inside one region.
@@ -138,6 +139,13 @@ func setup_noise() -> void:
 	soil_noise2.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	soil_noise2.frequency = 0.15
 
+	polygon_noise.seed = 909
+	polygon_noise.noise_type = FastNoiseLite.TYPE_CELLULAR
+	polygon_noise.fractal_type = FastNoiseLite.FRACTAL_NONE
+	polygon_noise.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	polygon_noise.cellular_return_type = FastNoiseLite.RETURN_DISTANCE2_SUB   # near 0 along the cracks between cells
+	polygon_noise.frequency = 1.0 / 28.0
+
 	# The long rivers are laid out once, from the same seed, before any ground is made.
 	streams = Streams.new()
 	streams.build(self, noise.seed)
@@ -242,19 +250,156 @@ func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array(
 	# Tundra: flatter ground (some of it gently undulating). Swamp: low and wet, with more open water in
 	# some places and more raised hummocks in others. Savanna: wide plains, flat or softly rolling.
 	h = lerpf(h, Main.SURFACE_BASE - 1.0, w[2] * (0.7 - 0.3 * maxf(0.0, bb)))
+	if w[2] > 0.0:
+		h += w[2] * tundra_relief(x, z)
 	var hummock := maxf(0.0, -cc) * 1.6 * (0.5 + 0.5 * stand_noise.get_noise_2d(x * 3.0, z * 3.0))
 	h = lerpf(h, Main.SURFACE_BASE - 4.5 - 1.2 * a + hummock * 1.5, w[3] * 0.85)
+	if w[3] > 0.0:
+		h += w[3] * swamp_relief(x, z)
 	h = lerpf(h, Main.SURFACE_BASE + 0.5, w[4] * (0.92 - 0.3 * maxf(0.0, a)))   # savanna
 	h = lerpf(h, Main.SURFACE_BASE + 1.0 + n * 3.0, w[5] * 0.85)   # plains: soft, rolling, open ground
 	# Rolling grass hills across the plains: gentle in some stretches, big swells in others.
 	h += w[5] * hill_noise.get_noise_2d(x, z) * HILL_HEIGHT * (1.0 + 0.65 * bb)
 	return h
 
-# How thick the trees grow here, from about 0.15 (thin, open ground) to 1.8 (a dense stand). 1 near the
-# start. Changes over a couple of hundred units, so within one woodland you walk through thickets, thin
+# ---------- Tundra ----------
+# The tundra is not a flat white sheet. Its ground:
+#   polygons  in wide patches, frozen soil cracks into big polygons (about 28 units across), the cracks sunk as shallow
+#             trenches lined with sorted stones (surface_kind), the middles a little domed;
+#   heaves    low frost humps pushed up by ice in the ground;
+#   drifts    long snowdrifts, all lying the same way, carved by the wind;
+#   pingos    every so often a big hill with an ice core (pingo_at), some with a collapsed crater on top,
+#             and some hollowed into an ice cave (ice_cave_prims).
+const DRIFT_ANGLE := 0.6   # the way the wind lays the drifts
+
+# Where the cracked polygons show: in wide patches, with plain snow between.
+func polygon_patch(x: float, z: float) -> float:
+	return smoothstep(0.0, 0.25, hill_noise.get_noise_2d(x * 0.9 - 4100.0, z * 0.9 + 2700.0))
+
+func tundra_relief(x: float, z: float) -> float:
+	var patch := polygon_patch(x, z)
+	var crack := polygon_noise.get_noise_2d(x, z) + 1.0       # 0 on a crack, rising toward each middle
+	var trench := (1.0 - smoothstep(0.0, 0.12, crack)) * patch
+	var dome := smoothstep(0.12, 0.7, crack) * 0.4 * patch
+	var heave := maxf(0.0, hill_noise.get_noise_2d(x * 3.5 + 500.0, z * 3.5 - 800.0)) * 2.2
+	var ca := cos(DRIFT_ANGLE)
+	var sa := sin(DRIFT_ANGLE)
+	var along := x * ca + z * sa
+	var across := -x * sa + z * ca
+	var drift := smoothstep(0.2, 0.6, hill_noise.get_noise_2d(along * 1.4 + 3000.0, across * 4.0)) * 3.0
+	return dome + heave + drift - trench * 0.9 + pingo_height(x, z)
+
+# How far into a polygon crack a spot is (1 in the middle of a crack), for the stones.
+func tundra_crack(x: float, z: float) -> float:
+	return (1.0 - smoothstep(0.0, 0.12, polygon_noise.get_noise_2d(x, z) + 1.0)) * polygon_patch(x, z)
+
+const PINGO_CELL := 340.0
+var pingo_cache := {}
+var pingo_lock := Mutex.new()
+
+# The pingo in this square of land, if it has one: {x, z, R, H, crater, cave}. Empty when it has none.
+func pingo_in(cell: Vector2i) -> Dictionary:
+	pingo_lock.lock()
+	if pingo_cache.has(cell):
+		var got: Dictionary = pingo_cache[cell]
+		pingo_lock.unlock()
+		return got
+	pingo_lock.unlock()
+	var rng := cell_rng(cell, 5353)
+	var out := {}
+	if rng.randf() < 0.55:
+		var x := (float(cell.x) + rng.randf_range(0.25, 0.75)) * PINGO_CELL
+		var z := (float(cell.y) + rng.randf_range(0.25, 0.75)) * PINGO_CELL
+		if biome_weights(x, z)[2] > 0.9 and edge_dist(x, z) > Main.RIVER_WIDTH + 120.0 \
+				and Vector2(x, z).distance_to(Main.STORAGE_XZ) > 400.0 \
+				and (streams == null or not streams.near(x, z, 70.0)):
+			out = {"x": x, "z": z, "R": rng.randf_range(40.0, 60.0), "H": rng.randf_range(13.0, 20.0),
+				"crater": rng.randf() < 0.45, "cave": rng.randf() < 0.6}
+	pingo_lock.lock()
+	pingo_cache[cell] = out
+	pingo_lock.unlock()
+	return out
+
+func pingo_near(x: float, z: float) -> Dictionary:
+	var c := Vector2i(floori(x / PINGO_CELL), floori(z / PINGO_CELL))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var pg := pingo_in(c + Vector2i(dx, dz))
+			if not pg.is_empty() and Vector2(x - float(pg["x"]), z - float(pg["z"])).length() < float(pg["R"]):
+				return pg
+	return {}
+
+# The pingo whose land this spot is near (a little past its foot), for the cave and its decorations.
+func pingo_near_any(x: float, z: float) -> Dictionary:
+	var c := Vector2i(floori(x / PINGO_CELL), floori(z / PINGO_CELL))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var pg := pingo_in(c + Vector2i(dx, dz))
+			if not pg.is_empty() and Vector2(x - float(pg["x"]), z - float(pg["z"])).length() < float(pg["R"]) + 24.0:
+				return pg
+	return {}
+
+func pingo_height(x: float, z: float) -> float:
+	var pg := pingo_near(x, z)
+	if pg.is_empty():
+		return 0.0
+	var d := Vector2(x - float(pg["x"]), z - float(pg["z"])).length() / float(pg["R"])
+	var h := float(pg["H"]) * pow(maxf(0.0, 1.0 - d * d), 1.3)
+	if pg["crater"]:
+		h -= float(pg["H"]) * 0.35 * (1.0 - smoothstep(0.0, 0.28, d))   # the top has fallen in where the ice melted
+	return h
+
+# An ice cave inside a pingo: a wide, low chamber in its heart, reached by a tunnel from its flank.
+func ice_cave_prims(pg: Dictionary) -> Array:
+	if pg.is_empty() or not pg["cave"]:
+		return []
+	if pg.has("prims"):
+		return pg["prims"]
+	var x := float(pg["x"])
+	var z := float(pg["z"])
+	var R := float(pg["R"])
+	var H := float(pg["H"])
+	var foot := Main.SURFACE_BASE - 1.0
+	var ang := fposmod(x * 0.017 + z * 0.031, TAU)
+	var door := Vector2(x, z) + Vector2(cos(ang), sin(ang)) * R * 0.85
+	var door_y := base_height(door.x, door.y) - 0.6   # the tunnel's middle just under the ground on the flank, so it opens there
+	var mid := Vector3(x, foot + H * 0.3, z)
+	var prims := [
+		make_chamber(mid, Vector3(R * 0.34, H * 0.24, R * 0.3)),
+		make_tunnel(Vector3(door.x, door_y, door.y), Vector3(x + cos(ang) * R * 0.3, foot + H * 0.22, z + sin(ang) * R * 0.3), 2.2),
+	]
+	pg["prims"] = prims
+	pg["mid"] = mid
+	return prims
+
+# The swamp's own ups and downs, added on top of its low, wet ground, so it is never one flat sheet:
+#   hollows   wide shallow dips (about 50 to 80 units across) where water stands after rain;
+#   sloughs   narrow winding channels running between them, in some stretches;
+#   tussocks  small raised clumps of sedge and root, a little above the rest.
+# Negative values are dips. swamp_dip() says how far down into a dip a spot is (for the mud).
+func swamp_relief(x: float, z: float) -> float:
+	var hollow := smoothstep(0.12, 0.5, hill_noise.get_noise_2d(x * 2.2 + 900.0, z * 2.2 - 400.0))
+	# Channels only wind through some stretches, not everywhere.
+	var runs := smoothstep(0.05, 0.35, hill_noise.get_noise_2d(x * 0.8 - 2100.0, z * 0.8 + 1300.0))
+	var slough := (1.0 - smoothstep(0.02, 0.06, absf(moist_noise.get_noise_2d(x * 5.0 - 700.0, z * 5.0 + 250.0)))) * runs
+	var tussock := maxf(0.0, pocket_noise.get_noise_2d(x * 0.7 + 300.0, z * 0.7 - 120.0)) * (1.0 - hollow) * (1.0 - slough)
+	return -hollow * 3.4 - slough * 2.2 + tussock * 1.0
+
+func swamp_dip(x: float, z: float) -> float:
+	return clampf(-swamp_relief(x, z) / 2.0, 0.0, 1.0)
+
+# How much thickets and thin patches show here: full where the land's character changes, half strength
+# inside that from about 450 units out (only trees and undergrowth, never the ground's shape), and none
+# round the spawn.
+func stand_weight(x: float, z: float) -> float:
+	var d := Vector2(x - Main.STORAGE_XZ.x, z - Main.STORAGE_XZ.y).length()
+	return maxf(variety(x, z), 0.5 * smoothstep(450.0, 900.0, d))
+
+# How thick the trees grow here, from about 0.15 (thin, open ground) to 1.8 (a dense stand). 1 round the
+# spawn. Changes over a couple of hundred units, so within one woodland you walk through thickets, thin
 # patches and back again.
 func stand_density(x: float, z: float) -> float:
-	var v := variety(x, z)
+	var v := stand_weight(x, z)
 	if v <= 0.0:
 		return 1.0
 	var s := stand_noise.get_noise_2d(x, z) * 1.6
@@ -284,6 +429,12 @@ func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Arra
 		h = lerpf(h, float(p["rim"]), flat)
 		var deep_from := 0.45 if p.get("lake", false) else 0.3   # lakes keep their full depth over a wider middle, room for the big fish
 		h -= float(p["depth"]) * (1.0 - smoothstep(r * deep_from, r, d))
+		if p.has("island"):
+			# An island: a low mound rising out of the lake, its top a little above the water.
+			var isl: Vector3 = p["island"]
+			var di := Vector2(x - isl.x, z - isl.z).length()
+			var top := float(p["level0"]) + 1.2 + 0.6 * smoothstep(isl.y, 0.0, di)
+			h = lerpf(h, maxf(h, top), 1.0 - smoothstep(isl.y * 0.7, isl.y * 1.6, di))
 
 	# The long rivers cut their channels through the land.
 	if streams != null:
@@ -314,10 +465,37 @@ func surface_kind(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array
 		var r: float = p["radius"]
 		var d := pool_dist(p, x, z)
 		if p.get("lake", false):
+			var lt := LakeTypes.of(p)
+			var shores: Array = lt["shores"]
+			if p.has("island"):
+				var isl: Vector3 = p["island"]
+				var di := Vector2(x - isl.x, z - isl.z).length()
+				if di < isl.y * 0.75:
+					return Blocks.GRASS if lt["shores"][0] != Blocks.SAND else Blocks.SAND   # the island's top
+				if di < isl.y * 1.05:
+					return int(shores[0])   # its shore
 			if d < r * 0.8:
-				return Blocks.MUD     # the lake bed
-			if d < r * 0.87:
-				return Blocks.SAND    # a thin beach, then grass and bushes
+				# The lake bed: sand and gravel in the shallows, where waves wash the silt away, then patches of
+				# sand on silt, then soft dark silt in the deep with the odd gravel bar. Stony lakes are stony all
+				# the way down; bog lakes and waterholes are silt nearly everywhere.
+				var pn := patch_noise2.get_noise_2d(x, z)
+				var kind := str(p.get("type", "clear"))
+				if kind == "tarn" or kind == "icy":
+					return Blocks.STONE if pn > 0.4 else Blocks.GRAVEL
+				if kind == "bog" or kind == "waterhole":
+					return Blocks.SAND if pn > 0.65 and d > r * 0.6 else Blocks.MUD
+				if d > r * 0.64:
+					return Blocks.GRAVEL if pn > 0.3 else Blocks.SAND
+				if d > r * 0.42:
+					return Blocks.SAND if pn > 0.15 else Blocks.MUD
+				return Blocks.GRAVEL if pn > 0.6 else Blocks.MUD
+			# The bank: its kind's shore, the materials mixed in stretches round the lake, wider for sandy
+			# oases and muddy waterholes.
+			var reach := 0.97 if shores[0] == Blocks.SAND or shores[0] == Blocks.MUD and shores.size() == 1 else 0.88
+			if d < r * reach:
+				var ang := atan2(z - float(p["z"]), x - float(p["x"]))
+				var pick := int(floor((sin(ang * 3.0 + float(p["x"]) * 0.01) * 0.5 + 0.5 + 0.3 * patch_noise2.get_noise_2d(x * 2.0, z * 2.0)) * float(shores.size()) * 0.999))
+				return int(shores[clampi(pick, 0, shores.size() - 1)])
 			continue
 		if d < r * 1.1:
 			return Blocks.MUD
@@ -329,8 +507,12 @@ func surface_kind(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array
 		Main.HIGHLANDS:
 			return Blocks.GRAVEL if patch_noise2.get_noise_2d(x, z) > 0.1 else Blocks.STONE
 		Main.TUNDRA:
+			if tundra_crack(x, z) > 0.45:
+				return Blocks.GRAVEL   # sorted stones line the polygon cracks
 			return Blocks.GRAVEL if patch_noise2.get_noise_2d(x, z) > 0.55 else Blocks.SNOW
 		Main.SWAMP:
+			if swamp_dip(x, z) > 0.45:
+				return Blocks.MUD   # the bottoms of the hollows and sloughs are bare mud
 			return Blocks.GRASS if patch_noise.get_noise_2d(x, z) > 0.0 else Blocks.MUD
 		Main.SAVANNA:
 			return Blocks.CLAY if patch_noise2.get_noise_2d(x, z) > 0.45 else Blocks.DRY_GRASS
@@ -396,7 +578,16 @@ func prepare_chunk(cpos: Vector3i, cache: Dictionary) -> Dictionary:
 		for pr in rival_prims:
 			if aabb_hits(pr["lo"], pr["hi"], lo, hi):
 				rprims.append(pr)
-	return {"cpos": cpos, "near": snapshot(near), "cones": snapshot(cones), "prims": snapshot(mound.get("prims", [])), "dead": mound.get("dead", false), "rprims": snapshot(rprims)}
+	var iprims := []
+	var cmid := Vector3(origin) + Vector3.ONE * float(Chunk.SIZE) * 0.5
+	var pg := pingo_near_any(cmid.x, cmid.z)
+	if not pg.is_empty():
+		var lo2 := Vector3(origin)
+		var hi2 := lo2 + Vector3.ONE * Chunk.SIZE
+		for pr in ice_cave_prims(pg):
+			if aabb_hits(pr["lo"], pr["hi"], lo2, hi2):
+				iprims.append(pr)
+	return {"cpos": cpos, "near": snapshot(near), "cones": snapshot(cones), "prims": snapshot(mound.get("prims", [])), "dead": mound.get("dead", false), "rprims": snapshot(rprims), "iprims": snapshot(iprims)}
 
 static func snapshot(list: Array) -> Array:
 	var out := []
@@ -412,6 +603,7 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 	var cones: Array = job["cones"]
 	var prims: Array = job["prims"]
 	var rprims: Array = job.get("rprims", [])
+	var iprims: Array = job.get("iprims", [])
 	var dead_mound: bool = job["dead"]
 	var chunk: Chunk = null
 	var all_solid := true   # stays true while every voxel in this chunk is fully solid
@@ -513,6 +705,14 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 						dens = clampf(sdf3, -1.0, 1.0)
 					if sdf3 < 1.2 and dens > 0.0 and mat != Blocks.STONE:
 						mat = Blocks.DIRT
+
+				# Ice caves inside the pingos: carved out, with packed snow and ice for walls.
+				for pr in iprims:
+					var sdf4 := prim_sdf(pr, x, y, z)
+					if sdf4 < dens:
+						dens = clampf(sdf4, -1.0, 1.0)
+					if sdf4 < 1.5 and dens > 0.0:
+						mat = Blocks.SNOW
 
 				if dens < 1.0:
 					all_solid = false
@@ -709,6 +909,10 @@ func air_floor(x: float, z: float) -> float:
 func far_lake_level(x: float, z: float) -> float:
 	for p in pools_at(x, z):
 		if p.get("lake", false) and pool_dist(p, x, z) < float(p["radius"]) * 0.8:
+			if p.has("island"):
+				var isl: Vector3 = p["island"]
+				if Vector2(x - isl.x, z - isl.z).length() < isl.y:
+					continue   # the island stands out of the water
 			return float(p["level0"])
 	if streams != null:
 		var sm := streams.sample(x, z)
@@ -1251,7 +1455,15 @@ func make_lake_wobble(rng: RandomNumberGenerator) -> PackedFloat32Array:
 	return w
 
 # Distance from a pool's middle, stretched so a lake's odd outline counts as a circle of its radius.
+static var pool_dist_warned := false
 func pool_dist(p: Dictionary, x: float, z: float) -> float:
+	if not p.has("x"):
+		# Not a pool or lake (a river piece, or nothing at all): treat it as far away instead of crashing.
+		# The first time, say where the call came from, so the caller can be fixed.
+		if not pool_dist_warned:
+			pool_dist_warned = true
+			push_warning("pool_dist got a water body with no middle (kind: %s). Called from: %s" % [str(p.get("kind", "none")), str(get_stack())])
+		return INF
 	var dx := x - float(p["x"])
 	var dz := z - float(p["z"])
 	var d := sqrt(dx * dx + dz * dz)
@@ -1294,6 +1506,16 @@ func ready_pools(col: Vector2i) -> void:
 # A big, deep forest lake with grassy banks. The square holding the start always gets one, a short walk away.
 # It has to sit well inside its square, because ground_height() only looks at the square's own water.
 func try_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
+	if try_old_lake(cell, origin, list):
+		dress_lake(cell, list[list.size() - 1])
+		return true
+	if try_new_lake(cell, origin, list):
+		dress_lake(cell, list[list.size() - 1])
+		return true
+	return false
+
+# The lakes the world always had: the same dice in the same order, so each stands where it always stood.
+func try_old_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
 	var rng := cell_rng(cell, 4242)
 	var is_start := cell == Vector2i(0, 0)
 	if not is_start and rng.randf() > Main.LAKE_CHANCE:
@@ -1333,7 +1555,146 @@ func try_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
 		return true
 	return false
 
+# Lakes in the biomes that had none (desert oases, savanna waterholes, mountain lakes, frozen lakes, swamp
+# lakes), with their own dice. Never where you have already dug, so saved ground and new water never clash.
+func try_new_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
+	var rng := cell_rng(cell, 4244)
+	var mid := origin + Vector2.ONE * float(Main.POOL_CELL) * 0.5
+	var biome := biome_at(mid.x, mid.y)
+	if rng.randf() > float(LakeTypes.NEW_LAKE_CHANCE[clampi(biome, 0, 6)]):
+		return false
+	for t in 6:
+		var radius := rng.randf_range(30.0, 50.0)
+		var margin := radius * 1.9 + 4.0
+		var x := origin.x + rng.randf_range(margin, Main.POOL_CELL - margin)
+		var z := origin.y + rng.randf_range(margin, Main.POOL_CELL - margin)
+		if edge_dist(x, z) < Main.RIVER_WIDTH + radius * 1.9 + 10.0:
+			continue
+		if streams != null and streams.near(x, z, radius * 1.9 + 30.0):
+			continue
+		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius * 1.5 + 60.0:
+			continue
+		if biome_at(x, z) != biome or dug_near(x, z, radius * 1.9 + 16.0):
+			continue
+		var depth := rng.randf_range(10.0, 13.0)
+		var rim := base_height(x, z)
+		var bound := radius * 1.12 + 2.0
+		var p := {
+			"kind": "pool", "lake": true, "x": x, "z": z, "radius": radius, "depth": depth, "rim": rim,
+			"wob": make_lake_wobble(rng),
+			"stock": radius * radius * 10.0, "stock_max": radius * radius * 10.0,
+			"floor": rim - depth,
+			"level0": rim - 0.25 * depth,
+			"bound": Vector2(bound, bound), "seed": Vector2(x, z),
+			"built": false, "dirty": false, "new": true,
+		}
+		list.append(p)
+		water.unbuilt_water.append(p)
+		return true
+	return false
+
+# Is there ground you have dug (saved in your game) within `reach` of (x, z)?
+func dug_near(x: float, z: float, reach: float) -> bool:
+	if m == null or m.save == null:
+		return false
+	var cs := float(Chunk.SIZE)
+	for k in m.save.chunk_cache:
+		var cp: Vector3i = k
+		if Vector2((float(cp.x) + 0.5) * cs - x, (float(cp.z) + 0.5) * cs - z).length() < reach + cs:
+			return true
+	return false
+
+# Gives a lake its kind (lake_types.gd), and, where nobody has dug beside it, its kind's size and depth
+# and sometimes an island. The lake's middle stays put.
+func dress_lake(cell: Vector2i, p: Dictionary) -> void:
+	var rng := cell_rng(cell, 4343)
+	var x: float = p["x"]
+	var z: float = p["z"]
+	var kind := LakeTypes.pick(biome_at(x, z), rng)
+	p["type"] = kind
+	var t := LakeTypes.of(p)
+	var size_roll := rng.randf()
+	var depth_roll := rng.randf()
+	var island_roll := rng.randf()
+	var ia := rng.randf() * TAU
+	var id := rng.randf_range(0.05, 0.25)
+	var ir := rng.randf_range(0.12, 0.2)
+	if dug_near(x, z, float(p["radius"]) * 1.9 + 16.0):
+		return   # you have dug here: the lake keeps the shape your saved ground was made with
+	var sz: Array = t["size"]
+	var dp: Array = t["depth"]
+	var radius := minf(lerpf(float(sz[0]), float(sz[1]), size_roll), float(p["radius"]) if not p.get("new", false) else 60.0)
+	var depth := lerpf(float(dp[0]), float(dp[1]), depth_roll)
+	p["radius"] = radius
+	p["depth"] = depth
+	p["floor"] = float(p["rim"]) - depth
+	p["level0"] = float(p["rim"]) - 0.25 * depth
+	var bound := radius * 1.12 + 2.0
+	p["bound"] = Vector2(bound, bound)
+	p["stock"] = radius * radius * 10.0
+	p["stock_max"] = radius * radius * 10.0
+	if island_roll < float(t["island"]):
+		# An island off-centre, its top a little above the water.
+		p["island"] = Vector3(x + cos(ia) * radius * id, radius * ir, z + sin(ia) * radius * id)
+
 func gen_pool_cell(cell: Vector2i) -> void:
+	gen_pool_cell_inner(cell)
+	gen_marsh(cell, pool_cells[cell])
+
+# ---------- Swamp water ----------
+# A swamp lies at the water table: still, dark water stands in every hollow and slough, and in the wide low
+# stretches the ground goes under altogether, leaving tussocks, roots and trunks poking out. Each 64-unit square
+# of swamp gets one body of water (water.gd, kind "marsh") at the same level everywhere, so the squares meet
+# with no step. It never changes the ground: the water simply fills whatever is below the line, starting from
+# the low spots found here. It keeps clear of pools and lakes, which have their own water.
+const MARSH_SQ := 64
+const MARSH_LEVEL := -5.3   # below Main.SURFACE_BASE: the swamp's water table
+
+func marsh_level() -> float:
+	return Main.SURFACE_BASE + MARSH_LEVEL
+
+func gen_marsh(cell: Vector2i, pools: Array) -> void:
+	if water == null:
+		return
+	var origin := Vector2(cell) * float(Main.POOL_CELL)
+	var n := int(Main.POOL_CELL / MARSH_SQ)
+	var level := marsh_level()
+	for i in n:
+		for j in n:
+			var o := origin + Vector2(i, j) * float(MARSH_SQ)
+			var mid := o + Vector2.ONE * float(MARSH_SQ) * 0.5
+			if biome_weights(mid.x, mid.y)[3] < 0.5:
+				continue   # not swamp here
+			if edge_dist(mid.x, mid.y) < Main.RIVER_WIDTH + 60.0:
+				continue
+			var seeds := []
+			for gx in 8:
+				for gz in 8:
+					var x := o.x + 4.0 + float(gx) * 8.0
+					var z := o.y + 4.0 + float(gz) * 8.0
+					if base_height(x, z) > level - 0.4:
+						continue
+					var clear := true
+					for q in pools:
+						var r := float(q["radius"])
+						if Vector2(x - float(q["x"]), z - float(q["z"])).length() < r * 1.9 + 4.0:
+							clear = false
+					if clear and (streams == null or not streams.near(x, z, 6.0)):
+						seeds.append(Vector2i(roundi(x), roundi(z)))
+			if seeds.is_empty():
+				continue
+			var half := float(MARSH_SQ) * 0.5
+			var p := {
+				"kind": "marsh", "type": "bog", "x": mid.x, "z": mid.y, "radius": half, "depth": 4.5,
+				"rim": level, "seeds": seeds,
+				"stock": 1.0e9, "stock_max": 1.0e9,
+				"floor": level - 4.5, "level0": level,
+				"bound": Vector2(half - 0.5, half - 0.5), "seed": mid,
+				"built": false, "dirty": false,
+			}
+			water.unbuilt_water.append(p)
+
+func gen_pool_cell_inner(cell: Vector2i) -> void:
 	var list := []
 	pool_cells[cell] = list
 	var rng := cell_rng(cell, 777)
@@ -1354,8 +1715,8 @@ func gen_pool_cell(cell: Vector2i) -> void:
 		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius + 14.0:
 			continue
 		var wb := biome_weights(x, z)
-		if wb[1] > 0.05 or wb[0] > 0.3:
-			continue   # no pools on rocky ridges or deep in the desert
+		if wb[1] > 0.05 or wb[0] > 0.3 or wb[2] > 0.3:
+			continue   # no pools on rocky ridges, deep in the desert or in the frozen tundra
 		if wb[3] < 0.5 and wb[4] < 0.5 and wb[5] < 0.5 and rng.randf() > 0.3:
 			continue   # pools are likelier in the swamp and the savanna
 		if wb[4] >= 0.5:

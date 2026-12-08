@@ -13,23 +13,14 @@ const STUCK_SECONDS := 5.0
 var ant: Ant
 var velocity := Vector3.ZERO
 var age := 0.0
+var look: MeshInstance3D
 
 func _ready() -> void:
-	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.4
-	sm.height = 0.8
-	sm.radial_segments = 12
-	sm.rings = 6
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.95, 0.95, 1.0, 0.85)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.emission_enabled = true
-	mat.emission = Color(0.8, 0.85, 1.0)
-	mat.emission_energy_multiplier = 0.8
-	sm.material = mat
-	mi.mesh = sm
-	add_child(mi)
+	# A loose tangle of silk with strands streaming out behind (web_look.gd), turned to face where it flies.
+	look = WebLook.instance(WebLook.bolus_mesh())
+	add_child(look)
+	if velocity.length_squared() > 0.01:
+		look.basis = Basis.looking_at(velocity.normalized(), Vector3.UP if absf(velocity.normalized().y) < 0.95 else Vector3.RIGHT)
 
 func _physics_process(delta: float) -> void:
 	age += delta
@@ -47,6 +38,7 @@ func _physics_process(delta: float) -> void:
 		queue_free()
 		return
 	global_position += step
+	look.rotate_object_local(Vector3(0, 0, 1), delta * 5.0)   # the tangle tumbles as it flies
 	if is_instance_valid(ant):
 		var target := ant.global_position + ant.basis.y * 0.4
 		if global_position.distance_to(target) < HIT_RADIUS:

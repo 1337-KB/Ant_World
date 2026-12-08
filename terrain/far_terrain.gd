@@ -20,6 +20,35 @@ var sink := 2.5                # drawn this far under the real ground, so the de
 var tree_skip := 285.0         # real trees are drawn up to about here, so none are added closer
 var tree_chance := 0.55        # share of grid points that get a tree, in wooded biomes
 var draw_mounds := true
+var density_fn: Callable       # (x, z) -> how thick the woods are here (1 normal; terrain.gd stand_density)
+var woodland_fn: Callable      # (x, z, biome) -> the kind of woodland here, for the stand-ins' colour (woodlands.gd)
+var tree_mat: ShaderMaterial
+
+# The stand-in trees fade in by distance from the camera, over the same few units where the real trees
+# fade out (Main.tree_fade_end), so the hand-over has neither a gap nor doubled trees. Being worked out
+# on screen, it stays right however far you have walked since the picture was last rebuilt.
+const TREE_SHADER := """
+shader_type spatial;
+render_mode cull_disabled;
+uniform float handover = 186.0;   // real trees are gone by here
+uniform float band = 14.0;        // over how far the stand-ins fade in
+varying float dist;
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+void vertex() {
+	dist = length(MODEL_MATRIX[3].xyz - INV_VIEW_MATRIX[3].xyz);
+}
+void fragment() {
+	if (hash21(FRAGCOORD.xy) > smoothstep(handover - band, handover, dist)) {
+		discard;
+	}
+	ALBEDO = COLOR.rgb;
+	ROUGHNESS = 1.0;
+}
+"""
 
 var height_fn: Callable        # (x, z) -> ground height
 var kind_fn: Callable          # (x, z) -> block id of the surface
@@ -56,10 +85,10 @@ func _ready() -> void:
 	mesh_node.extra_cull_margin = 2000.0
 	add_child(mesh_node)
 
-	var tree_mat := StandardMaterial3D.new()
-	tree_mat.vertex_color_use_as_albedo = true
-	tree_mat.roughness = 1.0
-	tree_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tree_mat = ShaderMaterial.new()
+	var tsh := Shader.new()
+	tsh.code = TREE_SHADER
+	tree_mat.shader = tsh
 	trees_node = MultiMeshInstance3D.new()
 	trees_node.material_override = tree_mat
 	trees_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -137,9 +166,43 @@ func mound_mesh() -> ArrayMesh:
 		pts.append(Vector2(pow(1.0 - t, 0.7) * (1.0 if i < 8 else 0.0), t))
 	return lathe(pts, 14)
 
-func tree_color(biome: int, h: int) -> Color:
+# Where the real trees hand over to the stand-ins (Main.apply_draw_distance). Stand-ins are made from a
+# little inside it, so the fade has trees to fade in, and the picture is rebuilt to match.
+func set_handover(d: float) -> void:
+	if tree_mat != null:
+		tree_mat.set_shader_parameter("handover", d)
+	var skip := maxf(d - 40.0, hole)
+	if absf(skip - tree_skip) > 1.0:
+		tree_skip = skip
+		center = Vector2(INF, INF)
+
+# How common stand-in trees are in each biome, against the forest (1).
+const BIOME_TREES := [1.0, 0.0, 0.9, 0.6, 0.8, 0.3, 0.25]
+
+# Stand-in colours by kind of woodland, so a birch grove, a maple wood or a cherry grove reads from afar.
+const WOODLAND_COLOR := {
+	"Birch grove": Color(0.2, 0.34, 0.12), "Autumn maple wood": Color(0.5, 0.2, 0.06), "Spruce taiga": Color(0.05, 0.18, 0.1),
+	"Ancient grove": Color(0.06, 0.2, 0.08), "Oak woodland": Color(0.1, 0.25, 0.09), "Larch woods": Color(0.36, 0.3, 0.08),
+	"Snow-laden firs": Color(0.42, 0.46, 0.48), "Cherry blossom groves": Color(0.7, 0.45, 0.5), "Cypress bayou": Color(0.08, 0.2, 0.1),
+	"Acacia plain": Color(0.2, 0.26, 0.1), "Baobab stand": Color(0.22, 0.24, 0.1), "Marula scrub": Color(0.18, 0.26, 0.1),
+	"Willow marsh": Color(0.16, 0.3, 0.12), "Mangrove tangle": Color(0.08, 0.22, 0.1), "Pine slopes": Color(0.08, 0.28, 0.14),
+	"Wind-bent ridge": Color(0.1, 0.22, 0.12), "Hedgerow meadow": Color(0.12, 0.26, 0.08),
+}
+
+func tree_color(biome: int, h: int, x: float = 0.0, z: float = 0.0) -> Color:
 	var g := 0.85 + 0.3 * float((h >> 16) & 255) / 255.0
+	if woodland_fn.is_valid() and biome != 3:
+		var name := str(woodland_fn.call(x, z, biome))
+		if WOODLAND_COLOR.has(name):
+			var wc: Color = WOODLAND_COLOR[name]
+			return Look.mute(Color(wc.r * g, wc.g * g, wc.b * g))
 	match biome:
+		4:
+			return Look.mute(Color(0.1 * g, 0.24 * g, 0.11 * g))   # swamp
+		5:
+			return Look.mute(Color(0.2 * g, 0.25 * g, 0.1 * g))    # savanna
+		6:
+			return Look.mute(Color(0.11 * g, 0.27 * g, 0.1 * g))   # plains
 		0:
 			return Look.mute(Color(0.07 * g, 0.26 * g, 0.13 * g))
 		2:
@@ -198,8 +261,12 @@ func update(pos: Vector2) -> void:
 				ws[i] = 0
 				if biome_fn.is_valid() and Vector2(x - cen.x, z - cen.y).length() > tree_skip and not (glade_fn.is_valid() and float(glade_fn.call(x, z)) > 0.1):
 					var hh := hash(Vector2i(roundi(x / step), roundi(z / step)))
-					if float(hh & 255) / 255.0 < tree_chance:
-						var tc := tree_color(int(biome_fn.call(x, z)), hh)
+					var biome := int(biome_fn.call(x, z))
+					var chance := tree_chance * float(BIOME_TREES[clampi(biome, 0, 6)])
+					if density_fn.is_valid():
+						chance *= float(density_fn.call(x, z))   # thickets and thin patches, as the real woods
+					if float(hh & 255) / 255.0 < chance:
+						var tc := tree_color(biome, hh, x, z)
 						if tc.a > 0.0:
 							(job["trees"] as Array).append([x + float((hh >> 8) & 15) - 7.5, hs[i] + sink, z + float((hh >> 12) & 15) - 7.5, 0.8 + 0.6 * float((hh >> 24) & 255) / 255.0, tc])
 		job["row"] = r + 1

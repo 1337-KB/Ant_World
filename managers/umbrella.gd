@@ -13,7 +13,7 @@ extends Node
 
 const RAIN_LIFE := 120.0       # seconds open in the rain before it is spent
 const DRY_WEAR := 0.25         # wear per second open when it is not raining on you
-const WILT_TIME := 1800.0      # seconds after it is made that it wilts anyway (3 days of 10 minutes)
+const WILT_TIME := 3.0 * Main.DAY_LENGTH   # seconds after it is made that it wilts anyway (3 days)
 const WALK := 0.7              # how fast you walk while holding it open
 
 var m: Main

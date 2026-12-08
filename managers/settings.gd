@@ -34,7 +34,8 @@ const DEFAULTS := {
 	"hints": true, "help_line": true,
 }
 const RADIUS_NEAR := 6       # columns of detailed ground drawn around you at the Near end of Draw distance...
-const RADIUS_FAR := 14       # ...and at the Far end (12 was the old fixed amount)
+const RADIUS_MID := 12       # ...at the default (three quarters along, the old fixed amount)...
+const RADIUS_FAR := 18       # ...and at the Far end
 const FOV_MIN := 60.0
 const FOV_MAX := 95.0
 const SCALE_MIN := 0.5       # share of the screen size the 3D picture is drawn at, at the Soft end of Sharpness
@@ -169,7 +170,9 @@ func apply(key: String) -> void:
 		"render_scale":
 			m.get_viewport().scaling_3d_scale = lerpf(SCALE_MIN, 1.0, float(v))
 		"draw_distance":
-			m.stream.mesh_radius = roundi(lerpf(RADIUS_NEAR, RADIUS_FAR, float(v)))
+			var dv := float(v)
+			var cols := lerpf(RADIUS_NEAR, RADIUS_MID, dv / 0.75) if dv <= 0.75 else lerpf(RADIUS_MID, RADIUS_FAR, (dv - 0.75) / 0.25)
+			m.apply_draw_distance(roundi(cols))
 		"fov":
 			if m.ant != null and m.ant.camera != null:
 				m.ant.camera.fov = lerpf(FOV_MIN, FOV_MAX, float(v))

@@ -8,13 +8,15 @@ extends RefCounted
 
 var m: Main
 
-var spray: CPUParticles3D
+var spray: LiquidStream        # the acid spray (combat/liquid_stream.gd)
+var wet_t := 0.0
+var douse_wet_t := 0.0
 var rock_cd := 0.0
 var class_menu_open := false
 var class_open_frame := -1
 var class_layer: CanvasLayer
 var class_buttons: Array = []
-var douse_fx: CPUParticles3D
+var douse_fx: LiquidStream     # the water spray
 var fire_cd := 0.0
 var splash_t := 0.0
 var douse_splash_t := 0.0
@@ -22,16 +24,20 @@ var douse_splash_t := 0.0
 func setup(main: Main) -> void:
 	m = main
 
+const ACID_SPEED := 15.0      # launch speed of the acid jet (the soldier's is faster, so it reaches further)
+const ACID_FALL := 4.0        # how much it drops over its flight
+const WATER_SPEED := 14.0
+const WATER_FALL := 7.0       # water arcs down more
+
 func setup_spray() -> void:
-	spray = Effects.make(110, 0.45, 0.4, true,
-		[Color(0.9, 1.0, 0.45, 0.95), Color(0.45, 1.0, 0.15, 0.75), Color(0.1, 0.65, 0.05, 0.0)], [0.7, 1.0, 0.3])
-	spray.emitting = false
-	spray.direction = Vector3(0, 0, -1)   # straight ahead of the node; we aim the node itself
-	spray.spread = 8.0
-	spray.initial_velocity_min = 13.0
-	spray.initial_velocity_max = 17.0
-	spray.gravity = Vector3(0, -3.0, 0)
+	spray = LiquidStream.new()
 	m.add_child(spray)
+	spray.setup("acid")
+	apply_spray_role()
+
+# Where the sprays leave the ant: just in front of the head, so they read clearly from behind.
+func jet_origin() -> Vector3:
+	return m.ant.global_position + m.ant.basis.y * 0.55 - m.ant.basis.z * 0.45
 
 # Where a stream from origin along aim first hits solid ground, or Vector3.INF if it runs out.
 func stream_end(origin: Vector3, aim: Vector3, reach: float) -> Vector3:
@@ -50,29 +56,28 @@ func handle_spray(delta: float) -> void:
 	if m.ant.acid_locked and m.ant.acid >= 20.0:
 		m.ant.acid_locked = false
 	var spraying := want and m.ant.acid > 0.0 and not m.ant.acid_locked
-	spray.emitting = spraying
+	var cam := m.ant.camera
+	var aim := -cam.global_transform.basis.z
+	var origin := jet_origin()
+	var end := spray.update(delta, spraying, origin, aim, m.ant.basis.y, m.get_world_3d().direct_space_state, [m.ant.get_rid()])
+	# Where the spray lands: drops spatter and fizz over the patch it covers, and leave wet, etched spots.
+	splash_t -= delta
+	wet_t -= delta
+	if end != Vector3.INF and splash_t <= 0.0:
+		splash_t = 0.07
+		Effects.acid_splash(m, spray.scatter(end, origin))
+		if wet_t <= 0.0:
+			wet_t = 0.3
+			Effects.wet_spot(m, spray.scatter(end, origin), true, spray.hit_normal)
 
 	if not spraying:
-		m.ant.acid = minf(Ant.ACID_MAX, m.ant.acid + Main.ACID_REGEN * delta)
+		m.ant.acid = minf(m.ant.acid_max, m.ant.acid + Main.ACID_REGEN * delta)
 		return
 
 	m.ant.acid = maxf(0.0, m.ant.acid - Main.ACID_DRAIN * delta)
 	if m.ant.acid <= 0.0:
 		m.ant.acid_locked = true
 		m.show_message("Out of acid.")
-
-	var cam := m.ant.camera
-	var aim := -cam.global_transform.basis.z
-	var origin := m.ant.global_position + m.ant.basis.y * 0.7
-	spray.global_transform = Transform3D(Basis.looking_at(aim, m.ant.basis.y), origin)
-
-	# A splash where the stream lands.
-	splash_t -= delta
-	if splash_t <= 0.0:
-		splash_t = 0.12
-		var end := stream_end(origin, aim, Main.SPRAY_RANGE * m.ant.stat("spray_range"))
-		if end != Vector3.INF:
-			Effects.acid_splash(m, end)
 
 	var spray_reach := Main.SPRAY_RANGE * m.ant.stat("spray_range")
 	var cone_cos := minf(0.96, 0.88 + 0.04 * (m.ant.stat("spray_range") - 1.0))
@@ -88,6 +93,7 @@ func handle_spray(delta: float) -> void:
 			continue
 		var off_axis := (to_c - aim * along).length()
 		if off_axis < along * cone_tan + cr.hit_radius:
+			cr.acid_hit_ms = Time.get_ticks_msec()   # an acid kill, if it dies now (upgrades.gd)
 			cr.take_damage(Main.SPRAY_DPS * m.ant.stat("spray_dmg") * delta)
 
 # ---------- Ant classes ----------
@@ -197,15 +203,17 @@ func choose_role(i: int) -> void:
 # Longer range for soldiers: the drops fly faster and live longer.
 func apply_spray_role() -> void:
 	var reach: float = m.ant.stat("spray_range")
-	spray.initial_velocity_min = 13.0 * reach
-	spray.initial_velocity_max = 17.0 * reach
-	spray.lifetime = 0.45 * (1.0 + 0.35 * (reach - 1.0))
+	# The drops fly as far as the spray's real reach, so what you see is what hurts.
+	spray.set_power(ACID_SPEED * (1.0 + 0.45 * (reach - 1.0)), ACID_FALL, Main.SPRAY_RANGE * reach)
 
 func convert_soil_to_rock() -> void:
-	if m.ant.role != 1 or m.building.build_mode or m.ant.controls_locked:
+	if m.building.build_mode or m.ant.controls_locked:
 		return
-	if m.ant.rocks >= Ant.ROCK_CAP:
-		m.show_message("You cannot carry more rocks.")
+	if m.ant.rocks >= m.ant.rock_cap():
+		if m.ant.role == 1:
+			m.show_message("You cannot carry more rocks.")
+		else:
+			m.show_message("Workers can carry %d rocks. Soldiers carry %d." % [Ant.WORKER_ROCK_CAP, Ant.ROCK_CAP])
 	elif m.ant.soil < Main.SOIL_PER_ROCK:
 		m.show_message("You need %d soil to make a rock." % int(Main.SOIL_PER_ROCK))
 	else:
@@ -216,7 +224,7 @@ func throw_rock() -> void:
 	if m.ant.umbrella_open:
 		m.show_message("Fold your umbrella away first.")
 		return
-	if m.ant.role != 1 or m.building.build_mode or m.ant.controls_locked or rock_cd > 0.0:
+	if m.building.build_mode or m.ant.controls_locked or rock_cd > 0.0:
 		return
 	if m.ant.rocks <= 0:
 		m.show_message("No rocks. Press Y to turn soil into rocks.")
@@ -251,15 +259,10 @@ const DOUSE_RANGE := 9.0
 const WATER_DRAIN := 25.0   # water used per second of dousing
 
 func setup_douse() -> void:
-	douse_fx = Effects.make(110, 0.5, 0.36, true,
-		[Color(0.85, 0.95, 1.0, 0.9), Color(0.4, 0.7, 1.0, 0.7), Color(0.2, 0.45, 1.0, 0.0)], [0.7, 1.0, 0.3])
-	douse_fx.emitting = false
-	douse_fx.direction = Vector3(0, 0, -1)
-	douse_fx.spread = 10.0
-	douse_fx.initial_velocity_min = 12.0
-	douse_fx.initial_velocity_max = 16.0
-	douse_fx.gravity = Vector3(0, -6.0, 0)
+	douse_fx = LiquidStream.new()
 	m.add_child(douse_fx)
+	douse_fx.setup("water")
+	douse_fx.set_power(WATER_SPEED, WATER_FALL, DOUSE_RANGE)
 
 func handle_fire(delta: float) -> void:
 	fire_cd -= delta
@@ -272,20 +275,21 @@ func handle_fire(delta: float) -> void:
 	h_down = h
 
 	var dousing := active and Settings.held(KEY_J) and m.ant.water > 0.0
-	douse_fx.emitting = dousing
+	var cam := m.ant.camera
+	var aim := -cam.global_transform.basis.z
+	var origin := jet_origin()
+	var wend := douse_fx.update(delta, dousing, origin, aim, m.ant.basis.y, m.get_world_3d().direct_space_state, [m.ant.get_rid()])
+	douse_splash_t -= delta
+	douse_wet_t -= delta
+	if wend != Vector3.INF and douse_splash_t <= 0.0:
+		douse_splash_t = 0.07
+		Effects.water_splash(m, douse_fx.scatter(wend, origin))
+		if douse_wet_t <= 0.0:
+			douse_wet_t = 0.25
+			Effects.wet_spot(m, douse_fx.scatter(wend, origin), false, douse_fx.hit_normal)
 	if not dousing:
 		return
 	m.ant.water = maxf(0.0, m.ant.water - WATER_DRAIN * delta)
-	var cam := m.ant.camera
-	var aim := -cam.global_transform.basis.z
-	var origin := m.ant.global_position + m.ant.basis.y * 0.7
-	douse_fx.global_transform = Transform3D(Basis.looking_at(aim, m.ant.basis.y), origin)
-	douse_splash_t -= delta
-	if douse_splash_t <= 0.0:
-		douse_splash_t = 0.12
-		var wend := stream_end(origin, aim, DOUSE_RANGE)
-		if wend != Vector3.INF:
-			Effects.water_splash(m, wend)
 	for f in Registry.of("fires"):
 		if not is_instance_valid(f):
 			continue

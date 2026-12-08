@@ -89,11 +89,13 @@ var wet := 0.0         # 0 to 1: how far a rain shower's clouds have rolled in (
 var snow_blue := 0.0   # 0 to 1: how much the sky light is tinted blue over snow (tundra)
 var dust := 0.0        # 0 to 1 each, set by weather.gd: a sandstorm,
 var snow_fall := 0.0   # falling snow,
+var blizzard := 0.0    # a blizzard (weather.gd): the view closes right in, a white-out,
 var thick_mist := 0.0  # a swamp mist that hangs all day,
 var storm := 0.0       # thunderstorm clouds (darker than rain),
 var flash := 0.0       # and a lightning flash
 
 const MOON_ENERGY := 0.6   # how bright the moon is. Raise for brighter nights.
+var high_view := 0.0       # 0 on the ground, 1 well above it: the haze is pushed back (update_mist)
 
 func update_mist(delta: float, h: float, phase: float) -> void:
 	var low_sun := 1.0 - smoothstep(0.0, 0.4, absf(h))
@@ -101,9 +103,16 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 	var target := low_sun * morning * float(MIST_BY_BIOME[clampi(current_biome, 0, 6)]) * openness
 	target = maxf(target, Woodlands.light_here.a * 0.6 * openness)   # some woods are misty all day (woodlands.gd)
 	target = maxf(target, thick_mist * openness)   # a swamp mist (weather.gd) hangs all day
+	target = maxf(target, gloom * 0.55)   # and the swamp's gloom keeps a low mist all day (apply_gloom)
 	mist_now = lerpf(mist_now, target, minf(1.0, delta * 0.5))
+	# High up (a hilltop, a treetop, a glide) the haze thins and the view opens out, up to half again as far.
+	var above := m.ant.global_position.y - m.terrain.ground_height(m.ant.global_position.x, m.ant.global_position.z)
+	high_view = lerpf(high_view, smoothstep(6.0, 45.0, above), minf(1.0, delta * 0.7))
+	var full_at: float = m.content.FOG_FULL_AT * (1.0 + 0.5 * high_view)
 	if "fog_depth_end" in env:
-		env.set("fog_depth_end", lerpf(m.content.FOG_FULL_AT, m.content.FOG_FULL_AT * lerpf(0.4, 0.15, thick_mist), mist_now))
+		env.set("fog_depth_end", lerpf(full_at, full_at * lerpf(0.4, 0.15, thick_mist), mist_now))
+		env.set("fog_depth_begin", m.content.FOG_CLEAR_UNTIL)   # (the swamp pulls this in, apply_gloom)
+		env.set("fog_depth_curve", 1.0)
 	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82), mist_now * 0.5)
 	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", mist_now > 0.05)
@@ -152,6 +161,7 @@ func update_daynight(delta: float) -> void:
 	if wet > 0.001:
 		apply_wet(day)
 	apply_weather(day)
+	apply_gloom(delta, day)
 	env.glow_intensity = lerpf(1.0, 0.6, day)                 # emissive things (glow mushrooms, fireflies) bloom more at night
 	env.glow_hdr_threshold = lerpf(0.7, 1.5, day)
 
@@ -190,8 +200,9 @@ func update_biome(delta: float) -> void:
 	# Each woodland has its own light: golden in the maples, cool green shade under the redwoods (woodlands.gd).
 	Woodlands.light_here = Woodlands.light_at(m.ant.global_position.x, m.ant.global_position.z)
 	biome_tint_target *= Color(Woodlands.light_here.r * 2.0, Woodlands.light_here.g * 2.0, Woodlands.light_here.b * 2.0)
+	swamp_target = w[3]
 	var b := m.terrain.biome_at(m.ant.global_position.x, m.ant.global_position.z)
-	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b] * (m.weather.walk_factor() if m.weather != null else 1.0)
+	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b] * (m.weather.walk_factor() if m.weather != null else 1.0) * (m.cold.walk_factor() if m.cold != null else 1.0)
 	m.ant.sprint_cost_mult = Main.BIOME_SPRINT_COST[b]
 	var mm := m.terrain.mound_near(m.ant.global_position.x, m.ant.global_position.z)
 	if not mm.is_empty() and not mm["dead"]:
@@ -211,6 +222,34 @@ func update_biome(delta: float) -> void:
 		elif b == Main.SWAMP:
 			note = " (the mud slows you)"
 		m.show_message("Entered: %s%s" % [Main.BIOME_NAMES[b], note])
+
+# Swamp gloom: under the swamp's thick canopy the light is dim and green, the haze is a murky grey-green, the
+# distance closes in and a mist hangs all day. Eases in and out as you cross the swamp's edge; not in tunnels.
+var swamp_target := 0.0
+var gloom := 0.0
+const SWAMP_FOG_END := 75.0   # how far you can see in the swamp before everything is fog
+const SWAMP_MIST := 0.035     # how thick the mist hanging in the swamp air is
+func apply_gloom(delta: float, day: float) -> void:
+	gloom = move_toward(gloom, swamp_target * openness, delta * 0.25)
+	if gloom < 0.001:
+		return
+	sun.light_energy *= lerpf(1.0, 0.5, gloom)
+	sun.light_color = sun.light_color.lerp(Color(0.82, 0.9, 0.72), gloom * 0.6)
+	env.ambient_light_energy *= lerpf(1.0, 0.78, gloom)
+	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.5, 0.58, 0.46), gloom * 0.7)
+	env.fog_light_color = env.fog_light_color.lerp(Color(0.36, 0.42, 0.34) * lerpf(0.2, 1.0, day), gloom * 0.75)
+	sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(Color(0.48, 0.54, 0.46) * lerpf(0.2, 1.0, day), gloom * 0.6)
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+	# A thick, murky fog of its own: hazy a few steps away and solid by SWAMP_FOG_END, with a heavy grey-green
+	# mist hanging in the air between the trunks.
+	if "fog_depth_end" in env:
+		env.set("fog_depth_begin", lerpf(float(env.get("fog_depth_begin")), 4.0, gloom))
+		env.set("fog_depth_end", lerpf(float(env.get("fog_depth_end")), SWAMP_FOG_END, gloom))
+		env.set("fog_depth_curve", lerpf(1.0, 0.6, gloom))   # thickens quickly near you, so the trees fade out in layers
+	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
+		env.set("volumetric_fog_enabled", true)
+		env.set("volumetric_fog_density", maxf(float(env.get("volumetric_fog_density")), SWAMP_MIST * gloom))
+		env.set("volumetric_fog_albedo", Color(0.9, 0.88, 0.8).lerp(Color(0.62, 0.68, 0.58), gloom))
 
 # Rain clouds: the sun dims and its shadows soften, the sky and haze go grey, and the distance closes in.
 func apply_wet(day: float) -> void:
@@ -260,6 +299,11 @@ func apply_weather(day: float) -> void:
 		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
 		env.fog_light_color = env.fog_light_color.lerp(white, snow_fall * 0.85)
 		sun.light_energy *= lerpf(1.0, 0.6, snow_fall)
+		if blizzard > 0.001 and "fog_depth_end" in env:
+			# A white-out: you can see only a few steps.
+			env.set("fog_depth_begin", lerpf(float(env.get("fog_depth_begin")), 1.0, blizzard * openness))
+			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.06, blizzard * openness))
+			sun.light_energy *= lerpf(1.0, 0.5, blizzard)
 		if "fog_depth_end" in env:
 			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.35, snow_fall * openness))
 	if flash > 0.001:

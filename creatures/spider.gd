@@ -7,7 +7,7 @@ const DeathAnim := preload("res://creatures/death_anim.gd")
 # It walks on whatever ground is under it (hills, rocks, tunnel floors), found with rays.
 # It runs a little slower than a sprinting ant, so sprinting is how you escape.
 
-enum State { WANDER, CHASE, ATTACK, FLEE, RAID, STEPBACK, WEBS, SUMMON, GUARD, CROUCH, LEAP, STUNNED, CURTAIN }
+enum State { WANDER, CHASE, ATTACK, FLEE, RAID, STEPBACK, WEBS, SUMMON, GUARD, CROUCH, LEAP, STUNNED, CURTAIN, VOLLEY }
 
 signal summon_requested(spider: Spider, count: int)
 
@@ -36,8 +36,8 @@ const LAST_BROOD_COUNT := 3   # the second, smaller brood at a quarter health
 
 # Boss moves she uses from the start: a pounce (a red ring marks where she lands) and a web
 # curtain (a line of web patches across the ground; jump them or go through the gap).
-const MOVE_GAP_MIN := 6.0
-const MOVE_GAP_MAX := 9.0
+const MOVE_GAP_MIN := 3.5
+const MOVE_GAP_MAX := 5.5
 const CROUCH_TIME := 1.0
 const LEAP_TIME := 0.8
 const LEAP_HEIGHT := 7.0
@@ -48,6 +48,25 @@ const CURTAIN_WINDUP := 0.9
 const CURTAIN_PATCHES := 9
 const CURTAIN_SPACING := 2.3
 const ANT_PRIORITY := 9.0     # a raiding spider turns on an ant this close
+
+# The Broodmother's temper. She does not stand and take it:
+#   - once the fight starts she never loses interest while you are within ENGAGE_RANGE
+#   - she spits globs of web at you from range, more often as she gets angry
+#   - every few seconds she pounces or throws up a web curtain, sooner when hurt
+#   - FRUSTRATED: when she has chased you a while without landing anything, she pounces again and again
+#     with hardly a pause, and if she cannot pounce (you are up on something) she fires volleys of web
+#   - a webbed ant is an open invitation: she pounces at once
+#   - below DESPERATE of her health she is faster and never lets up
+#   - while her brood guards her she is not idle: she keeps spitting web
+const BOSS_SIGHT := 32.0
+const ENGAGE_RANGE := 70.0
+const SPIT_GAP := 3.6          # seconds between web globs at range...
+const SPIT_GAP_ANGRY := 2.0    # ...when enraged or frustrated
+const FRUSTRATED_AFTER := 5.0  # seconds of chasing without landing anything
+const DESPERATE := 0.3
+const VOLLEY_COUNT := 3
+const VOLLEY_GAP := 0.42
+const GUARD_MAX := 14.0        # she rejoins the fight even if some of the brood still live
 
 var state := State.WANDER
 var queen_getter: Callable   # returns the colony's queen (Placeable) or null. Set by main.
@@ -73,7 +92,28 @@ var phase_two_done := false   # boss only: the web and brood phase happens once,
 var phase_timer := 0.0
 var webs_left := 0
 var raise := 0.0
+# The pounce, with weight: she sinks low and coils before the jump, springs up off straight legs, flies
+# with her legs reaching ahead, and on landing the impact drives her body down past a crouch, legs splayed,
+# the abdomen swinging on after it. She holds the crouch a moment, then pushes back up, overshooting a
+# little before she settles. Springs, not tweens, so every landing bounces a little differently.
+const SQUAT_K := 140.0          # stiffness of the legs (the body's spring toward its target height)
+const SQUAT_DAMP := 9.5         # under-damped on purpose: it overshoots and settles
+const LAND_KICK := 7.5          # downward speed the impact gives the body
+const LAND_PITCH := 3.2         # and how hard it pitches her head down
+var squat := 0.0                # body lowered (model units)
+var squat_v := 0.0
+var tilt := 0.0                 # extra nose-down pitch from the landing
+var tilt_v := 0.0
+var splay := 0.0
+var sag_v := 0.0
+var sag := 0.0
+var in_air := 0.0
 var brood: Array = []
+var engaged := false          # the boss is in a fight with you
+var frustration := 0.0        # seconds she has chased without hurting you
+var spit_cd := 2.0
+var guard_time := 0.0
+var last_ant_health := -1.0
 var legs: Array = []          # (unused: the legs live in the model now)
 var model: SpiderModel
 var last_pos := Vector3.ZERO
@@ -128,6 +168,15 @@ func on_hurt() -> void:
 		brood_count = LAST_BROOD_COUNT
 		state = State.SUMMON
 		phase_timer = 1.3
+		return
+	if is_boss:
+		engaged = true
+		if state == State.WANDER or state == State.RAID:
+			state = State.CHASE
+		# Hit from far off: she answers straight away instead of plodding toward you.
+		if global_position.distance_to(ant.global_position) > 10.0:
+			move_cd = minf(move_cd, 0.6)
+			spit_cd = minf(spit_cd, 0.8)
 		return
 	# Hit from where she could not see you: she knows now, and comes for you (unless she is too hurt).
 	if (state == State.WANDER or state == State.RAID) and not wary and retreat_t <= 0.0:
@@ -204,7 +253,8 @@ func _physics_process(delta: float) -> void:
 	if not handled:
 		match state:
 			State.WANDER:
-				if dist < SIGHT_RANGE and can_see_ant() and not wary:
+				if dist < (BOSS_SIGHT if is_boss else SIGHT_RANGE) and can_see_ant() and not wary:
+					engaged = is_boss
 					state = State.CHASE
 				elif queen_in_reach():
 					state = State.RAID
@@ -227,7 +277,12 @@ func _physics_process(delta: float) -> void:
 					else:
 						walk_toward(q.global_position, CHASE_SPEED * 0.8, delta)
 			State.CHASE:
-				if (dist > LOSE_RANGE and not alerted()) or ant_hidden() or wary:
+				if is_boss and engaged and dist < ENGAGE_RANGE and not ant_hidden():
+					if dist < BITE_RANGE * size:
+						state = State.ATTACK
+					else:
+						walk_toward(ant.global_position, CHASE_SPEED * (1.3 if health < max_health * DESPERATE else 1.0), delta)
+				elif (dist > LOSE_RANGE and not alerted()) or ant_hidden() or wary:
 					state = State.WANDER
 					pick_target()
 				elif dist < BITE_RANGE * size:
@@ -271,8 +326,15 @@ func _physics_process(delta: float) -> void:
 			State.GUARD:
 				face(to_ant)
 				phase_timer -= delta
-				if phase_timer <= 0.0 and brood_cleared():
-					state = State.CHASE   # the brood is dead: back to the boss
+				guard_time += delta
+				# Shielded by her brood, but not idle: she keeps spitting web at you.
+				spit_cd -= delta
+				if spit_cd <= 0.0 and dist < 34.0:
+					spit_cd = SPIT_GAP_ANGRY
+					spit_web(to_ant)
+				if phase_timer <= 0.0 and (brood_cleared() or guard_time > GUARD_MAX):
+					guard_time = 0.0
+					state = State.CHASE   # the brood is dead (or she has waited long enough): back to the fight
 			State.FLEE:
 				flee_time -= delta
 				walk_toward(global_position - to_ant, FLEE_SPEED, delta)
@@ -294,21 +356,54 @@ func _physics_process(delta: float) -> void:
 # Returns true while a pounce, stun or curtain is running (the normal chase and bite are skipped).
 func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 	phase_time += delta
+	# Has she hurt you lately? A bite, a pounce or a web that stuck all count.
+	if last_ant_health >= 0.0 and (ant.health < last_ant_health - 0.01 or ant.webbed_time > 0.0):
+		frustration = 0.0
+	last_ant_health = ant.health
+	var desperate := health < max_health * DESPERATE
 	match state:
 		State.CHASE, State.ATTACK:
-			move_cd -= delta * (1.4 if enraged else 1.0)
-			if move_cd <= 0.0 and dist < 26.0:
-				move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
+			engaged = true
+			frustration += delta
+			var frustrated := frustration > FRUSTRATED_AFTER
+			var rate := 1.0 * (1.4 if enraged else 1.0) * (1.6 if desperate else 1.0)
+			move_cd -= delta * rate
+			spit_cd -= delta
+			var target := ant.global_position
+			target.y = burrow_y(target)
+			# You are stuck in her web: she leaps on you at once.
+			if ant.webbed_time > 0.3 and dist > 3.0 and dist < 24.0 and pounce_ok(target):
+				move_cd = maxf(move_cd, 1.2)
+				start_pounce(target)
+				return true
+			if move_cd <= 0.0 and dist < 30.0:
+				move_cd = randf_range(1.0, 1.8) if frustrated else randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX) / (1.6 if desperate else 1.0)
 				phase_time = 0.0
-				var target := ant.global_position
-				target.y = burrow_y(target)
-				if dist > 7.0 and dist < 22.0 and randf() < 0.6 and pounce_ok(target):
-					state = State.CROUCH
-					leap_to = target   # she aims once, so you can step away
+				if dist > 4.0 and pounce_ok(target) and (frustrated or randf() < 0.7):
+					start_pounce(target)
+				elif frustrated or randf() < 0.5:
+					state = State.VOLLEY   # you are out of reach: a volley of web instead
+					webs_left = VOLLEY_COUNT + (1 if desperate else 0)
+					phase_timer = 0.35
 				else:
 					state = State.CURTAIN
 				return true
+			# Between moves, globs of web at range.
+			if spit_cd <= 0.0 and dist > 7.0 and dist < 34.0 and can_see_ant():
+				spit_cd = SPIT_GAP_ANGRY if (enraged or frustrated or desperate) else SPIT_GAP
+				spit_web(to_ant)
 			return false
+		State.VOLLEY:
+			face(to_ant)
+			phase_timer -= delta
+			if phase_timer <= 0.0:
+				if webs_left > 0:
+					webs_left -= 1
+					spit_web(to_ant)
+					phase_timer = VOLLEY_GAP
+				else:
+					state = State.CHASE
+			return true
 		State.CROUCH:
 			face(leap_to - global_position)
 			set_ring(leap_to, POUNCE_RADIUS, true)
@@ -328,7 +423,13 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				land()
 			return true
 		State.STUNNED:
-			if phase_time >= STUN_TIME:
+			# After a pounce she gathers herself; less and less as her patience and health run out.
+			var stun := STUN_TIME
+			if frustration > FRUSTRATED_AFTER:
+				stun = 0.6
+			elif desperate:
+				stun = 0.9
+			if phase_time >= stun:
 				state = State.CHASE
 			return true
 		State.CURTAIN:
@@ -339,6 +440,11 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				phase_time = 0.0
 			return true
 	return false
+
+func start_pounce(target: Vector3) -> void:
+	state = State.CROUCH
+	phase_time = 0.0
+	leap_to = target   # she aims once, so you can step away
 
 # A pounce only makes sense when you are on the ground and nothing solid is on the way or at the
 # landing spot. Up a tree, behind a trunk or beside a rock she uses the web curtain instead.
@@ -364,12 +470,52 @@ func pounce_ok(target: Vector3) -> bool:
 
 func land() -> void:
 	ghost = false
+	squat_v += LAND_KICK
+	tilt_v += LAND_PITCH
+	sag_v -= 4.0
+	splay = 0.35
+	in_air = 0.0
+	Effects.dust(get_parent(), global_position + Vector3(0, 0.3, 0), 1.4 * size)
 	set_ring(leap_to, 1.0, false)
 	var off := ant.global_position - leap_to
 	if Vector2(off.x, off.z).length() < POUNCE_RADIUS and off.y < 2.0:
 		ant.take_damage(POUNCE_DAMAGE * damage_mult)
+		frustration = 0.0
 	state = State.STUNNED
 	phase_time = 0.0
+
+# The springs of the pounce: how low the body is, its landing pitch, the splayed legs and the abdomen's swing.
+func pounce_body(delta: float) -> void:
+	var target := 0.0
+	match state:
+		State.CROUCH:
+			# Sinks low and coils, trembling a little as the tension builds.
+			var c := clampf(phase_time / (CROUCH_TIME * 0.6), 0.0, 1.0)
+			target = 0.42 * c + sin(phase_time * 55.0) * 0.012 * c
+		State.LEAP:
+			target = -0.08
+			in_air = minf(1.0, in_air + delta * 9.0)
+		State.STUNNED:
+			# Holds the crouch the landing drove her into, then pushes back up.
+			var stun := 0.6 if frustration > FRUSTRATED_AFTER else (0.9 if health < max_health * DESPERATE else STUN_TIME)
+			target = 0.38 if phase_time < stun * 0.55 else 0.0
+	if state != State.LEAP:
+		in_air = maxf(0.0, in_air - delta * 12.0)
+	if state == State.LEAP and phase_time < delta * 1.5:
+		squat_v -= 9.0   # the legs snap straight as she springs
+	var d := minf(delta, 0.05)
+	squat_v += (SQUAT_K * (target - squat) - SQUAT_DAMP * squat_v) * d
+	squat += squat_v * d
+	squat = clampf(squat, -0.3, 0.72)   # the belly stops at the ground
+	tilt_v += (-90.0 * tilt - 8.0 * tilt_v) * d
+	tilt += tilt_v * d
+	sag_v += (-110.0 * sag - 6.0 * sag_v - squat_v * 1.2) * d
+	sag += sag_v * d
+	splay = move_toward(splay, 0.12 if target > 0.3 else 0.0, delta * 0.6)
+	model.drop = squat
+	model.spread = splay
+	model.air = in_air
+	model.sag = clampf(sag, -0.35, 0.35)
 
 # A line of web patches across the ground between her and you, with a gap to slip through.
 func spawn_curtain(to_ant: Vector3) -> void:
@@ -586,7 +732,7 @@ func stick_to_ground(delta: float) -> void:
 
 func animate(delta: float) -> void:
 	# The legs step at the speed the body really moves, so the feet do not slide.
-	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving and state != State.LEAP else 0.0
 	last_pos = global_position
 	model.animate(delta, minf(speed, 12.0) / size)
 	# A quick lunge forward when biting.
@@ -602,8 +748,10 @@ func animate(delta: float) -> void:
 	elif state == State.WEBS and phase_timer > WEB_GAP * 0.5:
 		raise_to = 0.55
 	elif state == State.CROUCH:
-		raise_to = -0.3
+		raise_to = -0.12
 	elif state == State.LEAP:
-		raise_to = 0.4
+		# Nose up as she leaves the ground, nose down as she comes in to land.
+		raise_to = lerpf(0.35, -0.2, clampf(phase_time / LEAP_TIME, 0.0, 1.0))
 	raise = lerpf(raise, raise_to, minf(1.0, 8.0 * delta))
-	body_root.rotation.x = raise
+	pounce_body(delta)
+	body_root.rotation.x = raise - tilt

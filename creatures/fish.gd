@@ -36,6 +36,7 @@ var fish_size := 1.0
 var tail: Node3D
 var model: FishModel
 var species := 0
+var preset_species := -1      # set by whoever makes it (the lake picks); -1 for any
 var tail_rate := 6.0
 
 func _ready() -> void:
@@ -45,7 +46,7 @@ func _ready() -> void:
 	# Never bigger than its lake can hide: its body must fit under the surface with room to spare.
 	var deep := float(lake.get("level0", 0.0)) - float(lake.get("floor", -10.0))
 	fish_size = minf(fish_size, maxf(1.0, (deep * 0.85 - 1.1) / 0.97))
-	species = randi() % 3
+	species = preset_species if preset_species >= 0 else randi() % 3
 	hit_radius = 0.9 * fish_size
 	bar_height = 0.55 * fish_size
 	super()
@@ -100,6 +101,8 @@ func level() -> float:
 	return float(lake.get("level_now", lake.get("level0", 0.0)))
 
 func in_lake(x: float, z: float, frac: float) -> bool:
+	if lake.is_empty():
+		return false
 	return terrain.pool_dist(lake, x, z) < float(lake["radius"]) * frac
 
 func floor_at(x: float, z: float) -> float:

@@ -47,7 +47,7 @@ const LOCAL := [
 	["beetle"],
 	["beetle", "centipede"],
 	["spider"],
-	["centipede", "spider"],
+	["centipede"],   # swamp: no spiders (or beetles) live there
 	["beetle"],
 	["spider", "beetle"],
 ]
@@ -351,7 +351,7 @@ func spawn_raider(kind: String, pos: Vector3, champion: bool) -> Creature:
 # ---------- Ending a raid ----------
 
 func win() -> void:
-	raids_won += 1
+	raids_won += 1   # also counts toward the carrying capacity tasks (upgrades.gd)
 	state = State.IDLE
 	var t := tier()
 	var parts: Array = []

@@ -23,12 +23,15 @@ extends Node
 
 const SAND_TIME := 55.0       # seconds each kind lasts (rain and storms: travel.gd RAIN_TIME, STORM_TIME)
 const SNOW_TIME := 80.0
+const BLIZZARD_TIME := 70.0
+const BLIZZARD_SLOW := 0.8    # walking into a blizzard, on top of the falling snow's own
 const MIST_TIME := 120.0
 const EASE_IN := 5.0          # seconds for a sandstorm, snowfall or mist to build...
 const EASE_OUT := 8.0         # ...and to pass
 
-const BOLT_GAP_MIN := 3.0     # seconds between lightning bolts, at least...
-const BOLT_GAP_MAX := 9.0     # ...and at most
+const BOLT_GAP_MIN := 9.0     # seconds between lightning bolts, at least...
+const BOLT_GAP_MAX := 22.0    # ...and at most (about three in a 45 second storm)
+const BOLT_FIRE_CHANCE := 0.2 # most bolts hit wet ground and do not catch: only this share starts a fire
 const BOLT_NEAR_SHARE := 0.12 # share of bolts that come down close to you (5 to 10 steps away)
 const BOLT_FAR_MIN := 18.0    # the rest land this far away...
 const BOLT_FAR_MAX := 75.0    # ...up to this
@@ -39,10 +42,11 @@ const SOUND_SPEED := 55.0     # world units a second: thunder from a bolt 55 awa
 const SNOW_SLOW := 0.75       # walking speed in falling snow, on top of the tundra's own
 
 var m: Main
-var kind := ""                # "", "rain", "storm", "sand", "snow" or "mist"
+var kind := ""                # "", "rain", "storm", "sand", "snow", "blizzard" or "mist"
 var time_left := 0.0
 var dust := 0.0               # 0..1 each, eased: how much of each kind is in the air now
 var snow := 0.0
+var blizzard := 0.0           # a tundra whiteout: driving snow, the view closed in, and the cold bites (cold.gd)
 var mist := 0.0
 var storm := 0.0
 var flash := 0.0              # 1 the moment a bolt strikes, fading fast
@@ -179,13 +183,13 @@ func make_particles(amount: int, life: float, box: Vector3, tex: Texture2D, col:
 # minutes you spend outside), and what kind it brings. The forest and the swamp are wet; the plains
 # get the odd shower and summer thunderstorms; the savanna is dry with rare storms; the desert hardly
 # ever rains but has sandstorms; the tundra gets snow; the highlands get rain, mist and the odd flurry.
-# Over one day (10 minutes) that is about four showers in the forest and one or two on the plains.
+# Over 10 minutes (half a day) that is about four showers in the forest and one or two on the plains.
 const CLIMATE := {
 	# biome: [chance a turn brings weather, {kind: weight}]
 	Main.FOREST: [0.7, {"rain": 0.65, "storm": 0.35}],                 # forest
 	Main.DESERT: [0.25, {"sand": 0.9, "storm": 0.1}],                  # desert dunes
 	Main.HIGHLANDS: [0.35, {"rain": 0.55, "mist": 0.25, "snow": 0.2}],    # rocky highlands
-	Main.TUNDRA: [0.4, {"snow": 1.0}],                                 # frozen tundra
+	Main.TUNDRA: [0.45, {"snow": 0.65, "blizzard": 0.35}],             # frozen tundra
 	Main.SWAMP: [0.7, {"mist": 0.5, "rain": 0.3, "storm": 0.2}],      # swamp
 	Main.SAVANNA: [0.2, {"storm": 0.65, "rain": 0.35}],                 # savanna
 	Main.PLAINS: [0.3, {"rain": 0.6, "storm": 0.4}],                   # plains
@@ -224,6 +228,9 @@ func start(k: String) -> void:
 		"snow":
 			time_left = SNOW_TIME
 			m.show_message("Snow is falling. It is slow going until it stops.")
+		"blizzard":
+			time_left = BLIZZARD_TIME
+			m.show_message("A blizzard is coming! You will barely see and the cold will bite hard. Dig in or get to a fire.")
 		"mist":
 			time_left = MIST_TIME
 			m.show_message("A thick mist settles in. Keep your bearings with the compass.")
@@ -234,7 +241,7 @@ func busy() -> bool:
 
 # Shift + ': storm, sandstorm, snow, mist, then clear, then round again. Works anywhere, for testing.
 func force_next() -> void:
-	var order := ["storm", "sand", "snow", "mist", ""]
+	var order := ["storm", "sand", "snow", "blizzard", "mist", ""]
 	forced = (forced + 1) % order.size()
 	stop()
 	if order[forced] == "":
@@ -262,6 +269,7 @@ func _process(delta: float) -> void:
 				kind = ""
 	dust = ease_to(dust, kind == "sand", delta)
 	snow = ease_to(snow, kind == "snow", delta)
+	blizzard = ease_to(blizzard, kind == "blizzard", delta)
 	mist = ease_to(mist, kind == "mist", delta)
 	storm = ease_to(storm, kind == "storm", delta)
 	flash = move_toward(flash, 0.0, delta * 5.0)
@@ -269,12 +277,18 @@ func _process(delta: float) -> void:
 	var cam := m.ant.camera.global_position
 	show_fx(sand_fx, dust * open, cam)
 	show_fx(sand_puffs, dust * open, cam)
-	show_fx(snow_fx, snow * open, cam + Vector3(0, 6.0, 0))
+	show_fx(snow_fx, maxf(snow, blizzard) * open, cam + Vector3(0, 6.0, 0))
+	# In a blizzard the snow drives sideways and fast instead of drifting down.
+	var npm := snow_fx.process_material as ParticleProcessMaterial
+	npm.direction = Vector3(0.15, -1.0, 0.05).lerp(Vector3(1.8, -0.45, 0.5), blizzard)
+	snow_fx.speed_scale = lerpf(1.0, 3.2, blizzard)
 	m.atmos.dust = dust
-	m.atmos.snow_fall = snow
+	m.atmos.snow_fall = maxf(snow, blizzard)
+	m.atmos.blizzard = blizzard
 	m.atmos.thick_mist = mist
 	m.atmos.storm = storm
 	m.atmos.flash = flash
+	Fire.raining = kind == "rain" or kind == "storm"   # rain damps fires down (fire.gd)
 	if kind == "storm" and storm > 0.6:
 		bolt_timer -= delta
 		if bolt_timer <= 0.0:
@@ -298,7 +312,7 @@ func show_fx(p: GPUParticles3D, amount: float, at: Vector3) -> void:
 
 # Walking speed in the weather (atmosphere.gd multiplies the biome's own by this).
 func walk_factor() -> float:
-	return lerpf(1.0, SNOW_SLOW, snow * m.atmos.openness)
+	return lerpf(1.0, SNOW_SLOW, maxf(snow, blizzard) * m.atmos.openness) * lerpf(1.0, BLIZZARD_SLOW, blizzard * m.atmos.openness)
 
 # ---------- Lightning ----------
 
@@ -322,7 +336,8 @@ func strike() -> void:
 	draw_bolt(at)
 	flash = maxf(flash, lerpf(1.0, 0.45, clampf(dist / BOLT_FAR_MAX, 0.0, 1.0)))
 	thunders.append([dist / SOUND_SPEED, dist])
-	m.abilities.spawn_fire(at + Vector3(0, 0.15, 0), BOLT_FIRE_FUEL)   # does nothing on water
+	if randf() < BOLT_FIRE_CHANCE:
+		m.abilities.spawn_fire(at + Vector3(0, 0.15, 0), BOLT_FIRE_FUEL)   # does nothing on water
 	if dist < BOLT_HURT_R and exposed():
 		m.ant.take_damage(BOLT_DAMAGE * (1.0 - 0.6 * dist / BOLT_HURT_R))
 		m.ant.knock_up(6.0)

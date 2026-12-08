@@ -24,6 +24,8 @@ func is_locked() -> bool:
 func name_of(c: Creature) -> String:
 	if c.is_boss:
 		return c.boss_name
+	if c.species_name != "":
+		return c.species_name
 	var script: Script = c.get_script()
 	var n := String(script.get_global_name()) if script != null else "enemy"
 	return n.capitalize()

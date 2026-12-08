@@ -47,6 +47,19 @@ func show_message(text: String) -> void:
 # The red flash when you are hurt, and the blue tint when the camera is under water.
 func update_flash(delta: float) -> void:
 	water_tint.visible = m.water.camera_underwater()
+	if water_tint.visible:
+		# Under a lake the water takes that lake's own colour: tea-brown in a bog, green in a weedy pond,
+		# clear blue in a mountain lake (lake_types.gd). Rivers and pools keep the old blue.
+		var cam := m.get_viewport().get_camera_3d()
+		var want := Color(0.04, 0.25, 0.4, 0.45)
+		if cam != null:
+			for p in m.terrain.pools_at(cam.global_position.x, cam.global_position.z):
+				if p.get("lake", false) and p.has("type"):
+					var lt := LakeTypes.of(p)
+					var sc: Color = lt["shallow"]
+					var murk := float(lt["murk"])
+					want = Color(sc.r * 0.7, sc.g * 0.7, sc.b * 0.7, clampf(0.3 + murk * 0.35, 0.3, 0.68))
+		water_tint.color = water_tint.color.lerp(want, minf(1.0, delta * 4.0))
 	if m.ant.health < last_health - 0.01:
 		flash_rect.color.a = 0.4   # flash red when hurt
 	last_health = m.ant.health
@@ -105,6 +118,13 @@ func update_hud(delta: float) -> void:
 		text += m.planting.hud_text()
 	else:
 		var held := m.crafting.held_type()
+		if m.ant.webbed_time > 0.0:
+			if m.ant.glued:
+				text += "STUCK TO A SUNDEW: mash [W] [A] [S] [D] or [Space] to pull free\n"
+			else:
+				text += "WEBBED: mash [W] [A] [S] [D] or [Space] to wriggle free\n"
+		if m.swamp_life != null and m.swamp_life.leech_count() > 0:
+			text += "LEECHES x%d draining your health: climb out of the water and they drop off\n" % m.swamp_life.leech_count()
 		if m.ant.swimming:
 			text += "Swimming: [W/S] swim where you look   [Space] up   [Ctrl] dive\n"
 		if held == "umbrella":
@@ -114,15 +134,16 @@ func update_hud(delta: float) -> void:
 		else:
 			if m.show_help:
 				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
-				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat sugar   [Q] feed queen\n"
+				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat (3 sugar)   [Q] feed queen\n"
 				text += "[Hold Alt] hotbar ring   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
-				if m.ant.role == 1:
-					text += "   [Y] soil to rock   [V] throw rock"
+				text += "   [Y] soil to rock   [V] throw rock"
 				text += "\n"
 				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+P] paint   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Shift+'] test weather   [F1] hide help"
 			elif help_line_on:
 				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Shift+P] paint   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
+			if m.upgrades != null:
+				text += "\n" + m.upgrades.hud_line()
 			var track_line := m.progression.tracker_line()
 			if track_line != "":
 				text += "\n" + track_line
@@ -172,6 +193,7 @@ func update_hud(delta: float) -> void:
 	if m.ant.armor > 0:
 		armor_note = "  " + "•".repeat(m.ant.armor)   # one mark per shell plate you wear
 	(health_bar.get_child(0) as Label).text = "Health" + armor_note
+	acid_bar.max_value = m.ant.acid_max
 	acid_bar.value = m.ant.acid
 	(acid_bar.get_child(0) as Label).text = "Acid"
 
@@ -180,8 +202,8 @@ func update_hud(delta: float) -> void:
 func biome_label() -> String:
 	var b: int = m.atmos.current_biome
 	var p := m.ant.global_position
-	if Vector2(p.x, p.z).distance_to(Main.STORAGE_XZ) < Woodlands.START_R:
-		return Main.BIOME_NAMES[b]
+	if Vector2(p.x, p.z).distance_to(Main.STORAGE_XZ) < Woodlands.START_R and Woodlands.index_at(m.terrain, p.x, p.z, b) == 0:
+		return Main.BIOME_NAMES[b]   # the start's own woods (a stand of another kind does get its name)
 	return "%s: %s" % [Main.BIOME_NAMES[b], Woodlands.name_at(m.terrain, p.x, p.z, b)]
 
 func setup_crosshair() -> void:

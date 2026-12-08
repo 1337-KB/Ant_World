@@ -18,9 +18,11 @@ const STALK_H := 14.0
 const HIDE_STEP := 4.0    # spacing of the hiding markers
 const HIDE_R := 3.2
 
+const Scarecrow := preload("res://world_content/flora/scarecrow.gd")
+
 static var meshes: Array = []
 static var corn_mat: ShaderMaterial
-static var soil_mat: StandardMaterial3D
+static var soil_mat: ShaderMaterial
 static var stalk_shape: CylinderShape3D
 
 const CORN_SHADER := """
@@ -321,7 +323,7 @@ static func build_region(c: Content, site: Dictionary, key: Vector2i) -> void:
 		mmi.multimesh = mm
 		mmi.material_override = material()
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		mmi.visibility_range_end = Main.TREE_FADE_END
+		mmi.visibility_range_end = Main.tree_fade_end
 		mmi.visibility_range_end_margin = 12.0
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		rn.add_child(mmi)
@@ -372,168 +374,216 @@ static func build_soil(c: Content, rn: Node3D, rect: Rect2, site: Dictionary) ->
 	var fx: float = site["x"]
 	var fz: float = site["z"]
 	var half: float = site["half"]
-	var b := Flora.Builder.new()
-	var furrow := Color(0.2, 0.13, 0.08)
+	var P := SoilParts.new()
 	var rows := int(half * 2.0 / ROW)
-	var x0 := maxf(rect.position.x, fx - half)
-	var x1 := minf(rect.end.x, fx + half)
+	var cols := int(half * 2.0 / SPACE)
+	var x0 := maxf(rect.position.x, fx - half - 0.6)
+	var x1 := minf(rect.end.x, fx + half + 0.6)
+	# Each row is a strip as wide as the row spacing: a rounded ridge of tilled earth along the plants, hilled up
+	# round the foot of every stalk, falling to a trough halfway to the next row. Side by side the strips make
+	# one ploughed surface. Toward the field's edges and the clearing they sink into the ground.
+	var across := [-0.5, -0.36, -0.22, -0.1, 0.0, 0.1, 0.22, 0.36, 0.5]
 	for k in rows:
 		var z := fz - half + (float(k) + 0.5) * ROW
-		if z < rect.position.y - 1.2 or z > rect.end.y + 1.2:
+		if z + ROW * 0.5 < rect.position.y or z - ROW * 0.5 > rect.end.y:
 			continue
-		var x := x0
-		while x < x1:
-			var xn := minf(x + 2.0, x1)
-			var mid := Vector2((x + xn) * 0.5 - fx, z - fz)
-			if mid.length() > CLEAR + 1.0 and not terrain.near_pool(x, z, 1.0):
-				ridge(b, terrain, x, xn, z, 0.8, 0.35, furrow)
-			x = xn
-	# The clearing: bare, packed earth in a rough disc.
-	var cell := 1.5
-	var cx := floorf(maxf(rect.position.x, fx - CLEAR - 2.0) / cell) * cell
-	while cx < minf(rect.end.x, fx + CLEAR + 2.0):
-		var cz := floorf(maxf(rect.position.y, fz - CLEAR - 2.0) / cell) * cell
-		while cz < minf(rect.end.y, fz + CLEAR + 2.0):
-			if Vector2(cx + 1.0 - fx, cz + 1.0 - fz).length() < CLEAR - 0.5:
-				var shade := 0.9 + 0.2 * fposmod(sin(cx * 12.9 + cz * 78.2) * 43758.5, 1.0)
-				quad(b, terrain, cx, cx + cell, cz, cz + cell, 0.14, Color(0.34, 0.24, 0.15) * shade)
-			cz += cell
-		cx += cell
-	if b.verts.is_empty():
+		var za := maxf(z - ROW * 0.5, rect.position.y)
+		var zb := minf(z + ROW * 0.5, rect.end.y)
+		if zb - za < 0.05:
+			continue
+		var steps := maxi(1, int(ceilf((x1 - x0) / SOIL_STEP)))
+		var start := P.v.size()
+		for n in steps + 1:
+			var x := lerpf(x0, x1, float(n) / float(steps))
+			# Hilled round each stalk: stalks stand every SPACE along the row.
+			var si := (x - (fx - half)) / SPACE - 0.5
+			var hill := exp(-pow((si - roundf(si)) * SPACE / 0.55, 2.0))
+			for a in across:
+				var zz := clampf(z + float(a) * ROW, za, zb)
+				var u := (zz - z) / ROW   # -0.5 .. 0.5 across the row
+				var crest := 0.5 + 0.5 * cos(u * TAU)   # 1 on the row, 0 in the trough
+				var h := 0.06 + 0.3 * pow(crest, 1.4) + 0.16 * hill * pow(crest, 6.0)
+				# Fade into the ground at the field's edge and at the clearing.
+				var edge := minf(minf(x - (fx - half), (fx + half) - x), minf(zz - (fz - half), (fz + half) - zz))
+				var fade := clampf((edge + 0.6) / 1.6, 0.0, 1.0)
+				fade = minf(fade, clampf((Vector2(x - fx, zz - fz).length() - CLEAR + 0.4) / 1.4, 0.0, 1.0))
+				var y := terrain.ground_height(x, zz) + lerpf(-0.18, h, fade)
+				P.v.append(Vector3(x, y, zz))
+				P.c.append(Color(crest, hill, 1.0, 1.0))   # r: on the crest, g: hilled stalk foot, b: tilled
+		var per := across.size()
+		for n in steps:
+			for a in per - 1:
+				var i0 := start + n * per + a
+				var i1 := i0 + per
+				P.idx.append_array([i0, i1, i0 + 1, i0 + 1, i1, i1 + 1])
+	# The clearing: bare, trodden earth in a rough disc, sloping gently into the ground at its rim.
+	var cell := 1.0
+	var rings := int(ceilf((CLEAR + 1.5) / cell))
+	if Rect2(fx - CLEAR - 2.0, fz - CLEAR - 2.0, (CLEAR + 2.0) * 2.0, (CLEAR + 2.0) * 2.0).intersects(rect):
+		var segs := 40
+		var start := P.v.size()
+		for ri in rings + 1:
+			var rr := float(ri) / float(rings) * (CLEAR + 1.5)
+			for si in segs:
+				var ang := TAU * float(si) / float(segs)
+				var wob := 1.0 + 0.08 * sin(ang * 3.0 + fx) + 0.05 * sin(ang * 7.0 + fz)
+				var r2 := rr * wob
+				var x := fx + cos(ang) * r2
+				var zz := fz + sin(ang) * r2
+				var rim := clampf((r2 - CLEAR + 0.5) / 1.5, 0.0, 1.0)
+				P.v.append(Vector3(x, terrain.ground_height(x, zz) + lerpf(0.1, -0.15, rim), zz))
+				P.c.append(Color(0.0, 0.0, 0.0, 1.0))   # b = 0: trodden, not tilled
+		for ri in rings:
+			for si in segs:
+				var a0 := start + ri * segs + si
+				var a1 := start + ri * segs + (si + 1) % segs
+				P.idx.append_array([a0, a0 + segs, a1, a1, a0 + segs, a1 + segs])
+	if P.idx.is_empty():
 		return
+	var nrm := PackedVector3Array()
+	nrm.resize(P.v.size())
+	for t in range(0, P.idx.size(), 3):
+		var fn := (P.v[P.idx[t + 1]] - P.v[P.idx[t]]).cross(P.v[P.idx[t + 2]] - P.v[P.idx[t]])
+		for q in 3:
+			nrm[P.idx[t + q]] += fn
+	for q in nrm.size():
+		nrm[q] = nrm[q].normalized() if nrm[q].length() > 0.0 else Vector3.UP
+		if nrm[q].y < 0.0:
+			nrm[q] = -nrm[q]
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = P.v
+	arrays[Mesh.ARRAY_NORMAL] = nrm
+	arrays[Mesh.ARRAY_COLOR] = P.c
+	arrays[Mesh.ARRAY_INDEX] = P.idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mi := MeshInstance3D.new()
-	mi.mesh = b.build()
+	mi.mesh = mesh
 	if soil_mat == null:
-		soil_mat = vertex_color_mat(1.0)
+		var sh := Shader.new()
+		sh.code = SOIL_SHADER
+		soil_mat = ShaderMaterial.new()
+		soil_mat.shader = sh
 	mi.material_override = soil_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	rn.add_child(mi)
 
-# A low ridge of tilled earth along a row: its crest stands above the ground and its sides sink into it, so it
-# shows even if the ground mesh sits a little higher or lower than the height the code expects.
-static func ridge(b: Flora.Builder, terrain: Terrain, xa: float, xb: float, z: float, half_w: float, height: float, col: Color) -> void:
-	var base := b.verts.size()
-	for x in [xa, xb]:
-		var gh := terrain.ground_height(x, z)
-		for j in 3:
-			var dz := (float(j) - 1.0) * half_w
-			var y := gh + (height if j == 1 else -0.1)
-			b.verts.append(Vector3(x, y, z + dz))
-			b.norms.append(Vector3(0.0, 0.8, float(j - 1) * 0.6).normalized())
-			b.cols.append(Look.mute(col))
-	b.idx.append_array([base, base + 3, base + 1, base + 1, base + 3, base + 4, base + 1, base + 4, base + 2, base + 2, base + 4, base + 5])
+const SOIL_STEP := 0.8
+class SoilParts:
+	var v := PackedVector3Array()
+	var c := PackedColorArray()
+	var idx := PackedInt32Array()
 
-# A flat quad that follows the ground, lifted a little so it does not sink into it.
-static func quad(b: Flora.Builder, terrain: Terrain, xa: float, xb: float, za: float, zb: float, lift: float, col: Color) -> void:
-	var base := b.verts.size()
-	for p in [Vector2(xa, za), Vector2(xb, za), Vector2(xb, zb), Vector2(xa, zb)]:
-		b.verts.append(Vector3(p.x, terrain.ground_height(p.x, p.y) + lift, p.y))
-		b.norms.append(Vector3.UP)
-		b.cols.append(Look.mute(col))
-	b.idx.append_array([base, base + 2, base + 1, base, base + 3, base + 2])
+# Tilled earth, drawn per pixel. COLOR.r: on the ridge crest (1) or down in the trough (0); COLOR.g: the hill
+# at a stalk's foot; COLOR.b: tilled (1) or trodden flat (0, the clearing).
+#   crumbs    the ridges are broken into small clods with gaps between, dry and pale on top where the sun
+#             reaches, darker and damp in the troughs
+#   litter    bits of dry corn leaf and old stalk lying along the troughs, a few pebbles, and the odd weed
+#   trodden   the clearing is packed smooth, with faint scuffs and boot-print shapes
+const SOIL_SHADER := """
+shader_type spatial;
+varying vec3 wp;
+
+float h21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+}
+// Cells: distance to the nearest point and that point's id, for clods and pebbles.
+vec2 cells(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	float best = 9.0;
+	float id = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			vec2 g = vec2(float(x), float(y));
+			vec2 o = vec2(h21(i + g), h21(i + g + 17.0));
+			float d = length(g + o - f);
+			if (d < best) { best = d; id = h21(i + g + 5.0); }
+		}
+	}
+	return vec2(best, id);
+}
+
+void vertex() {
+	wp = VERTEX;
+}
+
+void fragment() {
+	vec2 p = wp.xz;
+	float crest = COLOR.r;
+	float hill = COLOR.g;
+	float tilled = COLOR.b;
+	// Clods: small rounded lumps with dark gaps, smaller and tighter on the ridge.
+	vec2 cl = cells(p * mix(3.2, 4.5, crest));
+	float clod = smoothstep(0.85, 0.3, cl.x + (vn(p * 9.0) - 0.5) * 0.25);
+	float crumbs = vn(p * 22.0) * 0.6 + vn(p * 55.0) * 0.4;
+	float big = vn(p * 0.35);
+	vec3 dry = vec3(0.42, 0.35, 0.28);
+	vec3 damp = vec3(0.19, 0.15, 0.11);
+	float wet = (1.0 - crest) * 0.75 + (1.0 - clod) * 0.25;
+	vec3 col = mix(dry, damp, clamp(wet - big * 0.25, 0.0, 1.0));
+	col *= 0.82 + 0.3 * crumbs;
+	col *= mix(0.84, 1.03, clod) * (0.94 + 0.12 * cl.y);
+	// Trodden ground in the clearing: packed and smoother, a little greyer, with scuffs.
+	vec3 packed = vec3(0.4, 0.33, 0.25) * (0.85 + 0.2 * vn(p * 3.0) + 0.12 * (crumbs - 0.5));
+	float scuff = smoothstep(0.62, 0.7, vn(vec2(p.x * 0.8, p.y * 2.5) + 9.0));
+	packed *= 1.0 - scuff * 0.15;
+	col = mix(packed, col, tilled);
+	// Pebbles: a few small pale stones.
+	vec2 pb = cells(p * 1.6 + 40.0);
+	float peb = smoothstep(0.085, 0.05, pb.x + vn(p * 30.0) * 0.03) * step(0.86, pb.y);
+	col = mix(col, vec3(0.46, 0.43, 0.39) * (0.75 + 0.4 * crumbs), peb);
+	// Litter in the troughs: dry slivers of corn leaf lying roughly along the rows, and old stalk bits.
+	float trough = (1.0 - crest) * tilled;
+	vec2 lp = vec2(p.x * 1.4 + vn(p * 0.7) * 2.0, p.y * 3.0);
+	vec2 lc = cells(lp);
+	float sliver = smoothstep(0.16, 0.09, lc.x) * step(0.8, lc.y) * smoothstep(0.3, 0.7, trough);
+	col = mix(col, vec3(0.55, 0.47, 0.31) * (0.75 + 0.4 * lc.y), sliver * 0.8);
+	// The odd small weed in the troughs and at the clearing's rim.
+	vec2 wc = cells(p * 2.2 + 70.0);
+	float weed = smoothstep(0.16, 0.06, wc.x) * step(0.86, wc.y) * max(trough, 1.0 - tilled);
+	col = mix(col, vec3(0.2, 0.3, 0.09) * (0.8 + 0.5 * crumbs), weed);
+	// Darker, freshly hilled earth round each stalk's foot.
+	col = mix(col, damp * 1.25, hill * crest * 0.35);
+	ALBEDO = pow(col, vec3(2.2));
+	ROUGHNESS = 0.97;
+	SPECULAR = 0.25;
+	// Bump: the clods and crumbs.
+	float h = clod * 0.6 + crumbs * 0.25 + peb * 0.5;
+	h = mix(vn(p * 3.0) * 0.3 + crumbs * 0.1, h, tilled);
+	float bump = 0.16 * (1.0 - smoothstep(12.0, 40.0, length(VERTEX)));
+	vec3 dpx = dFdx(VERTEX);
+	vec3 dpy = dFdy(VERTEX);
+	float hx = dFdx(h);
+	float hy = dFdy(h);
+	vec3 r1 = cross(dpy, NORMAL);
+	vec3 r2 = cross(NORMAL, dpx);
+	float det = dot(dpx, r1);
+	if (abs(det) > 0.000001) {
+		vec3 grad = sign(det) * (hx * r1 + hy * r2);
+		NORMAL = normalize(abs(det) * NORMAL - bump * grad);
+	}
+	AO = mix(0.7, 1.0, clod) * mix(1.0, 0.85, trough * tilled);
+	AO_LIGHT_AFFECT = 0.4;
+}
+"""
 
 # ---------- The scarecrow ----------
 
+# The scarecrow itself is modelled in scarecrow.gd; this places it and makes it solid.
 static func build_scarecrow(c: Content, rn: Node3D, site: Dictionary) -> void:
 	var terrain: Terrain = c.terrain
 	var fx: float = site["x"]
 	var fz: float = site["z"]
-	var b := Flora.Builder.new()
-	var wood := Color(0.36, 0.25, 0.14)
-	var shirt_a := Color(0.55, 0.2, 0.16)
-	var shirt_b := Color(0.4, 0.13, 0.11)
-	var denim := Color(0.26, 0.31, 0.43)
-	var straw := Color(0.82, 0.68, 0.3)
-	var burlap := Color(0.72, 0.6, 0.38)
-	var dark := Color(0.06, 0.05, 0.05)
-
-	# The post, which goes down into the ground and up past the head.
-	Flora.rod(b, 0.4, 0.5, 18.0, Vector3(0, -1.0, 0), wood, 7)
-	# Trousers: two stuffed legs, patched, with straw poking out at the bottom.
-	for s in [-1.0, 1.0]:
-		var lean := Basis(Vector3.BACK, -s * 0.12)
-		Flora.rod(b, 0.85, 0.7, 4.6, Vector3(s * 0.9, 3.6, 0.1), denim, 8, lean)
-		Flora.rod(b, 0.4, 0.4, 0.2, Vector3(s * 0.9 + s * 0.5, 6.0, 0.7), Color(0.5, 0.4, 0.2), 4)   # a patch
-		for t in 7:
-			var ta := TAU * float(t) / 7.0
-			var td := Vector3(cos(ta) * 0.35, -1.0, sin(ta) * 0.35).normalized()
-			Flora.rod(b, 0.03, 0.06, 1.7, Vector3(s * 0.9 + s * 0.55, 3.7, 0.1), straw, 3, Basis(Quaternion(Vector3.UP, td)))
-	# Shirt: stacked bands, so it looks checked, and a belt of rope.
-	for i in 5:
-		var y := 7.6 + float(i) * 1.0
-		var cm := CylinderMesh.new()
-		cm.top_radius = lerpf(1.7, 1.5, float(i) / 4.0)
-		cm.bottom_radius = lerpf(1.75, 1.6, float(i) / 4.0)
-		cm.height = 1.0
-		cm.radial_segments = 10
-		cm.rings = 1
-		b.add(cm, Transform3D(Basis.IDENTITY, Vector3(0, y + 0.5, 0)), shirt_a if i % 2 == 0 else shirt_b)
-	var belt := CylinderMesh.new()
-	belt.top_radius = 1.8
-	belt.bottom_radius = 1.8
-	belt.height = 0.35
-	belt.radial_segments = 10
-	belt.rings = 1
-	b.add(belt, Transform3D(Basis.IDENTITY, Vector3(0, 8.0, 0)), Color(0.55, 0.42, 0.22))
-	# Arms along the crossbar, with cuffs and straw hands.
-	Flora.rod(b, 0.32, 0.32, 13.0, Vector3(-6.5, 12.2, -0.1), wood, 6, Basis(Vector3.BACK, -PI / 2.0))
-	for s in [-1.0, 1.0]:
-		Flora.rod(b, 0.75, 0.9, 5.2, Vector3(s * 1.0, 12.2, 0), shirt_a, 8, Basis(Vector3.BACK, -s * PI / 2.0))
-		for t in 9:
-			var ta := TAU * float(t) / 9.0
-			var td := Vector3(s * 1.0, cos(ta) * 0.5, sin(ta) * 0.5).normalized()
-			Flora.rod(b, 0.03, 0.07, 1.9, Vector3(s * 6.1, 12.2, 0), straw, 3, Basis(Quaternion(Vector3.UP, td)))
-	# Straw bursting out of the collar.
-	for t in 12:
-		var ta := TAU * float(t) / 12.0
-		var td := Vector3(cos(ta) * 0.6, 0.7, sin(ta) * 0.6).normalized()
-		Flora.rod(b, 0.03, 0.07, 1.3, Vector3(cos(ta) * 0.9, 12.5, sin(ta) * 0.9), straw, 3, Basis(Quaternion(Vector3.UP, td)))
-	# Head: a stuffed sack with a face stitched on.
-	Flora.ball(b, 1.7, Vector3(0, 14.6, 0), Vector3(1.0, 1.08, 1.0), burlap, 12, 8)
-	Flora.ball(b, 0.28, Vector3(-0.65, 15.0, 1.45), Vector3(1, 1, 0.6), dark, 6, 4)
-	Flora.ball(b, 0.28, Vector3(0.65, 15.0, 1.45), Vector3(1, 1, 0.6), dark, 6, 4)
-	Flora.ball(b, 0.3, Vector3(0, 14.3, 1.7), Vector3(1, 1, 1), burlap.darkened(0.18), 6, 4)   # the nose
-	for i in 5:
-		var mx := (float(i) - 2.0) * 0.38
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.1, 0.34, 0.1)
-		b.add(bm, Transform3D(Basis(Vector3.BACK, mx * 0.3), Vector3(mx, 13.55 + absf(mx) * 0.25, 1.42)), dark)
-	# The straw hat: a wide brim, a crown, a band, and a few straws sticking out.
-	var hat_tilt := Basis(Vector3.BACK, 0.1)
-	var brim := CylinderMesh.new()
-	brim.top_radius = 3.2
-	brim.bottom_radius = 3.2
-	brim.height = 0.18
-	brim.radial_segments = 16
-	brim.rings = 1
-	b.add(brim, Transform3D(hat_tilt, Vector3(0, 16.0, 0)), straw)
-	var crown := CylinderMesh.new()
-	crown.top_radius = 1.15
-	crown.bottom_radius = 1.6
-	crown.height = 1.7
-	crown.radial_segments = 12
-	crown.rings = 1
-	b.add(crown, Transform3D(hat_tilt, Vector3(0.1, 16.95, 0)), straw.darkened(0.08))
-	var band := CylinderMesh.new()
-	band.top_radius = 1.62
-	band.bottom_radius = 1.66
-	band.height = 0.4
-	band.radial_segments = 12
-	band.rings = 1
-	b.add(band, Transform3D(hat_tilt, Vector3(0.05, 16.4, 0)), Color(0.5, 0.15, 0.12))
-	for t in 6:
-		var ta := TAU * float(t) / 6.0 + 0.4
-		var td := Vector3(cos(ta), 0.35, sin(ta)).normalized()
-		Flora.rod(b, 0.025, 0.05, 1.2, Vector3(cos(ta) * 3.0, 15.95, sin(ta) * 3.0), straw, 3, Basis(Quaternion(Vector3.UP, td)))
-	# Two crows sitting on the arms.
-	for s in [-1.0, 1.0]:
-		var cp := Vector3(s * 4.6, 12.95, 0.0)
-		var yaw := Basis(Vector3.UP, 0.3 * s)
-		Flora.ball(b, 0.62, cp + Vector3(0, 0.45, 0), Vector3(1.0, 0.85, 1.6), Color(0.07, 0.07, 0.09), 8, 5, yaw)
-		Flora.ball(b, 0.36, cp + yaw * Vector3(0, 0.95, 0.85), Vector3.ONE, Color(0.07, 0.07, 0.09), 7, 4)
-		Flora.rod(b, 0.0, 0.1, 0.5, cp + yaw * Vector3(0, 0.95, 1.1), Color(0.3, 0.25, 0.12), 4, Basis(yaw * Vector3.RIGHT, PI / 2.0))
-		Flora.rod(b, 0.0, 0.2, 1.1, cp + yaw * Vector3(0, 0.55, -0.9), Color(0.05, 0.05, 0.07), 4, Basis(yaw * Vector3.RIGHT, -PI / 2.0 - 0.3))   # tail
-
 	var gh := terrain.ground_height(fx, fz)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
@@ -546,9 +596,9 @@ static func build_scarecrow(c: Content, rn: Node3D, site: Dictionary) -> void:
 	body.rotation = Vector3(0.02, rng.randf() * TAU, 0.04)   # leans a little, as an old scarecrow does
 	body.scale = Vector3.ONE * 0.6   # built 18 tall, a little over the height of the corn once shrunk
 	var mi := MeshInstance3D.new()
-	mi.mesh = b.build()
-	mi.material_override = vertex_color_mat()
-	mi.visibility_range_end = Main.TREE_FADE_END
+	mi.mesh = Scarecrow.mesh()
+	mi.material_override = Scarecrow.material()
+	mi.visibility_range_end = Main.tree_fade_end
 	mi.visibility_range_end_margin = 12.0
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	body.add_child(mi)

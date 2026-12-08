@@ -148,6 +148,7 @@ func place_item() -> void:
 			m.show_message(why)
 			return
 	spawn_placeable(held, ghost_xform)
+	m.upgrades.on_build(held)
 	if held == "queen":
 		m.show_message("The queen is placed. You will respawn here.")
 	elif held == "outpost":
@@ -207,14 +208,19 @@ func _on_queen_attacked() -> void:
 		queen_alarm_cd = now + 8.0
 		m.show_message("The queen is under attack!")
 
-# Press T to eat sugar, Q next to the queen to feed her sugar.
+# Press T to eat sugar, Q next to the queen to feed her: a meal when she is hungry, gifts a task asks for,
+# otherwise a sugar at a time to heal her.
 func feed_queen() -> void:
 	if not is_instance_valid(m.queen):
 		m.show_message("You have no queen to feed.")
 	elif m.ant.global_position.distance_to(m.queen.global_position) > 6.0:
 		m.show_message("Get closer to the queen to feed her.")
+	elif m.upgrades.try_meal():
+		pass   # she was hungry: a meal (upgrades.gd)
+	elif m.upgrades.try_gift():
+		pass   # resources a task asks you to bring her
 	elif m.queen.health >= Placeable.QUEEN_MAX_HEALTH:
-		m.show_message("The queen is at full health.")
+		m.show_message(m.upgrades.not_hungry_text())
 	elif int(m.ant.inventory["sugar"]) <= 0:
 		m.show_message("You need sugar on you to feed her.")
 	else:

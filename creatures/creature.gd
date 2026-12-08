@@ -60,11 +60,13 @@ var hit_offset := Vector3.ZERO   # where that middle is, from the creature's ori
 var is_boss := false
 var boss_name := ""
 var size := 1.0              # body scale; reach (bite range) grows with it
+var kind_species := 0        # which species of its kind (creature_kinds.gd); 0 is the familiar one
+var species_name := ""       # its name, shown when you target it
 var damage_mult := 1.0       # how much harder it hits than the normal creature
 var is_minion := false      # a helper summoned by a boss: no loot, never respawns
 var boss_loot := 40         # how many units of its loot a boss drops
 var intro_done := false     # the camera has already swung to this boss when you first came near
-var ring: MeshInstance3D      # red warning disc on the ground, for boss moves you can dodge
+var ring: MeshInstance3D      # glowing cracks on the ground warning of a boss move you can dodge
 var enraged := false         # below half health a boss hits harder
 # Ridden by the ant (creature_rides.gd): it goes where the rider steers instead of thinking for itself.
 var ridden := false
@@ -209,15 +211,18 @@ func set_fade(a: float) -> void:
 
 func _fade(n: Node, a: float) -> void:
 	for c in n.get_children():
+		if c is WorldBar:
+			continue   # the health bar stays clear
 		if c is GeometryInstance3D and not (c is Label3D):
 			(c as GeometryInstance3D).transparency = a
 		elif c is Light3D:
 			(c as Light3D).visible = a < 0.95
 		_fade(c, a)
 
-# A health bar floats over any creature you hurt, for a few seconds after the last hit.
+# A health bar floats over any creature you hurt, for a few seconds after the last hit (ui/world_bar.gd).
 const BAR_SHOW_TIME := 4.0
-var bar: Label3D
+var bar: WorldBar
+var acid_hit_ms := -100000     # when your acid last touched it (upgrades.gd counts acid kills)
 var bar_time := 0.0
 var bar_height := 1.6       # how high above its origin the bar floats
 var bar_scale := 1.0        # bigger creatures get a bigger bar
@@ -226,19 +231,11 @@ func show_bar() -> void:
 	if is_boss:
 		return   # the boss bar on screen shows this
 	if bar == null:
-		bar = Label3D.new()
-		bar.font_size = 40
-		bar.pixel_size = 0.008 * bar_scale
-		bar.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		bar.no_depth_test = true
-		bar.fixed_size = false
-		bar.outline_size = 10
+		bar = WorldBar.new()
+		bar.setup("creature", 0.9 * bar_scale, 0.11 * bar_scale)
 		bar.position = Vector3(0, bar_height, 0)
 		add_child(bar)
-	var frac := clampf(health / max_health, 0.0, 1.0)
-	var filled := roundi(frac * 10.0)
-	bar.text = "[" + "|".repeat(filled) + ".".repeat(10 - filled) + "]  %d / %d" % [maxi(0, ceili(health)), int(max_health)]
-	bar.modulate = Color(0.4, 1.0, 0.4).lerp(Color(1.0, 0.3, 0.2), 1.0 - frac)
+	bar.set_value(health / max_health)
 	bar.visible = health > 0.0
 	bar_time = BAR_SHOW_TIME
 
@@ -274,7 +271,7 @@ func take_damage(amount: float) -> void:
 # a cornered animal turns and fights. Left alone for a while, a hurt creature slowly heals.
 
 const ALERT_TIME := 8.0        # seconds it remembers where the blow came from
-const KNOCK := 3.0             # how hard a full hit shoves it (units per second, fading fast)
+const KNOCK := 4.5             # how hard a full hit shoves it (units per second, fading fast)
 const REACT_GAP := 300         # ms between reactions, so a steady spray does not jitter it every frame
 const HEAL_AFTER := 12.0       # seconds without being hurt before it starts to heal
 const HEAL_RATE := 0.02        # fraction of its health it gets back per second
@@ -291,6 +288,10 @@ var evade_chance := 0.0        # chance to dodge aside when hit up close
 var since_hurt := INF
 var hurt_from := Vector3.ZERO
 var flinch := 0.0
+var react_dmg := 0.0           # damage taken since the last reaction
+var flash_t := 0.0             # >0 while the hit flash shows
+var flash_nodes: Array = []    # its meshes, found the first time it is hit
+static var flash_mat: StandardMaterial3D
 var flinch_side := 1.0
 var knock := Vector3.ZERO
 var last_react := -10000
@@ -311,14 +312,18 @@ func react_to_hit(amount: float) -> void:
 			hurt_from = ant.global_position
 	if health <= 0.0 or ridden:
 		return
+	react_dmg += amount   # a steady spray adds up between reactions, so it reads as hard as it really is
 	var now := Time.get_ticks_msec()
 	if now - last_react < REACT_GAP:
 		return
 	last_react = now
+	var hurt_by := react_dmg
+	react_dmg = 0.0
+	flash_hit()
 	var away := global_position - hurt_from if dist < 40.0 else -forward
 	away -= up * away.dot(up)
 	away = away.normalized() if away.length() > 0.01 else -forward
-	var k := clampf(amount / 12.0, 0.35, 1.0)   # a spray tick still shows, a real blow shows more
+	var k := clampf(hurt_by / 8.0, 0.6, 1.0)   # every reaction is plainly visible; a real blow shows most
 	if is_boss:
 		k *= 0.3
 	flinch = maxf(flinch, k)
@@ -334,6 +339,29 @@ func react_to_hit(amount: float) -> void:
 		var side := up.cross(away).normalized() * (1.0 if randf() < 0.5 else -1.0)
 		evade_dir = (side + away * 0.6).normalized()   # aside and a little back
 
+# A brief red flash over its whole body when it is hit (a material overlay, so it works on any creature).
+func flash_hit() -> void:
+	if flash_mat == null:
+		flash_mat = StandardMaterial3D.new()
+		flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		flash_mat.albedo_color = Color(1.0, 0.18, 0.1, 0.45)
+		flash_mat.disable_receive_shadows = true
+	if flash_nodes.is_empty():
+		_find_meshes(self)
+	flash_t = 0.14
+	for g in flash_nodes:
+		if is_instance_valid(g):
+			(g as GeometryInstance3D).material_overlay = flash_mat
+
+func _find_meshes(n: Node) -> void:
+	for ch in n.get_children():
+		if ch == bar or ch == ring:
+			continue
+		if ch is MeshInstance3D or ch is MultiMeshInstance3D:
+			flash_nodes.append(ch)
+		_find_meshes(ch)
+
 func start_retreat(t: float) -> void:
 	retreat_t = t
 	retreat_clock = 0.0
@@ -346,7 +374,13 @@ func alerted() -> bool:
 
 func hurt_clock(delta: float) -> void:
 	since_hurt += delta
-	flinch = move_toward(flinch, 0.0, 4.0 * delta)
+	if flash_t > 0.0:
+		flash_t -= delta
+		if flash_t <= 0.0:
+			for g in flash_nodes:
+				if is_instance_valid(g):
+					(g as GeometryInstance3D).material_overlay = null
+	flinch = move_toward(flinch, 0.0, 3.0 * delta)
 	evade_cd -= delta
 	stand_ground -= delta
 	if since_hurt > HEAL_AFTER and health < max_health and health > 0.0 and not is_boss:
@@ -478,32 +512,101 @@ func burrow_y(p: Vector3) -> float:
 			return g
 	return ant.global_position.y
 
-# A warning on the ground marking where a boss move will land: a pulsing red disc with a bright
-# edge and rippling lines, plus glowing sparks rising off the rim. Hidden when shown is false.
+# A warning on the ground marking where a boss move will land. The ground itself gives it away: it
+# darkens, and cracks split across it from the middle outward, glowing like embers through the soil,
+# throbbing faster as the move gets closer. An uneven rim of glowing soil marks the edge, and dirt and
+# grit jump off the ground along it. Hidden when shown is false.
 # When it vanishes after a wide warning, the ground answers with a dust ring (the move landed).
 const RING_SHADER := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled;
+uniform float charge = 0.0;       // 0 to 1: how far the cracks have spread (it climbs once shown)
+uniform float seed = 0.0;
+uniform float radius_world = 4.0; // so cracks are the same size in a small ring and a big one
 
+vec2 hash2(vec2 p) {
+	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+	return fract(sin(p) * 43758.5453);
+}
+float noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash2(i).x;
+	float b = hash2(i + vec2(1.0, 0.0)).x;
+	float c = hash2(i + vec2(0.0, 1.0)).x;
+	float d = hash2(i + vec2(1.0, 1.0)).x;
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+// Distance to the nearest crack line (the edges between cells, like dried mud).
+float crack_dist(vec2 x) {
+	vec2 n = floor(x);
+	vec2 f = fract(x);
+	vec2 mg = vec2(0.0);
+	vec2 mr = vec2(0.0);
+	float md = 8.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 g = vec2(float(i), float(j));
+			vec2 r = g + hash2(n + g) - f;
+			float d = dot(r, r);
+			if (d < md) {
+				md = d;
+				mr = r;
+				mg = g;
+			}
+		}
+	}
+	md = 8.0;
+	for (int j = -2; j <= 2; j++) {
+		for (int i = -2; i <= 2; i++) {
+			vec2 g = mg + vec2(float(i), float(j));
+			vec2 r = g + hash2(n + g) - f;
+			if (dot(mr - r, mr - r) > 0.00001) {
+				md = min(md, dot(0.5 * (mr + r), normalize(r - mr)));
+			}
+		}
+	}
+	return md;
+}
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
 	float r = length(p);
 	if (r > 1.0) {
 		discard;
 	}
-	float edge = smoothstep(0.84, 0.95, r) * (1.0 - smoothstep(0.97, 1.0, r));
-	float ripple = 0.5 + 0.5 * sin(r * 16.0 - TIME * 9.0);
-	float beat = 0.8 + 0.2 * sin(TIME * 11.0);
-	float fill = 0.10 + 0.10 * ripple * r;
-	ALBEDO = vec3(1.0, 0.16, 0.07) + vec3(0.0, 0.35, 0.15) * edge;
-	ALPHA = clamp(fill + edge * 0.85, 0.0, 1.0) * beat;
+	vec2 w = p * radius_world;
+	// Wobble the cells so the cracks wander instead of running straight.
+	vec2 q = w * 0.6 + vec2(noise(w * 0.8 + seed), noise(w * 0.8 - seed + 4.0)) * 0.9 + seed * 3.0;
+	float e = crack_dist(q);
+	float width = mix(0.025, 0.045, charge);               // the cracks open wider as it comes
+	float crack = 1.0 - smoothstep(width * 0.4, width, e);
+	float fine = 1.0 - smoothstep(0.01, 0.025, crack_dist(q * 2.3 + 7.0));
+	crack = max(crack, fine * 0.55);
+	// They spread from the middle outward.
+	float front = charge * 1.2;
+	crack *= 1.0 - smoothstep(front - 0.2, front, r + (noise(p * 5.0 + seed) - 0.5) * 0.2);
+	float beat = 0.78 + 0.22 * sin(TIME * mix(5.0, 14.0, charge));
+	// A broken rim of glowing soil at the edge.
+	float ang = atan(p.y, p.x);
+	float edge = r + (noise(vec2(ang * 5.0, seed)) - 0.5) * 0.05;   // an uneven edge, not a drawn circle
+	float rim = smoothstep(0.89, 0.945, edge) * (1.0 - smoothstep(0.955, 0.985, edge));
+	rim *= 0.6 + 0.4 * noise(vec2(ang * 11.0, seed + 3.0));
+	// The ground inside darkens, most in the middle.
+	float shade = (0.18 + 0.22 * charge) * (1.0 - smoothstep(0.3, 1.0, r) * 0.6);
+	vec3 ember = mix(vec3(0.85, 0.16, 0.04), vec3(1.0, 0.45, 0.12), crack * beat);
+	float glow = max(crack * beat, rim * (0.7 + 0.3 * beat));
+	ALBEDO = mix(vec3(0.05, 0.03, 0.02), ember * 1.3, clamp(glow * 1.4, 0.0, 1.0));
+	ALPHA = clamp(max(shade, glow), 0.0, 1.0);
 }
 """
 static var ring_shader: Shader
-var ring_fx: CPUParticles3D
+var ring_fx: CPUParticles3D       # wisps of dirt lifting off the rim
+var ring_grit: CPUParticles3D     # grit hopping on the ground along the rim
 var ring_was_shown := false
 var ring_point := Vector3.ZERO
 var ring_radius := 1.0
+var ring_tween: Tween
 
 func set_ring(point: Vector3, radius: float, shown: bool) -> void:
 	if ring == null:
@@ -515,37 +618,81 @@ func set_ring(point: Vector3, radius: float, shown: bool) -> void:
 		pm.size = Vector2(2.0, 2.0)
 		var mat := ShaderMaterial.new()
 		mat.shader = ring_shader
-		pm.material = mat
+		mat.set_shader_parameter("seed", randf() * 20.0)
+		ring.material_override = mat
 		ring.mesh = pm
 		ring.top_level = true
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(ring)
-		ring_fx = Effects.make(60, 0.7, 0.28, true,
-			[Color(1.0, 0.5, 0.2, 0.0), Color(1.0, 0.35, 0.1, 0.9), Color(1.0, 0.15, 0.05, 0.0)], [0.6, 1.0, 0.0])
+		var soil := Color(0.5, 0.42, 0.33)
+		ring_fx = Effects.make(26, 1.1, 0.9, false,
+			[Color(soil.r, soil.g, soil.b, 0.0), Color(soil.r, soil.g, soil.b, 0.4), Color(soil.r, soil.g, soil.b, 0.0)], [0.5, 1.0, 1.5])
+		(ring_fx.mesh as QuadMesh).material = Effects.wisp_material(Color(1, 1, 1, 1), 1.0, 0.06, 0.3, Vector2(0.15, 0.9))
 		ring_fx.top_level = true
 		ring_fx.emitting = false
 		ring_fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
 		ring_fx.emission_ring_axis = Vector3.UP
 		ring_fx.emission_ring_height = 0.1
 		ring_fx.direction = Vector3.UP
-		ring_fx.spread = 12.0
-		ring_fx.initial_velocity_min = 1.5
-		ring_fx.initial_velocity_max = 3.5
-		ring_fx.gravity = Vector3(0, 1.0, 0)
+		ring_fx.spread = 15.0
+		ring_fx.initial_velocity_min = 0.4
+		ring_fx.initial_velocity_max = 1.2
+		ring_fx.damping_min = 1.0
+		ring_fx.damping_max = 2.0
+		ring_fx.gravity = Vector3(0, 0.2, 0)
 		add_child(ring_fx)
+		ring_grit = CPUParticles3D.new()
+		ring_grit.amount = 40
+		ring_grit.lifetime = 0.45
+		ring_grit.local_coords = false
+		var bit := BoxMesh.new()
+		bit.size = Vector3(0.07, 0.06, 0.08)
+		var bm := StandardMaterial3D.new()
+		bm.albedo_color = Color(0.32, 0.26, 0.2)
+		bm.roughness = 1.0
+		bit.material = bm
+		ring_grit.mesh = bit
+		ring_grit.top_level = true
+		ring_grit.emitting = false
+		ring_grit.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+		ring_grit.emission_ring_axis = Vector3.UP
+		ring_grit.emission_ring_height = 0.05
+		ring_grit.direction = Vector3.UP
+		ring_grit.spread = 20.0
+		ring_grit.initial_velocity_min = 1.2
+		ring_grit.initial_velocity_max = 2.6
+		ring_grit.gravity = Vector3(0, -20.0, 0)
+		ring_grit.angular_velocity_min = -300.0
+		ring_grit.angular_velocity_max = 300.0
+		ring_grit.scale_amount_min = 0.6
+		ring_grit.scale_amount_max = 1.4
+		ring_grit.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(ring_grit)
 	if ring_was_shown and not shown and ring_radius > 2.0:
 		Effects.shockwave(get_parent(), ring_point, ring_radius)
+	var mat := ring.material_override as ShaderMaterial
+	if shown and not ring_was_shown:
+		# Newly shown: the cracks start in the middle and spread out over the next second or so.
+		mat.set_shader_parameter("seed", randf() * 20.0)
+		mat.set_shader_parameter("charge", 0.0)
+		if ring_tween != null:
+			ring_tween.kill()
+		ring_tween = ring.create_tween()
+		ring_tween.tween_property(mat, "shader_parameter/charge", 1.0, 1.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	ring_was_shown = shown
 	ring.visible = shown
 	ring_fx.emitting = shown
+	ring_grit.emitting = shown
 	if shown:
 		ring_point = point
 		ring_radius = radius
 		ring.global_position = point + Vector3(0, 0.25, 0)
 		ring.scale = Vector3(radius, 1.0, radius)
-		ring_fx.global_position = point + Vector3(0, 0.3, 0)
-		ring_fx.emission_ring_radius = radius * 0.95
-		ring_fx.emission_ring_inner_radius = radius * 0.8
+		mat.set_shader_parameter("radius_world", radius)
+		for fx in [ring_fx, ring_grit]:
+			(fx as CPUParticles3D).global_position = point + Vector3(0, 0.3, 0)
+			(fx as CPUParticles3D).emission_ring_radius = radius * 0.97
+			(fx as CPUParticles3D).emission_ring_inner_radius = radius * 0.85
 
 # Gives a boss its own colors so it is easy to tell from the normal creature: every material
 # shifts around the color wheel, gets brighter, and gains a faint glowing rim.
@@ -859,8 +1006,9 @@ func fire_react(delta: float) -> bool:
 # Shudder while burning. Runs after the ground logic sets the body's tilt each frame.
 func apply_pain() -> void:
 	if flinch > 0.01:
-		# Jerks back from the blow: the front rears up and it twists a little to one side.
-		var e := Vector3(0.45 * flinch * flinch, 0.0, 0.2 * flinch * flinch * flinch_side)
+		# Jerks back from the blow: the front rears up, it twists to one side, and it shudders.
+		var e := Vector3(0.5 * flinch, 0.0, 0.22 * flinch * flinch_side)
+		e += Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * 0.12 * flinch
 		global_transform.basis = global_transform.basis * Basis.from_euler(e)
 	if scorch <= 0.0:
 		return

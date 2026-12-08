@@ -55,6 +55,8 @@ func _ready() -> void:
 	dust_trail = Effects.make(170, 1.0, 0.75, false,
 		[Color(0.62, 0.55, 0.45, 0.0), Color(0.62, 0.55, 0.45, 0.5), Color(0.66, 0.6, 0.5, 0.25), Color(0.7, 0.64, 0.55, 0.0)],
 		[0.35, 0.8, 1.4, 1.9])
+	# Torn, lit wisps like the rest of the game's dust (effects.gd), not round puffs.
+	(dust_trail.mesh as QuadMesh).material = Effects.wisp_material(Color(1, 1, 1, 1), 1.0, 0.06, 0.3, Vector2(0.15, 0.9))
 	dust_trail.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	dust_trail.emission_sphere_radius = 0.12
 	dust_trail.direction = Vector3.UP

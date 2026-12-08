@@ -11,7 +11,7 @@ extends Node
 # Planting (seeds you collect) is in planting.gd; it also clears cells it plants in, so the wild grass does not grow
 # through your garden.
 #
-# What fire burns grows back, as it would after a real wildfire, counted in game days (one day and night is 10 minutes):
+# What fire burns grows back, as it would after a real wildfire, counted in game days (one day and night is Main.DAY_LENGTH, 20 minutes):
 #   grass, flowers and the turf under them   after GRASS_DAYS
 #   bushes                                   after BUSH_DAYS, the next time their patch of land is built (they burn away
 #                                            completely, so there is nothing to grow from until you come back)

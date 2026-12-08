@@ -10,30 +10,21 @@ const STUCK_SECONDS := 2.5
 
 var ant: Ant
 var age := 0.0
+var look: MeshInstance3D
 
 func _ready() -> void:
-	var mi := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = RADIUS
-	cm.bottom_radius = RADIUS
-	cm.height = 0.08
-	cm.radial_segments = 20
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.95, 0.95, 1.0, 0.6)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.emission_enabled = true
-	mat.emission = Color(0.7, 0.75, 0.9)
-	mat.emission_energy_multiplier = 0.5
-	cm.material = mat
-	mi.mesh = cm
-	mi.position.y = 0.1
-	add_child(mi)
+	# A sheet of threads on the ground (web_look.gd), each patch a slightly different web.
+	look = WebLook.instance(WebLook.sheet_mesh(randi() % 3))
+	look.scale = Vector3(RADIUS, RADIUS * 0.8, RADIUS)
+	look.rotation.y = randf() * TAU
+	add_child(look)
 
 func _physics_process(delta: float) -> void:
 	age += delta
 	if age > LIFE:
 		queue_free()
 		return
+	WebLook.fade(look, (LIFE - age) / 2.0)   # thins away over its last two seconds
 	if is_instance_valid(ant):
 		var off := ant.global_position - global_position
 		if Vector2(off.x, off.z).length() < RADIUS and off.y < 0.9 and ant.webbed_time <= 0.0:

@@ -302,7 +302,7 @@ func plant_mat(color: Color) -> StandardMaterial3D:
 
 # Scenery fades out smoothly toward the edge of the drawn world instead of appearing suddenly.
 func fade_far(mi: MeshInstance3D) -> void:
-	mi.visibility_range_end = Main.TREE_FADE_END
+	mi.visibility_range_end = Main.tree_fade_end
 	mi.visibility_range_end_margin = 12.0
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 
@@ -473,6 +473,7 @@ func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: i
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
+	body.set_meta("sun_rock", true)   # stone holds the sun's warmth (cold.gd)
 	m.stream.region_node(m.stream.region_key(x, z)).add_child(body)
 	body.global_position = Vector3(x, terrain.ground_height(x, z) + r * 0.05, z)
 	body.rotation = Vector3(rng.randf_range(-0.1, 0.1), rng.randf_range(0.0, TAU), rng.randf_range(-0.1, 0.1))
@@ -868,6 +869,7 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["glade", 60])
 	items.append(["cabin"])
 	items.append(["cornfield"])
+	items.append(["features"])
 	items.append(["build_flora"])
 	items.append(["pickups"])
 	items.append(["lake"])
@@ -883,6 +885,9 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["rival"])
 	items.append(["planted"])
 	items.append(["thicket"])
+	items.append(["swamp_trees"])
+	items.append(["sundews"])
+	items.append(["tundra"])
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
@@ -911,6 +916,8 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_cabin(job)
 		"cornfield":
 			region_cornfield(job)
+		"features":
+			WildFeatures.region(self, job)   # boulder fields, fallen trunks, fairy rings and more: see wild_features.gd
 		"build_flora":
 			build_flora(job)
 		"pickups":
@@ -941,6 +948,12 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			m.planting.region(job)   # what you planted here (planting.gd)
 		"thicket":
 			region_thicket(job)   # extra trees where the woods grow dense
+		"swamp_trees":
+			region_swamp_trees(job)
+		"sundews":
+			region_sundews(job)
+		"tundra":
+			region_tundra(job)
 
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
@@ -996,8 +1009,8 @@ func region_travel(job: Dictionary) -> void:
 		var roll := rng.randf()
 		if APHID_BIOMES.has(biome) and roll < 0.3:
 			kind = "aphid"
-		elif biome != Main.DESERT and roll < 0.7:
-			kind = "dew"
+		elif biome != Main.DESERT and biome != Main.TUNDRA and roll < 0.7:
+			kind = "dew"   # no dew in the dry desert or the frozen tundra
 		var f := Find.new()
 		f.kind = kind
 		node.add_child(f)
@@ -1050,12 +1063,12 @@ func spot_roll(x: float, z: float, salt: int) -> float:
 	return float(hash(Vector3i(roundi(x * 10.0), roundi(z * 10.0), salt)) % 100000) / 100000.0
 
 # Dense stands: extra trees where the woods grow thick (terrain.gd stand_density above 1). Its own dice,
-# after everything else in the square, so nothing else moves. Nothing changes near the start.
+# after everything else in the square, so nothing else moves. Nothing changes round the spawn.
 func region_thicket(job: Dictionary) -> void:
 	var key: Vector2i = job["key"]
 	var rect := m.stream.region_rect(key)
 	var mid := rect.get_center()
-	if terrain.variety(mid.x, mid.y) <= 0.0:
+	if terrain.stand_weight(mid.x, mid.y) <= 0.0:
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector3i(key.x, key.y, 4242))
@@ -1078,6 +1091,154 @@ func region_thicket(job: Dictionary) -> void:
 		if kind == Blocks.MOUND or kind == Blocks.DEAD_MOUND:
 			continue
 		add_plant(x, z, rng, biome, get_bark())
+
+# Swamps are thick with trees: cypress, mangrove and willow standing close together, many of them right in
+# the water, under a heavy, gloomy canopy. Extra trees on their own dice, after everything else in the
+# square, so nothing outside the swamp moves.
+const SWAMP_EXTRA_TREES := 5.0   # on top of the usual sites: about twice as thick as the forest
+
+func region_swamp_trees(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if terrain.biome_weights(mid.x, mid.y)[3] <= 0.0 and terrain.biome_weights(rect.position.x, rect.position.y)[3] <= 0.0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 5151))
+	for t in int(SWAMP_EXTRA_TREES + rng.randf()):
+		var x := rect.position.x + rng.randf_range(4.0, Main.REGION_SIZE - 4.0)
+		var z := rect.position.y + rng.randf_range(4.0, Main.REGION_SIZE - 4.0)
+		var sw: float = terrain.biome_weights(x, z)[3]
+		if rng.randf() > sw:
+			continue   # thins out toward the swamp's edge
+		if not inland(x, z) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 4.5):
+			continue
+		if terrain.streams != null and terrain.streams.near(x, z, 7.0):
+			continue
+		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < 14.0:
+			continue
+		var kind := terrain.surface_kind(x, z)
+		if kind == Blocks.MOUND or kind == Blocks.DEAD_MOUND:
+			continue
+		add_plant(x, z, rng, Main.SWAMP, get_bark())
+
+# Sundews (sundew.gd) on the swamp's banks, just above the water line where the ground stays wet. Their own
+# dice, so nothing else in the square moves.
+const SUNDEW_TRIES := 3
+
+func region_sundews(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if terrain.biome_weights(mid.x, mid.y)[3] < 0.5:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 6161))
+	var level := terrain.marsh_level()
+	for t in SUNDEW_TRIES:
+		var x := rect.position.x + rng.randf_range(2.0, Main.REGION_SIZE - 2.0)
+		var z := rect.position.y + rng.randf_range(2.0, Main.REGION_SIZE - 2.0)
+		var y := terrain.ground_height(x, z)
+		if y < level + 0.15 or y > level + 1.6:
+			continue   # only on the damp banks: not under the water, not up on the dry tussocks
+		if not inland(x, z) or terrain.near_pool(x, z, 1.5) or near_obstacle(x, z, 2.0):
+			continue
+		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < 20.0:
+			continue
+		var sd := Sundew.new()
+		sd.ant = m.ant
+		m.stream.region_node(key).add_child(sd)   # freed with its square
+		sd.global_position = Vector3(x, y - 0.05, z)
+		sd.rotation.y = rng.randf() * TAU
+
+# The tundra's own features, on their own dice so nothing else in the square moves:
+#   glacial boulders  huge lone rocks dropped by glaciers long gone, standing alone on the open snow;
+#   ice caves         where a pingo's cave chamber is (terrain.gd ice_cave_prims), a cold blue light and
+#                     clusters of ice crystals on the floor.
+const ERRATIC_CHANCE := 0.06
+
+const WOOLLY_BEAR_CHANCE := 0.4   # per tundra region
+
+func region_tundra(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if terrain.biome_weights(mid.x, mid.y)[2] < 0.6:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 8181))
+	if rng.randf() < ERRATIC_CHANCE:
+		var x := mid.x + rng.randf_range(-8.0, 8.0)
+		var z := mid.y + rng.randf_range(-8.0, 8.0)
+		var r := rng.randf_range(6.0, 10.0)
+		if inland(x, z) and not near_obstacle(x, z, r + 2.0) and terrain.pingo_near(x, z).is_empty() \
+				and Vector2(x, z).distance_to(Main.STORAGE_XZ) > 40.0:
+			add_rock(x, z, r, rng, Main.TUNDRA)
+	# Its animal: woolly bear caterpillars creeping over the snow.
+	if rng.randf() < WOOLLY_BEAR_CHANCE:
+		var sx := mid.x + rng.randf_range(-20.0, 20.0)
+		var sz := mid.y + rng.randf_range(-20.0, 20.0)
+		if inland(sx, sz) and not near_obstacle(sx, sz, 4.0) and Vector2(sx, sz).distance_to(Main.STORAGE_XZ) >= 30.0 \
+				and terrain.pingo_near(sx, sz).is_empty():
+			m.pop.spawn_tundra(WoollyBear.new(), Vector3(sx, terrain.ground_height(sx, sz) + 0.5, sz))
+	# An ice cave's chamber in this square: light it and dress its floor.
+	var pg := terrain.pingo_near_any(mid.x, mid.y)
+	if pg.is_empty() or not pg["cave"]:
+		return
+	terrain.ice_cave_prims(pg)
+	var cm: Vector3 = pg["mid"]
+	if not rect.has_point(Vector2(cm.x, cm.z)):
+		return
+	var node := m.stream.region_node(key)
+	var holder := Node3D.new()
+	node.add_child(holder)
+	holder.global_position = cm
+	var R := float(pg["R"])
+	var H := float(pg["H"])
+	var light := OmniLight3D.new()
+	light.light_color = Color(0.55, 0.78, 1.0)
+	light.light_energy = 1.6
+	light.omni_range = R * 0.5
+	light.shadow_enabled = false
+	holder.add_child(light)
+	var floor_y := -H * 0.24 + 0.3
+	for k in 7:
+		var a := rng.randf() * TAU
+		var d := rng.randf_range(0.2, 0.85) * R * 0.3
+		ice_crystals(holder, Vector3(cos(a) * d, floor_y, sin(a) * d), rng)
+
+static var ice_mat: StandardMaterial3D
+
+# A cluster of ice crystals: long six-sided prisms leaning out from one root, clear blue and faintly glowing.
+func ice_crystals(parent: Node3D, at: Vector3, rng: RandomNumberGenerator) -> void:
+	if ice_mat == null:
+		ice_mat = StandardMaterial3D.new()
+		ice_mat.albedo_color = Color(0.72, 0.88, 1.0, 0.72)
+		ice_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+		ice_mat.roughness = 0.08
+		ice_mat.metallic_specular = 0.9
+		ice_mat.rim_enabled = true
+		ice_mat.rim = 0.6
+		ice_mat.emission_enabled = true
+		ice_mat.emission = Color(0.45, 0.7, 1.0)
+		ice_mat.emission_energy_multiplier = 0.35
+	var n := rng.randi_range(3, 7)
+	for i in n:
+		var h := rng.randf_range(0.8, 2.6)
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.0
+		cm.bottom_radius = rng.randf_range(0.12, 0.32)
+		cm.height = h
+		cm.radial_segments = 6
+		cm.rings = 1
+		var mi := MeshInstance3D.new()
+		mi.mesh = cm
+		mi.material_override = ice_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var tilt := Vector3(rng.randf_range(-0.6, 0.6), 1.0, rng.randf_range(-0.6, 0.6)).normalized()
+		var bas := Basis(Quaternion(Vector3.UP, tilt))
+		mi.transform = Transform3D(bas, at + tilt * h * 0.5)
+		parent.add_child(mi)
 
 # Boulders, some with smaller rocks leaning against them.
 func region_boulder(job: Dictionary) -> void:
@@ -1246,6 +1407,8 @@ func region_pebbles(job: Dictionary, count: int) -> void:
 			continue
 		if terrain.near_pool(x, z) or near_obstacle(x, z, 1.0):
 			continue
+		if terrain.biome_weights(x, z)[3] > 0.4:
+			continue   # no loose stones in the swamp: everything there is buried in muck
 		var size := rng.randf_range(0.25, 1.0)
 		if rng.randf() < 0.1:
 			size *= 1.8
@@ -1629,7 +1792,7 @@ func build_flora(job: Dictionary) -> void:
 
 # Resources sit at fixed spots. Each spot grows its resource back some time after you take it.
 # ---------- Under the lake ----------
-# Lake regions get shells on the bed, sea plants, lily pads on the surface and fish. Shells are
+# Lake regions get shells on the bed, freshwater plants, stones, branches and litter on the bed, lily pads on the surface and fish. Shells are
 # ordinary pickup sites (so they come back after being taken); the rest is rebuilt with the region.
 
 func region_lake(job: Dictionary) -> void:
@@ -1651,6 +1814,8 @@ func region_lake(job: Dictionary) -> void:
 	rng.seed = hash(Vector3i(rkey.x, rkey.y, 9001))
 	var level: float = lake["level0"]
 	var node := m.stream.region_node(rkey)
+	var lt := LakeTypes.of(lake)   # what kind of lake this is (lake_types.gd)
+	var kind := str(lake.get("type", "clear"))
 
 	# Shell sites on the bed (first time only: after that the site list brings them back).
 	if not lake_sites_made.has(rkey):
@@ -1669,8 +1834,9 @@ func region_lake(job: Dictionary) -> void:
 			region_sites[rkey].append(pickup_sites.size() - 1)
 			spawn_pickup(pickup_sites.size() - 1)
 
-	# Sea plants.
-	for t in Main.LAKE_PLANT_TRIES:
+	# Water plants: how many, and which, by the kind of lake.
+	var plant_mix: Array = lt["plants"][1]
+	for t in int(Main.LAKE_PLANT_TRIES * float(lt["plants"][0])):
 		var sp := lake_spot(rect, rng)
 		var f := terrain.pool_dist(lake, sp.x, sp.y) / r
 		if f < 0.12 or f > 0.8:
@@ -1680,17 +1846,23 @@ func region_lake(job: Dictionary) -> void:
 		if water_h < 1.6:
 			continue
 		var pos := Vector3(sp.x, gh - 0.05, sp.y)
-		var roll := rng.randf()
-		if roll < 0.28:
-			LakeLife.kelp(node, pos, water_h - 0.6, rng)
-		elif roll < 0.78:
-			LakeLife.seagrass(node, pos, rng)
-		else:
-			LakeLife.sea_cabbage(node, pos, rng)
+		match LakeTypes.weighted(plant_mix, rng.randf()):
+			0: LakeLife.kelp(node, pos, water_h - 0.6, rng)       # pondweed
+			1: LakeLife.seagrass(node, pos, rng)                  # tape grass
+			_: LakeLife.sea_cabbage(node, pos, rng)               # milfoil
+
+	# The bed itself: stones, sunken branches and logs, leaf litter, mussels and snails, stonewort (lake_bed.gd).
+	LakeBed.build(node, Vector3(cx, 0.0, cz), func() -> Vector2: return lake_spot(rect, rng),
+		func(x: float, z: float) -> float: return terrain.ground_height(x, z),
+		func(x: float, z: float) -> float: return terrain.pool_dist(lake, x, z) / r,
+		level, rng, Main.LAKE_BED_TRIES, lt["bed"])
+
+	# What only some kinds of lake have: reed beds, drowned trees, duckweed, ice, palms, shore rocks.
+	LakeExtras.region(self, job, lake, rect, rng)
 
 	# Lily pads: small clusters, so there is usually one to swim to.
 	var placed: Array[Vector2] = []
-	var clusters := 1 + (1 if rng.randf() < 0.45 else 0)
+	var clusters := roundi((1.0 + (1.0 if rng.randf() < 0.45 else 0.0)) * float(lt["lilies"]))
 	for c_i in clusters:
 		for t in 12:
 			var sp := lake_spot(rect, rng)
@@ -1716,6 +1888,7 @@ func region_lake(job: Dictionary) -> void:
 				pad.lake = lake
 				pad.radius = rng.randf_range(1.7, 2.6)
 				pad.flower = rng.randf() < 0.3
+				pad.stem_depth = level - terrain.ground_height(pp.x, pp.y)
 				node.add_child(pad)
 				pad.global_position = Vector3(pp.x, level + 0.02, pp.y)
 				placed.append(pp)
@@ -1731,7 +1904,8 @@ func region_lake(job: Dictionary) -> void:
 			if level - gh < 2.5:
 				continue
 			var y := rng.randf_range(gh + 0.8, level - 0.9)
-			m.pop.spawn_fish(Vector3(sp.x, y, sp.y), lake, rng.randf() < Main.FISH_AGGRESSIVE_SHARE)
+			var fish_mix: Array = lt["fish"]
+			m.pop.spawn_fish(Vector3(sp.x, y, sp.y), lake, rng.randf() < float(fish_mix[0]), LakeTypes.weighted(fish_mix[1], rng.randf()))
 
 # A random point inside a region.
 func lake_spot(rect: Rect2, rng: RandomNumberGenerator) -> Vector2:
@@ -1785,6 +1959,8 @@ func boss_allowed(key: Vector2i) -> bool:
 
 # part 0 fireflies, 1 spiders, 2 beetles, 3 centipedes, 4 dragonflies, 5 the boss roll. Run in that order, so the region's random
 # numbers are used in the same order as before.
+const SWAMP_EXTRA_FIREFLIES := 2
+
 func region_creatures(job: Dictionary, part: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	var rkey: Vector2i = job["key"]
@@ -1793,6 +1969,16 @@ func region_creatures(job: Dictionary, part: int) -> void:
 			var sp := region_spot(job, 3.0)
 			if inland(sp.x, sp.y) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
 				m.pop.spawn_firefly(Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + 3.0, sp.y))
+		# The swamp gets more: clouds of them over the still water at night. Their own dice.
+		var mid := region_spot(job, Main.REGION_SIZE * 0.5 - 0.01)
+		if terrain.biome_weights(mid.x, mid.y)[3] > 0.5:
+			var frng := RandomNumberGenerator.new()
+			frng.seed = hash(Vector3i(rkey.x, rkey.y, 7171))
+			for i in SWAMP_EXTRA_FIREFLIES:
+				var fx := mid.x + frng.randf_range(-14.0, 14.0)
+				var fz := mid.y + frng.randf_range(-14.0, 14.0)
+				if inland(fx, fz):
+					m.pop.spawn_firefly(Vector3(fx, terrain.air_floor(fx, fz) + frng.randf_range(1.5, 4.0), fz))
 	if part == 1:
 		for i in int(Main.SPIDERS_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
@@ -1800,6 +1986,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				continue
 			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
 				continue
+			if terrain.biome_at(sp.x, sp.y) == Main.SWAMP:
+				continue   # no spiders in the swamp
 			m.pop.spawn_spider(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
 	if part == 2:
 		for i in int(Main.BEETLES_PER_REGION + rng.randf()):

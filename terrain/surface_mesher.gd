@@ -245,6 +245,10 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	var dye := PackedByteArray()   # per vertex: the dye's colour (rgb) and how much of it there is (a)
 	var fam_a := PackedVector2Array()   # family weights: grass and dry grass (UV), rock and sand (UV2); the rest is snow or earth
 	var fam_b := PackedVector2Array()
+	# Per vertex, smooth shares inside a family, so the ground does not switch look at triangle edges:
+	# r = how much of the earth family is mud (not dirt), g = how much of the grass family is meadow turf,
+	# a = 255 to say this mesh has them.
+	var sub := PackedByteArray()
 	var indices := PackedInt32Array()
 
 	# 2. One vertex for every cell that the surface passes through.
@@ -363,6 +367,25 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 					ftot = 1.0
 				fam_a.append(Vector2(fw[0] / ftot, fw[1] / ftot))
 				fam_b.append(Vector2(fw[2] / ftot, fw[3] / ftot))
+				var mud_w := 0.0
+				var earth_w := 0.0
+				var meadow_w := 0.0
+				var grass_w := 0.0
+				for k in 8:
+					if cd[k] > 0.0:
+						var mk2: int = mats[b + int(offs[k])]
+						var f2 := family_of(mk2)
+						if f2 == 4 and mk2 != Blocks.SNOW:
+							earth_w += cd[k]
+							if mk2 == Blocks.MUD:
+								mud_w += cd[k]
+						elif f2 == 0:
+							grass_w += cd[k]
+							if mk2 == Blocks.MEADOW:
+								meadow_w += cd[k]
+				var mud_s := mud_w / earth_w if earth_w > 0.0 else (1.0 if mat == Blocks.MUD else 0.0)
+				var mea_s := meadow_w / grass_w if grass_w > 0.0 else (1.0 if mat == Blocks.MEADOW else 0.0)
+				sub.append_array(PackedByteArray([int(mud_s * 255.0), int(mea_s * 255.0), 0, 255]))
 				# Dye: the average colour of the painted corners, and how many of the eight are painted, so a
 				# sprayed patch fades out softly at its edge.
 				var dr := 0.0
@@ -419,10 +442,12 @@ static func build_with(near: Array, cpos: Vector3i) -> ArrayMesh:
 	arrays[Mesh.ARRAY_TEX_UV] = fam_a
 	arrays[Mesh.ARRAY_TEX_UV2] = fam_b
 	arrays[Mesh.ARRAY_CUSTOM0] = dye
+	arrays[Mesh.ARRAY_CUSTOM1] = sub
 	arrays[Mesh.ARRAY_INDEX] = indices
 
 	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+	var fmt := (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) | (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, fmt)
 	mesh.set_meta("faces", collision_faces(verts, indices))
 	return mesh
 

@@ -53,10 +53,12 @@ var dens := {}   # home (rounded) -> Den or a Vector3 for fliers
 func den_for(home: Vector3, kind: String, size: float) -> Vector3:
 	var key := Vector3i(roundi(home.x), roundi(home.y), roundi(home.z))
 	var have = dens.get(key)
-	if have is Den and is_instance_valid(have):
-		return (have as Den).global_position
-	if have is Vector3:
+	# A den is freed with its land (moving far away, or a test teleport), but stays listed here: check it
+	# still exists before asking what it is, which errors on a freed object.
+	if typeof(have) == TYPE_VECTOR3:
 		return have
+	if typeof(have) == TYPE_OBJECT and is_instance_valid(have) and have is Den:
+		return (have as Den).global_position
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(key)
 	var p := home
@@ -81,7 +83,7 @@ func den_for(home: Vector3, kind: String, size: float) -> Vector3:
 	dens[key] = d
 	return p
 
-func spawn_firefly(pos: Vector3) -> void:
+func spawn_firefly(pos: Vector3, vary := true) -> void:
 	var f := Firefly.new()
 	f.ant = m.ant
 	f.ground_at = m.terrain.air_floor
@@ -91,9 +93,12 @@ func spawn_firefly(pos: Vector3) -> void:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(f)
 	f.global_position = pos
 	f.den = den_for(pos, "", 1.0)
+	if vary:
+		var swapped := CreatureKinds.dress(f, "firefly", CreatureKinds.pick(m, "firefly", pos.x, pos.z))
+		f.glow_mat = swapped.get(f.glow_mat, f.glow_mat)   # its glow is now the species' colour
 	f.set_active(m.atmos.night_creatures)
 
-func spawn_dragonfly(pos: Vector3) -> Creature:
+func spawn_dragonfly(pos: Vector3, vary := true) -> Creature:
 	var d := Dragonfly.new()
 	d.ant = m.ant
 	d.ground_at = m.terrain.air_floor
@@ -103,11 +108,14 @@ func spawn_dragonfly(pos: Vector3) -> Creature:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(d)
 	d.global_position = pos
 	d.den = den_for(pos, "", 1.0)
+	if vary:
+		CreatureKinds.dress(d, "dragonfly", CreatureKinds.pick(m, "dragonfly", pos.x, pos.z))
 	d.set_active(not m.atmos.night_creatures)   # it hunts by day
 	return d
 
-func spawn_fish(pos: Vector3, lake: Dictionary, aggressive: bool) -> Fish:
+func spawn_fish(pos: Vector3, lake: Dictionary, aggressive: bool, species := -1) -> Fish:
 	var f := Fish.new()
+	f.preset_species = species   # the lake's kind decides which fish live in it (lake_types.gd)
 	f.ant = m.ant
 	f.terrain = m.terrain
 	f.lake = lake
@@ -118,7 +126,7 @@ func spawn_fish(pos: Vector3, lake: Dictionary, aggressive: bool) -> Fish:
 	f.global_position = pos
 	return f
 
-func spawn_spider(pos: Vector3) -> Creature:
+func spawn_spider(pos: Vector3, vary := true) -> Creature:
 	var sp := Spider.new()
 	sp.ant = m.ant
 	sp.queen_getter = func(): return m.queen
@@ -129,6 +137,8 @@ func spawn_spider(pos: Vector3) -> Creature:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(sp)
 	sp.global_position = pos
 	sp.den = den_for(pos, "silk", 1.15)
+	if vary:
+		CreatureKinds.dress(sp, "spider", CreatureKinds.pick(m, "spider", pos.x, pos.z))   # the local species (creature_kinds.gd)
 	sp.set_active(m.atmos.night_creatures)
 	return sp
 
@@ -140,19 +150,24 @@ func respawn_creature(home: Vector3, kind: String) -> void:
 		"firefly":
 			spawn_firefly(home)
 		"spider":
-			spawn_spider(home)
+			if m.terrain.biome_at(home.x, home.z) != Main.SWAMP:
+				spawn_spider(home)   # no spiders in the swamp (an old one there does not come back)
 		"beetle":
-			spawn_beetle(home)
+			if m.terrain.biome_at(home.x, home.z) != Main.SWAMP:
+				spawn_beetle(home)   # no beetles in the swamp (an old one there does not come back)
 		"centipede":
 			spawn_centipede(home)
+		"woolly_bear":
+			spawn_tundra(WoollyBear.new(), home)
 		"dragonfly":
 			spawn_dragonfly(home)
 		"fish":
 			for lk in m.terrain.pools_at(home.x, home.z):
 				if lk.get("lake", false):
-					spawn_fish(home, lk, randf() < Main.FISH_AGGRESSIVE_SHARE)
+					var fm: Array = LakeTypes.of(lk)["fish"]
+					spawn_fish(home, lk, randf() < float(fm[0]), LakeTypes.weighted(fm[1], randf()))
 
-func spawn_beetle(pos: Vector3) -> Creature:
+func spawn_beetle(pos: Vector3, vary := true) -> Creature:
 	var b := Beetle.new()
 	b.ant = m.ant
 	b.queen_getter = func(): return m.queen
@@ -163,10 +178,12 @@ func spawn_beetle(pos: Vector3) -> Creature:
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(b)
 	b.global_position = pos
 	b.den = den_for(pos, "burrow", 1.35)
+	if vary:
+		CreatureKinds.dress(b, "beetle", CreatureKinds.pick(m, "beetle", pos.x, pos.z))
 	b.set_active(not m.atmos.night_creatures)
 	return b
 
-func spawn_centipede(pos: Vector3) -> Creature:
+func spawn_centipede(pos: Vector3, vary := true) -> Creature:
 	var c := Centipede.new()
 	c.ant = m.ant
 	c.queen_getter = func(): return m.queen
@@ -178,7 +195,23 @@ func spawn_centipede(pos: Vector3) -> Creature:
 	c.global_position = pos
 	c.resize(Centipede.NORMAL_SIZE)
 	c.den = den_for(pos, "stone", 1.1)
+	if vary:
+		CreatureKinds.dress(c, "centipede", CreatureKinds.pick(m, "centipede", pos.x, pos.z))
 	c.set_active(m.atmos.night_creatures)
+	return c
+
+# The tundra's own animal: the woolly bear caterpillar (woolly_bear.gd).
+func spawn_tundra(c: Crawler, pos: Vector3) -> Crawler:
+	c.ant = m.ant
+	c.queen_getter = func(): return m.queen
+	c.ground_at = m.terrain.ground_height
+	c.is_loaded = m.stream.ground_ready
+	c.home = pos
+	c.died.connect(_on_creature_died)
+	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(c)
+	c.global_position = pos
+	if c.diurnal:
+		c.set_active(not m.atmos.night_creatures)
 	return c
 
 # A creature died: drop its loot, and for fireflies, bring a new one back later.
@@ -186,6 +219,7 @@ func _on_creature_died(c: Creature) -> void:
 	if not (c is Crawler or c is Spider):   # bugs with legs fall over instead (death_anim.gd), with their own bump of dust
 		Effects.death_puff(m, c.global_position + Vector3(0, 0.3, 0), 2.5 if c.is_boss else 1.0)
 	var kind := c.loot_kind()
+	m.upgrades.on_kill(c)
 	if c.is_minion:
 		return   # a boss's helper: no loot, no respawn
 	if c.is_boss:
@@ -217,6 +251,8 @@ func _on_creature_died(c: Creature) -> void:
 		m.get_tree().create_timer(Main.BEETLE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "beetle"))
 	elif c is Centipede:
 		m.get_tree().create_timer(Main.CENTIPEDE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "centipede"))
+	elif c is WoollyBear:
+		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "woolly_bear"))
 	elif c is Dragonfly:
 		m.get_tree().create_timer(Main.DRAGONFLY_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "dragonfly"))
 	elif c is Fish:
@@ -448,15 +484,15 @@ func spawn_boss(kind: String, pos: Vector3) -> void:
 	var c: Creature = null
 	match kind:
 		"spider":
-			c = spawn_spider(pos)
+			c = spawn_spider(pos, false)   # bosses keep their own look
 			c.make_boss("Broodmother Spider", 2.6, 7.0, 1.7, 0.78)
 			c.boss_loot = 60
 			(c as Spider).summon_requested.connect(_on_brood_summoned)
 		"beetle":
-			c = spawn_beetle(pos)
+			c = spawn_beetle(pos, false)
 			c.make_boss("Ironback Beetle", 2.4, 5.0, 1.8, -0.35)
 		"centipede":
-			c = spawn_centipede(pos)
+			c = spawn_centipede(pos, false)
 			c.make_boss("Elder Centipede", 2.4, 7.0, 1.7, 0.55)
 	if c != null:
 		c.set_active(true)   # a boss is always out, day or night
@@ -500,7 +536,7 @@ func _on_brood_summoned(boss: Spider, count: int) -> void:
 		var a := TAU * float(i) / float(count) + randf() * 0.4
 		var p := boss.global_position + Vector3(cos(a) * 4.5, 0.5, sin(a) * 4.5)
 		p.y = m.terrain.ground_height(p.x, p.z) + 0.5
-		var s := spawn_spider(p) as Spider
+		var s := spawn_spider(p, false) as Spider   # her brood look like her
 		s.is_minion = true
 		s.nocturnal = false
 		s.max_health = 40.0

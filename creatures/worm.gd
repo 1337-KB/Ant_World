@@ -23,8 +23,23 @@ const SEG_SPACING := 0.8
 # Boss moves (Elder Tunnel Worm). It rears up and slams the spot where you stood (a red ring shows
 # where it will land), or dives into the rock and bursts up under you (a ring shows where).
 # Either way its head is stuck or dazed afterwards, so that is when to hit it.
-const MOVE_GAP_MIN := 6.0
-const MOVE_GAP_MAX := 9.0
+const MOVE_GAP_MIN := 3.5
+const MOVE_GAP_MAX := 5.5
+
+# The Elder's temper. It does not lie there and take it:
+#   - it crawls faster than a normal worm, and from far off it dives and tunnels to you
+#   - between moves it spits clods of rock at you from range
+#   - hit from far off, it answers at once
+#   - FRUSTRATED: when it has gone a while without hurting you, it dives, quakes and slams again
+#     and again with hardly a pause
+#   - below DESPERATE of its health it is faster still and barely rests after a move
+const BOSS_CHASE := 5.6
+const ENGAGE_RANGE := 70.0
+const FRUSTRATED_AFTER := 5.0
+const DESPERATE := 0.3
+const CLOD_GAP := 3.8          # seconds between single clods at range...
+const CLOD_GAP_ANGRY := 2.2    # ...when enraged, frustrated or desperate
+const UP_HIGH := 2.0           # you are this far above the ground: the slam and burst cannot reach you
 const SLAM_RANGE := 16.0       # it only slams a spot this close to it
 const REAR_TIME := 1.2
 const SLAM_RADIUS := 4.8
@@ -56,6 +71,19 @@ var phase_time := 0.0
 var dive := 0.0
 var rear := 0.0
 var target_point := Vector3.ZERO
+var frustration := 0.0
+var last_ant_health := -1.0
+var clod_cd := 2.0
+var after_spit := false
+var tube: MeshInstance3D      # the whole body as one smooth tube, bent along the segment nodes every frame
+var tube_idx := PackedInt32Array()
+var tube_cols := PackedColorArray()
+var tube_uv := PackedVector2Array()
+var tube_skip := 0
+
+const TUBE_RINGS := 96        # rings along the body
+const TUBE_SIDES := 14        # points round each ring
+const RING_EVERY := 3          # a fine annulus (a shallow groove, a little darker) every this many rings
 
 func _ready() -> void:
 	max_health = 90.0
@@ -81,14 +109,16 @@ func build_model() -> void:
 	head.position = Vector3(0, 0.6, -0.2)
 	body_root.add_child(head)
 	kit.build_head(head)
+	# The segment nodes are only the spine now: the body is one tube drawn through them (update_tube), so
+	# when the worm curls it bends smoothly instead of breaking into stiff pieces.
 	for i in SEGMENTS:
 		var node := Node3D.new()
 		var z := 0.7 + float(i) * SEG_SPACING
 		node.position = Vector3(0, 0.55, z)
 		body_root.add_child(node)
-		kit.build_segment(node, i, SEGMENTS)
 		segs.append({"node": node, "z": z})
 	BugParts.end()
+	setup_tube()
 
 # Underground it cannot be hurt, and it takes extra damage while stunned after a move.
 func take_damage(amount: float) -> void:
@@ -97,6 +127,11 @@ func take_damage(amount: float) -> void:
 	if state == State.STUN:
 		amount *= 1.5
 	super(amount)
+
+func on_hurt() -> void:
+	if is_boss and state != State.EMERGE and global_position.distance_to(ant.global_position) > 12.0:
+		move_cd = minf(move_cd, 0.8)   # hit from far off: it answers straight away
+		clod_cd = minf(clod_cd, 0.6)
 
 func think(delta: float, to_ant: Vector3, dist: float) -> void:
 	bite_cd -= delta
@@ -116,7 +151,10 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 			if dist < BITE_RANGE * size:
 				state = State.ATTACK
 			else:
-				walk_toward(ant.global_position, CHASE_SPEED, delta)
+				var speed := CHASE_SPEED
+				if is_boss:
+					speed = BOSS_CHASE * (1.3 if desperate() else 1.0)
+				walk_toward(ant.global_position, speed, delta)
 		State.ATTACK:
 			face(to_ant)
 			if dist > BITE_RANGE * size * 1.5:
@@ -131,29 +169,48 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 	phase_time += delta
 	var flat := to_ant - up * to_ant.dot(up)
+	# Has it hurt you lately? Any damage to you resets its patience.
+	if last_ant_health >= 0.0 and ant.health < last_ant_health - 0.01:
+		frustration = 0.0
+	last_ant_health = ant.health
+	var frustrated := frustration > FRUSTRATED_AFTER
 	match state:
 		State.CHASE, State.ATTACK:
-			move_cd -= delta * (1.4 if enraged else 1.0)
-			if move_cd <= 0.0 and dist < 34.0:
-				move_cd = randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX)
+			frustration += delta
+			clod_cd -= delta
+			move_cd -= delta * (1.4 if enraged else 1.0) * (1.6 if desperate() else 1.0)
+			if move_cd <= 0.0 and dist < ENGAGE_RANGE:
+				# Frustrated, it hardly pauses between moves.
+				move_cd = randf_range(1.2, 2.0) if frustrated else randf_range(MOVE_GAP_MIN, MOVE_GAP_MAX) / (1.6 if desperate() else 1.0)
 				phase_time = 0.0
+				after_spit = false
 				var pick := randf()
-				if dist < SLAM_RANGE and pick < 0.4:
+				var high := ant_height() > UP_HIGH
+				if high:
+					state = State.SPIT if pick < 0.6 else State.QUAKE_WIND   # rocks, or shake you off your perch
+				elif dist > 30.0:
+					state = State.DIVE   # far off: it tunnels to you
+				elif dist < SLAM_RANGE and pick < (0.45 if frustrated else 0.35):
 					state = State.REAR
 					target_point = ant.global_position   # it aims once, so you can step away
 					target_point.y = burrow_y(target_point)
 				elif dist < QUAKE_MAX - 2.0 and pick < 0.65:
 					state = State.QUAKE_WIND
-				elif dist > 8.0 and pick < 0.85:
+				elif dist > 8.0 and pick < (0.75 if frustrated else 0.85):
 					state = State.SPIT
 				else:
 					state = State.DIVE
 				return true
+			# Between moves, single clods at range.
+			if clod_cd <= 0.0 and dist > 8.0 and dist < 34.0 and can_see_ant():
+				clod_cd = CLOD_GAP_ANGRY if (enraged or frustrated or desperate()) else CLOD_GAP
+				spit_clod()
 		State.SPIT:
 			face(to_ant)
-			if phase_time >= SPIT_WINDUP:
+			if phase_time >= SPIT_WINDUP * (0.7 if desperate() else 1.0):
 				spit_rocks()
 				state = State.STUN
+				after_spit = true
 				phase_time = 0.0
 			return true
 		State.QUAKE_WIND:
@@ -175,6 +232,9 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 					wave_hit = true
 					if off.y < 0.9:
 						ant.take_damage(QUAKE_DAMAGE * damage_mult)
+					elif off.y < 5.0 and ant.is_on_floor():
+						ant.take_damage(QUAKE_DAMAGE * 0.6 * damage_mult)   # standing on a rock: shaken off
+						ant.knock_up(6.0)
 			if wave_r >= QUAKE_MAX:
 				set_wave(0.0, false)
 				state = State.STUN
@@ -220,10 +280,40 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 		State.STUN:
 			solid = true
 			dive = maxf(0.0, dive - delta * 4.0)
-			if phase_time >= STUN_TIME:
+			# Less and less of a breather as its patience and health run out.
+			var stun := STUN_TIME
+			if after_spit:
+				stun = 0.6
+			elif frustrated:
+				stun = 0.9
+			elif desperate():
+				stun = 1.1
+			if phase_time >= stun:
+				after_spit = false
 				state = State.CHASE
 			return true
 	return false
+
+func desperate() -> bool:
+	return is_boss and health < max_health * DESPERATE
+
+# How high you are above the ground (up on a rock, a stump or a tree).
+func ant_height() -> float:
+	if not ground_at.is_valid():
+		return 0.0
+	return ant.global_position.y - float(ground_at.call(ant.global_position.x, ant.global_position.z))
+
+# A single clod of rock spat at you between moves. It bursts where it lands.
+func spit_clod() -> void:
+	var clod := RockChunk.new()
+	clod.ant = ant
+	clod.stays = false
+	clod.size_k = 0.55
+	clod.damage = 10.0 * damage_mult
+	clod.flight = 0.85
+	clod.from = global_position + up * (2.2 * size) + forward * (1.2 * size)
+	clod.to = ant.global_position
+	get_parent().add_child(clod)
 
 # A ring that spreads along the ground, the quake's shockwave.
 func set_wave(radius: float, shown: bool) -> void:
@@ -249,7 +339,7 @@ func set_wave(radius: float, shown: bool) -> void:
 
 # Spits three chunks of rock around where you stand. They land as boulders you can hide behind.
 func spit_rocks() -> void:
-	for i in SPIT_COUNT:
+	for i in SPIT_COUNT + (1 if desperate() else 0):
 		var chunk := RockChunk.new()
 		chunk.ant = ant
 		chunk.from = global_position + up * (2.2 * size) + forward * (1.2 * size)
@@ -314,6 +404,7 @@ func animate(delta: float) -> void:
 		node.position.y = 0.55 + absf(sin(walk_phase * 0.5 - float(i) * 0.4)) * 0.08 if moving else 0.55
 	# The body follows the path the head took.
 	follow_trail(body_root, segs, -0.2, 0.55)
+	update_tube()
 	# The head rears back and lunges forward with each bite.
 	var lunge := 0.0
 	var bite_rear := 0.0
@@ -324,3 +415,115 @@ func animate(delta: float) -> void:
 	head.rotation.x = bite_rear
 	head.position.z = -0.2 - lunge
 	kit.animate_jaws(clampf(lunge / 0.3 + (0.6 if state == State.EMERGE else 0.0), 0.0, 1.0), time)
+
+# ---------- The body tube ----------
+# One mesh for the whole body, rebuilt each frame along a smooth curve through the spine: from just inside
+# the head, through every segment node, to a blunt tail. It keeps the look of the old pieces: wet pinkish
+# skin darker along the back, fine rings, and the paler swollen saddle (clitellum) a third of the way down.
+
+func setup_tube() -> void:
+	tube = MeshInstance3D.new()
+	tube.material_override = kit.skin_mat
+	body_root.add_child(tube)
+	var n := TUBE_SIDES + 1
+	for r in TUBE_RINGS:
+		var s := float(r) / float(TUBE_RINGS - 1)
+		var swell := smoothstep(0.14, 0.2, s) * (1.0 - smoothstep(0.34, 0.4, s))
+		for k in n:
+			var a := float(k) / float(TUBE_SIDES) * TAU
+			var groove := 0.2 if r % RING_EVERY == 0 else (0.06 if r % RING_EVERY == 1 else 0.0)
+			tube_cols.append(kit.skin_colour(a, swell * 0.8) * (1.0 - groove))
+			tube_uv.append(Vector2(float(k) / float(TUBE_SIDES), s * 6.0))
+	for r in TUBE_RINGS - 1:
+		for k in TUBE_SIDES:
+			var i0 := r * n + k
+			var i1 := i0 + 1
+			var i2 := i0 + n
+			var i3 := i2 + 1
+			tube_idx.append_array([i0, i2, i1, i1, i2, i3])
+
+# Catmull-Rom through the spine points.
+static func spline(pts: Array, t: float) -> Vector3:
+	var f := t * float(pts.size() - 1)
+	var i := clampi(int(floor(f)), 0, pts.size() - 2)
+	var u := f - float(i)
+	var p0: Vector3 = pts[maxi(i - 1, 0)]
+	var p1: Vector3 = pts[i]
+	var p2: Vector3 = pts[i + 1]
+	var p3: Vector3 = pts[mini(i + 2, pts.size() - 1)]
+	var u2 := u * u
+	var u3 := u2 * u
+	return 0.5 * ((2.0 * p1) + (-p0 + p2) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3)
+
+func update_tube() -> void:
+	if tube == null or not body_root.visible:
+		return
+	# Far away it need not be redrawn every frame.
+	var cam := get_viewport().get_camera_3d()
+	if cam != null and cam.global_position.distance_to(global_position) > 45.0:
+		tube_skip += 1
+		if tube_skip % 3 != 0:
+			return
+	# The spine: just inside the back of the head, every segment node, then on past the last for the tail.
+	var pts: Array = [head.position + Vector3(0, -0.05, 0.3)]
+	for sd in segs:
+		pts.append((sd["node"] as Node3D).position)
+	var last: Vector3 = pts[pts.size() - 1]
+	var before: Vector3 = pts[pts.size() - 2]
+	pts.append(last + (last - before).normalized() * 0.5)
+	var n := TUBE_SIDES + 1
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var tans := PackedFloat32Array()
+	verts.resize(TUBE_RINGS * n)
+	norms.resize(TUBE_RINGS * n)
+	tans.resize(TUBE_RINGS * n * 4)
+	var prev_side := Vector3.RIGHT
+	var arc := 0.0
+	var prev_c: Vector3 = spline(pts, 0.0)
+	for r in TUBE_RINGS:
+		var s := float(r) / float(TUBE_RINGS - 1)
+		var c := spline(pts, s)
+		arc += c.distance_to(prev_c)
+		prev_c = c
+		var ahead := spline(pts, minf(s + 0.01, 1.0))
+		var behind := spline(pts, maxf(s - 0.01, 0.0))
+		var t := (ahead - behind).normalized()
+		if t.length_squared() < 0.5:
+			t = Vector3.BACK
+		var side := t.cross(Vector3.UP)
+		if side.length_squared() < 0.0001:
+			side = prev_side
+		side = side.normalized()
+		prev_side = side
+		var up := side.cross(t).normalized()
+		# Thickness along the body: full behind the head, the saddle a touch fatter, tapering to a blunt tail.
+		var rad := 1.0 - 0.38 * s
+		rad *= 1.0 + 0.06 * smoothstep(0.14, 0.2, s) * (1.0 - smoothstep(0.34, 0.4, s))
+		if s > 0.88:
+			rad *= sqrt(maxf(1.0 - pow((s - 0.88) / 0.12, 3.0), 0.0))
+		if r % RING_EVERY == 0:
+			rad *= 0.975   # the groove between two rings
+		var rx := 0.55 * rad
+		var ry := 0.45 * rad
+		for k in n:
+			var a := float(k) / float(TUBE_SIDES) * TAU
+			var i := r * n + k
+			verts[i] = c + side * cos(a) * rx + up * sin(a) * ry
+			norms[i] = (side * cos(a) / maxf(rx, 0.001) + up * sin(a) / maxf(ry, 0.001)).normalized()
+			tans[i * 4] = t.x
+			tans[i * 4 + 1] = t.y
+			tans[i * 4 + 2] = t.z
+			tans[i * 4 + 3] = 1.0
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TANGENT] = tans
+	arrays[Mesh.ARRAY_COLOR] = tube_cols
+	arrays[Mesh.ARRAY_TEX_UV] = tube_uv
+	arrays[Mesh.ARRAY_TEX_UV2] = tube_uv
+	arrays[Mesh.ARRAY_INDEX] = tube_idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	tube.mesh = mesh

@@ -2,7 +2,8 @@ class_name Fire
 extends Node3D
 
 # A fire the ant lit with resin. It burns for a while, hurts anything standing in it,
-# and spreads across grass. Water puts it out (hold J). It never starts on its own.
+# and spreads across grass. Water puts it out (hold J), and rain damps it down and slowly puts it out.
+# Lightning sometimes starts one (weather.gd).
 
 const BURN_TIME := 45.0          # no fire lasts longer than this, however much there is to burn
 const FUEL_PER_ITEM := 0.12     # seconds of burning each blade of grass or flower adds
@@ -16,6 +17,10 @@ const CREATURE_DPS := 20.0
 const QUEEN_DPS := 5.0
 const QUEEN_RADIUS := 3.6
 const DOUSE_NEEDED := 1.2       # seconds of water to put it out
+# Rain damps fires: they spread far less, and the rain slowly puts them out (about 12 seconds).
+const RAIN_DOUSE := 0.1         # how fast the rain wets a fire, against a hose of water at 1.0
+const RAIN_SPREAD := 0.15       # spread chance while it rains, instead of SPREAD_CHANCE
+static var raining := false     # set every frame by weather.gd
 
 var ant: Ant
 var queen_getter: Callable      # returns the colony's queen, or null
@@ -120,6 +125,10 @@ func _physics_process(delta: float) -> void:
 	if life >= BURN_TIME:
 		put_out()
 		return
+	if raining:
+		douse(delta * RAIN_DOUSE)   # the rain slowly puts it out
+		if out:
+			return
 	# It eats what is around it. Plants add fuel; with nothing left it shrinks and goes out.
 	burn_timer -= delta
 	if burn_timer <= 0.0:
@@ -158,5 +167,5 @@ func _physics_process(delta: float) -> void:
 	spread_timer += delta
 	if spread_timer >= SPREAD_INTERVAL:
 		spread_timer = 0.0
-		if randf() < SPREAD_CHANCE and spread_cb.is_valid():
+		if randf() < (RAIN_SPREAD if raining else SPREAD_CHANCE) and spread_cb.is_valid():
 			spread_cb.call(global_position, 1.0)

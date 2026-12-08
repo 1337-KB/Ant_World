@@ -33,6 +33,11 @@ var abdomen: Node3D
 var front: Node3D
 var phase := 0.0
 var time := 0.0
+# Set by the spider every frame for its pounce (spider.gd). In the model's own units.
+var drop := 0.0      # how far the body is lowered toward the ground (negative: pushed up on straight legs)
+var spread := 0.0    # feet splayed outward, as when it braces for a landing
+var air := 0.0       # 0: feet planted on the ground, 1: legs off the ground, reaching ahead and down
+var sag := 0.0       # the abdomen lagging behind the body's bounce
 
 func _ready() -> void:
 	BugParts.begin("spider")
@@ -184,9 +189,19 @@ func animate(delta: float, speed: float) -> void:
 	var drive := clampf(speed / 2.0, 0.0, 1.0)
 	phase += delta * BugParts.step_rate(speed, STRIDE, DUTY, 5.0)
 	BugParts.gait(legs, phase, drive, DUTY, STRIDE, LIFT, delta)
+	# The body sinks or rises while the feet stay where they are on the ground (or leave it, in a leap).
+	position.y = -drop
+	if absf(drop) > 0.001 or spread > 0.001 or air > 0.001:
+		for leg: Dictionary in legs:
+			var f: Vector3 = leg["foot"]
+			var rest: Vector3 = leg["rest"]
+			var planted := Vector3(f.x * (1.0 + spread), f.y + drop, f.z * (1.0 + spread * 0.4))
+			# In the air the legs reach out ahead and down, ready to take the landing.
+			var hang := Vector3(rest.x * 0.92, rest.y - 0.15 + drop, rest.z * 0.95 - 0.25)
+			BugParts.solve(leg, planted.lerp(hang, air))
 	# The body bobs a little with the steps; the abdomen sways and lags.
 	front.position.y = sin(phase * TAU * 2.0) * 0.02 * drive
-	abdomen.rotation.x = sin(phase * TAU * 2.0 + 0.8) * 0.03 * drive + sin(time * 0.9) * 0.015
+	abdomen.rotation.x = sin(phase * TAU * 2.0 + 0.8) * 0.03 * drive + sin(time * 0.9) * 0.015 + sag
 	abdomen.rotation.y = sin(phase * TAU + 0.5) * 0.04 * drive
 	# Palps tap and wave.
 	for p: Dictionary in palps:

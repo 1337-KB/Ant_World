@@ -20,6 +20,7 @@ extends RefCounted
 
 const SHADER_CODE := """
 shader_type spatial;
+#include "res://visuals/region_tint.gdshaderinc"
 
 uniform sampler2D grain : repeat_enable, filter_linear_mipmap;   // soft fractal noise
 uniform sampler2D cells : repeat_enable, filter_linear_mipmap;   // cell edges: cracks and pebbles
@@ -38,6 +39,7 @@ varying vec3 wnrm;
 varying flat float mat_id;
 varying vec4 fam;   // weights of the ground families: forest grass, dry grass, rock, sand (the rest is snow or earth)
 varying vec4 dye;   // sprayed dye (painting.gd): its colour, and how much of it there is
+varying vec4 sub;   // smooth shares inside a family (surface_mesher.gd): r mud in earth, g meadow in grass, a = present
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -45,6 +47,7 @@ void vertex() {
 	mat_id = floor(COLOR.a * 32.0 + 0.5);
 	fam = vec4(UV, UV2);
 	dye = CUSTOM0;
+	sub = CUSTOM1;
 }
 
 vec3 blend_weights(vec3 n) {
@@ -211,7 +214,7 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		mcol = mix(mcol, vec3(0.055, 0.07, 0.04), puddle * 0.85);         // standing water: dark olive, not blue
 		mcol = mix(mcol, vec3(0.05, 0.035, 0.025), crack * 0.8);
 		float debris = step(0.92, fine) * step(0.4, g2) * (1.0 - puddle);
-		float stone = step(0.97, tri_grain(wp * 9.0, w));
+		float stone = 0.0;   // no pale stone flecks: they read as wet gravel, not mud
 		mcol = mix(mcol, vec3(0.06, 0.045, 0.03), debris * 0.7);
 		mcol = mix(mcol, vec3(0.4, 0.38, 0.34), stone * 0.8);
 		base = mix(base * 0.7, mcol, 0.9);
@@ -219,7 +222,7 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		h = lump * 0.35 * (1.0 - puddle) + 0.15 * g2 - crack * 0.6 + stone * 0.3 + debris * 0.1;
 		ao = 1.0 - crack * 0.4;
 		rough = mix(mix(0.3, 0.8, dry), 0.12, puddle);
-		spec = mix(mix(0.36, 0.1, dry), 0.4, puddle);
+		spec = mix(mix(0.28, 0.1, dry), 0.35, puddle);   // a softer sheen, so it does not mirror the sky as grey-blue
 		strength = 0.7;
 	} else if (id == 9) {
 		// Snow: wide soft drifts, wind-carved ridges that all run the same way, cool bluish hollows, warm lit crests,
@@ -309,8 +312,14 @@ void fragment() {
 		stot += ws[i];
 	}
 	// The last family is snow or earth. Snow is the only very bright ground, so the colour tells them apart.
+	// The vertex colours are already blended across the border, so instead of a hard cut (which showed the
+	// one-unit grid as a stair-step edge round pools in the snow) the two looks are mixed by how bright it is,
+	// with the grain wobbling the line.
 	float bright = dot(COLOR.rgb, vec3(0.3, 0.59, 0.11));
-	int rest_id = (bright > 0.72) ? 9 : ((fid == 6) ? 6 : 1);
+	float snow_w = smoothstep(0.5, 0.82, bright + (g1 - 0.5) * 0.25 + (g2 - 0.5) * 0.1);
+	bool is_mud = sub.a > 0.5 ? sub.r > 0.5 : fid == 6;
+	int rest_id = (snow_w > 0.5) ? 9 : (is_mud ? 6 : 1);
+	int earth_id = is_mud ? 6 : 1;
 	int rock_id = is_rock(fid) ? fid : 2;
 	int dflt[5] = int[5](3, 10, rock_id, 5, rest_id);
 
@@ -326,8 +335,27 @@ void fragment() {
 			continue;
 		}
 		int idi = dflt[i];
-		if (i == 0 && fid == 13) {
-			idi = 13;   // meadow turf instead of the forest floor
+		// Two looks inside one family (dirt and mud, forest grass and meadow turf) are mixed by smooth shares
+		// from the mesh, with the grain wobbling the line. Picking by the triangle's own earth (the old way,
+		// kept for meshes without the shares) made a saw-tooth edge along the triangles round lakes and rivers.
+		int alt_id = -1;
+		float alt_k = 0.0;
+		bool smooth_sub = sub.a > 0.5;
+		if (i == 0) {
+			if (smooth_sub) {
+				float mk = smoothstep(0.3, 0.7, sub.g + (g1 - 0.5) * 0.35 + (g2 - 0.5) * 0.15);
+				idi = mk > 0.5 ? 13 : 3;
+				alt_id = mk > 0.5 ? 3 : 13;
+				alt_k = mk > 0.5 ? 1.0 - mk : mk;
+			} else if (fid == 13) {
+				idi = 13;   // meadow turf instead of the forest floor
+			}
+		}
+		if (i == 4 && smooth_sub && snow_w < 0.5) {
+			float mk = smoothstep(0.3, 0.7, sub.r + (g1 - 0.5) * 0.35 + (g2 - 0.5) * 0.15);
+			idi = mk > 0.5 ? 6 : 1;
+			alt_id = mk > 0.5 ? 1 : 6;
+			alt_k = mk > 0.5 ? 1.0 - mk : mk;
 		}
 		vec3 a_i;
 		float h_i;
@@ -336,6 +364,38 @@ void fragment() {
 		float o_i;
 		float t_i;
 		surf(idi, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a_i, h_i, r_i, s_i, o_i, t_i);
+		if (alt_id >= 0 && alt_k > 0.02) {
+			vec3 a3;
+			float h3;
+			float r3;
+			float s3;
+			float o3;
+			float t3;
+			surf(alt_id, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a3, h3, r3, s3, o3, t3);
+			a_i = mix(a_i, a3, alt_k);
+			h_i = mix(h_i, h3, alt_k);
+			r_i = mix(r_i, r3, alt_k);
+			s_i = mix(s_i, s3, alt_k);
+			o_i = mix(o_i, o3, alt_k);
+			t_i = mix(t_i, t3, alt_k);
+		}
+		if (i == 4 && snow_w > 0.02 && snow_w < 0.98) {
+			// On the border of snow and earth, blend the two.
+			vec3 a2;
+			float h2;
+			float r2;
+			float s2;
+			float o2;
+			float t2;
+			surf(snow_w > 0.5 ? earth_id : 9, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a2, h2, r2, s2, o2, t2);
+			float k = snow_w > 0.5 ? 1.0 - snow_w : snow_w;
+			a_i = mix(a_i, a2, k);
+			h_i = mix(h_i, h2, k);
+			r_i = mix(r_i, r2, k);
+			s_i = mix(s_i, s2, k);
+			o_i = mix(o_i, o2, k);
+			t_i = mix(t_i, t2, k);
+		}
 		albedo += a_i * wi;
 		h += h_i * wi;
 		rough += r_i * wi;
@@ -344,13 +404,17 @@ void fragment() {
 		strength += t_i * wi;
 	}
 
-	if (fid == 13) {
+	// How much of this spot is meadow turf (smooth across triangles when the mesh gives the shares).
+	float meadow_amt = sub.a > 0.5 ? (ws[0] / max(stot, 0.0001)) * smoothstep(0.3, 0.7, sub.g) : (fid == 13 ? 1.0 : 0.0);
+	if (meadow_amt > 0.01) {
+		vec3 before = albedo;
 		// Grass looks brighter and silkier at a low angle, as in a field seen from a distance.
 		float graze = pow(1.0 - clamp(dot(normalize(NORMAL), VIEW), 0.0, 1.0), 3.0);
 		albedo = mix(albedo, albedo * vec3(1.3, 1.35, 0.8) + vec3(0.03, 0.05, 0.0), graze * 0.65);
 		// Far away the ground drifts toward the colour of the blade bodies, so thinned or missing grass still reads as full.
 		float far_t = smoothstep(35.0, 75.0, length(VERTEX));
 		albedo = mix(albedo, vec3(0.22, 0.40, 0.09) * (0.9 + 0.2 * g3), far_t * 0.7);
+		albedo = mix(before, albedo, meadow_amt);
 	}
 	{
 		// Woodlands: only on the top of grassy ground, never on tunnel walls or rock. Off (wl_on 0) until the map is made.
@@ -363,6 +427,9 @@ void fragment() {
 		float drift = smoothstep(0.42, 0.68, texture(grain, wpos.xz * 0.11 + 7.0).r * 0.65 + texture(grain, wpos.xz * 0.9).r * 0.35);
 		float fleck = 0.75 + 0.5 * texture(grain, wpos.xz * 3.1).r;
 		albedo = mix(albedo, wo * fleck, clamp(wt.a * drift * 1.4, 0.0, 0.9) * top);
+		// The regional colour (region_tint.gdshaderinc), on grassy ground only, the same as on the blades.
+		float grassy = clamp(fam.x + fam.y, 0.0, 1.0) * smoothstep(0.55, 0.85, wnrm.y);
+		albedo = mix(albedo, rt_ground(albedo, wpos.xz), grassy);
 	}
 	if (dye.a > 0.004) {
 		// Sprayed dye soaks into the ground: it follows the grain of the surface, thin and speckled at the

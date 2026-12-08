@@ -18,6 +18,7 @@ static var quad: ArrayMesh
 const SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float fade_start = 40.0;
@@ -25,9 +26,11 @@ uniform float fade_end = 65.0;
 uniform vec2 wind_dir = vec2(0.8, 0.6);
 varying float tip;
 varying vec4 tint;
+varying vec2 gxz;
 
 void vertex() {
 	vec3 origin = MODEL_MATRIX[3].xyz;
+	gxz = origin.xz;
 	float sx = length(MODEL_MATRIX[0].xyz);
 	float sy = length(MODEL_MATRIX[1].xyz);
 	vec3 cam = INV_VIEW_MATRIX[3].xyz;
@@ -48,7 +51,7 @@ void fragment() {
 	vec4 t = texture(tex, UV);
 	ALPHA = t.a;
 	ALPHA_SCISSOR_THRESHOLD = 0.45;
-	ALBEDO = t.rgb * tint.rgb;
+	ALBEDO = rt_ground(t.rgb * tint.rgb, gxz);
 	ROUGHNESS = 0.9;
 	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);   // lit like the ground, so the cards blend into it
 	BACKLIGHT = ALBEDO * 0.25;

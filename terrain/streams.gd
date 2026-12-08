@@ -19,6 +19,7 @@ const STEP := 6.0              # distance between path points
 const BEND_R := Vector2(1100.0, 1900.0)   # how far from the start each river's inland bend reaches
 const LEVEL := Main.RIVER_LEVEL - 0.02    # the edge river's level (a hair under, so the two waters never flicker)
 const KEEP_CLEAR := 450.0      # the rivers stay at least this far from the start
+const HALF_WIDTH := 22.5       # the channel's average half-width (was 14: rivers were too narrow)
 const DEPTH := 2.0             # water depth in the middle of the channel
 const DIP_MIN := 2.0           # the smallest step down
 const MIN_STRETCH := 260.0     # the shortest stretch between two dips
@@ -83,7 +84,7 @@ func trace(r: int, a_in: float, a_out: float, rng: RandomNumberGenerator) -> voi
 			want = want.lerp(from_start.normalized(), 1.0 - (from_start.length() - KEEP_CLEAR) / 200.0).normalized()
 		heading = heading.lerp(want, 0.22).normalized()
 		pts.append(Vector3(p.x, p.y, s))
-		wid.append(14.0 + 2.5 * sin(s / 97.0 + ph3) + 0.8 * sin(s / 31.0 + ph1))   # about 25 to 35 units across
+		wid.append(HALF_WIDTH + 4.0 * sin(s / 97.0 + ph3) + 1.3 * sin(s / 31.0 + ph1))   # about 34 to 55 units across
 		if (targets.size() == 1 and s > 400.0 and terrain.edge_dist(p.x, p.y) < Main.RIVER_CENTER + 1.0) or pts.size() > 8000:
 			break
 		p += heading * STEP

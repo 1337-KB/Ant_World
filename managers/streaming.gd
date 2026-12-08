@@ -578,27 +578,44 @@ var guarded := {}
 var safe_pos := Vector3.INF     # where the ant last stood on solid ground
 var last_ant_pos := Vector3.INF
 
-# The safety net: if the ant ends up well below where it last stood, and there is solid earth between
-# the two (so it went through the ground, not down a real hole or off a ledge), put it back. Whatever the
+# The safety net: if the ant ends up well below where it last stood, and on the way it went into solid
+# earth (so it went through the ground, not down a real hole or off a ledge), put it back. Whatever the
 # cause, falling through the ground into the void below never happens. Teleports are left alone.
+# It follows the path the ant really took, frame by frame, not a straight line from where it last stood:
+# a spring grass jump arcs up and over a hill to land lower down, and a straight line from the blade to the
+# landing spot runs through that hill, which used to send you back to the blade just as you landed.
+var went_into_ground := false   # since it last stood, the ant passed into solid earth
+
 func catch_fall() -> void:
 	var a := m.ant
 	var p := a.global_position
-	if last_ant_pos != Vector3.INF and p.distance_to(last_ant_pos) > 8.0:
+	var prev := last_ant_pos
+	if prev != Vector3.INF and p.distance_to(prev) > 8.0:
 		safe_pos = Vector3.INF   # a teleport or respawn: start again from here
+		went_into_ground = false
+		prev = Vector3.INF
 	last_ant_pos = p
+	var eye := Vector3(0, 0.4, 0)
 	var standing := a.is_on_floor() or bool(a.get("attached"))
-	if standing and m.world.sample_density(p + Vector3(0, 0.4, 0)) <= 0.0:
+	if standing and m.world.sample_density(p + eye) <= 0.0:
 		safe_pos = p
+		went_into_ground = false
 		return
-	if safe_pos == Vector3.INF or p.y > safe_pos.y - 3.0:
+	if safe_pos == Vector3.INF:
 		return
-	var through = m.world.raycast(safe_pos + Vector3(0, 0.3, 0), (p - safe_pos).normalized(), safe_pos.distance_to(p) - 1.0, 0.2)
-	if through == null:
-		return   # open air all the way down: a real fall
+	# Did this frame's move take it into the ground? (Inside earth now, or the step passed through it.)
+	if not went_into_ground:
+		if m.world.sample_density(p + eye) > 0.0:
+			went_into_ground = true
+		elif prev != Vector3.INF and prev.distance_to(p) > 0.25:
+			if m.world.raycast(prev + eye, (p - prev).normalized(), prev.distance_to(p), 0.2) != null:
+				went_into_ground = true
+	if p.y > safe_pos.y - 3.0 or not went_into_ground:
+		return   # not far down, or it only flew or fell through open air: a real jump or fall
 	a.global_position = safe_pos + Vector3(0, 0.3, 0)
 	a.velocity = Vector3.ZERO
 	last_ant_pos = a.global_position
+	went_into_ground = false
 	guarded.clear()   # make sure the ground round it is solid now
 
 func guard_ant() -> void:

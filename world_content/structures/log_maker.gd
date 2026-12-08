@@ -23,6 +23,7 @@ class Parts:
 	var v := PackedVector3Array()
 	var c := PackedColorArray()
 	var uv := PackedVector2Array()
+	var uv2 := PackedVector2Array()   # trunk only: (bare wood, moss) amounts, sharpened into patches by the shader
 	var idx := PackedInt32Array()
 
 static var cache := {}
@@ -90,24 +91,16 @@ static func build(length: float, radius: float, bark: Color, seed_v: int, hollow
 			var q := Vector3(x / R, cos(ang) * 1.3, sin(ang) * 1.3)
 			# Bark plates: low, broad bumps (the fine fissures are in the shader).
 			r *= 1.0 + 0.025 * nz.get_noise_3d(q.x * 1.6, q.y * 3.0, q.z * 3.0)
-			var col := Color(bark.r, bark.g, bark.b, 1.0)
-			# Bark fallen away: pale grainy wood, a little sunk.
+			# Bark fallen away (a little sunk) and moss over the top (a little raised). The shader draws both,
+			# with sharp ragged edges; the mesh only gets their amounts.
 			var peel := nz.get_noise_3d(q.x * 0.9 + 40.0, q.y * 1.4, q.z * 1.4)
-			if peel > 0.32 and radial.y > -0.6:
-				var e := smoothstep(0.32, 0.4, peel)
-				r *= 1.0 - 0.035 * e
-				var grain := 0.85 + 0.15 * sin(arc * 22.0 / R + nz.get_noise_2d(x * 2.0, ang * 3.0) * 2.0)
-				col = col.lerp(Color(wood.r * grain, wood.g * grain, wood.b * grain, 0.0), e)
-			# Moss over the top, in soft-edged patches.
+			if radial.y < -0.6:
+				peel -= 1.0
+			r *= 1.0 - 0.035 * smoothstep(0.32, 0.4, peel)
 			var m := nz.get_noise_3d(q.x * 0.7 - 30.0, q.y * 1.1, q.z * 1.1) * 0.6 + 0.45 * radial.y
-			if m > 0.25:
-				var e2 := smoothstep(0.25, 0.42, m)
-				r *= 1.0 + 0.03 * e2
-				var mv := 0.8 + 0.3 * nz.get_noise_3d(q.x * 6.0, q.y * 6.0, q.z * 6.0)
-				col = col.lerp(Color(moss.r * mv, moss.g * mv, moss.b * mv, 0.0), e2)
-			# Pale lichen spots on bare bark.
-			elif col.a > 0.9 and nz.get_noise_3d(q.x * 5.0 + 9.0, q.y * 5.0, q.z * 5.0) > 0.55:
-				col = col.lerp(Color(lichen.r, lichen.g, lichen.b, 0.4), 0.7)
+			r *= 1.0 + 0.03 * smoothstep(0.25, 0.42, m)
+			var col := Color(bark.r, bark.g, bark.b, 1.0)
+			P.uv2.append(Vector2(peel, m))
 			P.v.append(cen + radial * r)
 			P.c.append(mute(col))
 			P.uv.append(Vector2(x, arc))
@@ -308,6 +301,9 @@ static func finish(P: Parts) -> ArrayMesh:
 	arrays[Mesh.ARRAY_NORMAL] = nrm
 	arrays[Mesh.ARRAY_COLOR] = P.c
 	arrays[Mesh.ARRAY_TEX_UV] = P.uv
+	while P.uv2.size() < P.v.size():
+		P.uv2.append(Vector2(-9.0, -9.0))   # the ends, stubs and fungus: no patches
+	arrays[Mesh.ARRAY_TEX_UV2] = P.uv2
 	arrays[Mesh.ARRAY_INDEX] = P.idx
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -317,6 +313,9 @@ const SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
 // UV.x runs along the log, UV.y round it (both in world units). COLOR.a: 1 where there is bark.
+// UV2 (trunk only): how bare (x) and how mossy (y) it is there; the edges are drawn sharp and ragged here.
+// The bark is the same recipe as the trees and the cabin's logs (oak_tree.gd, cabin.gd): grain streaks and
+// fibre along the wood, soft plates and long thin fissures, only older and greyer, with deeper cracks.
 
 float h21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -326,46 +325,84 @@ float h21(vec2 p) {
 float vn(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
-	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	f = f * f * (3.0 - 2.0 * f);
 	return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
 }
-// Bark height: 0 deep in a fissure, 1 on a plate. Fissures run along the log and wander; cross
-// cracks break them into plates.
-void vertex() {
-	// Tangents for the bark relief: along the log, and round it.
-	vec3 t = vec3(1.0, 0.0, 0.0) - NORMAL * NORMAL.x;
-	t = length(t) > 0.001 ? normalize(t) : vec3(0.0, 1.0, 0.0);
-	TANGENT = t;
-	BINORMAL = cross(t, NORMAL);
+// a: along the wood, r: round it.
+float grain(float a, float r) {
+	float wander = vn(vec2(r * 0.6, a * 0.08)) * 1.5;
+	vec2 g = vec2(r * 9.0 + wander, a * 0.25);
+	return vn(g) * 0.6 + vn(g * vec2(2.3, 2.0) + 9.0) * 0.4;
 }
-float bark_h(vec2 p) {
-	float wob = vn(vec2(p.x * 0.15, p.y * 0.8)) * 1.2;
-	float n = vn(vec2(p.x * 0.45, p.y * 4.5 + wob));
-	float ridge = smoothstep(0.0, 0.35, 1.0 - abs(n * 2.0 - 1.0));
-	float c = vn(vec2(p.x * 1.6, p.y * 1.1));
-	float crack = smoothstep(0.0, 0.1, abs(c - 0.5));
-	float fine = vn(p * vec2(4.0, 9.0));
-	return clamp(ridge * (0.75 + 0.25 * crack) * (0.85 + 0.25 * fine), 0.0, 1.0);
+float fissures(float a, float r) {
+	float wob = vn(vec2(r * 1.5, a * 0.5)) * 0.6;
+	float c = abs(vn(vec2(r * 3.0 + wob, a * 0.18) + 4.0) - 0.5);
+	float runs = smoothstep(0.4, 0.6, vn(vec2(r * 1.2, a * 0.35) + 21.0));
+	return smoothstep(0.04, 0.008, c) * runs;
 }
+float cross_cracks(float a, float r) {
+	float c = abs(vn(vec2(a * 1.3, r * 0.35) + 7.0) - 0.5);
+	return smoothstep(0.03, 0.008, c) * smoothstep(0.55, 0.7, vn(vec2(a * 0.5, r * 1.5) + 3.0));
+}
+
 void fragment() {
-	vec2 p = UV;
-	float h = bark_h(p);
-	float e = 0.03;
-	float hx = bark_h(p + vec2(e, 0.0));
-	float hy = bark_h(p + vec2(0.0, e));
-	float b = COLOR.a;
-	// Bark: deep dark fissures and lighter plates. Bare wood, moss and rot keep their own colour.
-	vec3 col = pow(COLOR.rgb, vec3(1.8)) * mix(1.0, mix(0.6, 1.1, h), b);
-	float lum = dot(col, vec3(0.3, 0.59, 0.11));
-	col = mix(vec3(lum), col, 1.25);   // keep the browns and greens rich
-	// A little grain noise everywhere, so nothing is flat colour.
-	col *= 0.92 + 0.16 * vn(p * vec2(2.0, 6.0));
-	ALBEDO = col;
-	ROUGHNESS = mix(0.95, 0.85, h * b);
-	vec3 n = normalize(vec3(-(hx - h) / e * 0.06 * b, -(hy - h) / e * 0.06 * b, 1.0));
-	NORMAL_MAP = n * 0.5 + 0.5;
-	NORMAL_MAP_DEPTH = 1.0;
-	AO = mix(1.0, mix(0.55, 1.0, h), b);
-	AO_LIGHT_AFFECT = 0.6;
+	float a = UV.x;
+	float r = UV.y;
+	vec3 base = COLOR.rgb;
+	float barky = step(0.5, COLOR.a);
+	bool trunk = UV2.x > -5.0;
+	// Small jitter so patch edges are ragged, not smooth curves.
+	float jit = vn(vec2(a, r) * 6.0) * 0.6 + vn(vec2(a, r) * 17.0) * 0.4 - 0.5;
+	float bare = trunk ? smoothstep(0.33, 0.35, UV2.x + jit * 0.08) : 0.0;
+	float moss = trunk ? smoothstep(0.27, 0.3, UV2.y + jit * 0.1) : 0.0;
+	// Old bark: grain, fibre, plates, fissures and cross cracks, weathered toward grey.
+	float g = grain(a, r);
+	float fine = vn(vec2(r * 34.0, a * 0.9)) * 0.6 + vn(vec2(r * 70.0, a * 2.0)) * 0.4;
+	float plates = vn(vec2(r * 0.7, a * 0.12) + 5.0);
+	float fis = max(fissures(a, r), cross_cracks(a, r) * 0.8);
+	vec3 bark = base * vec3(0.97, 0.93, 0.8) * (0.72 + 0.42 * g + 0.25 * (fine - 0.5)) * (0.9 + 0.2 * plates);
+	float lum = dot(bark, vec3(0.3, 0.55, 0.15));
+	bark = mix(vec3(lum) * vec3(1.02, 1.0, 0.95), bark, 1.15);
+	bark = mix(bark, vec3(lum) * vec3(1.05, 1.03, 0.98), 0.2 + 0.2 * smoothstep(0.4, 0.8, plates));   // dead and weathered
+	bark *= 1.0 - fis * 0.75;
+	// Lichen: pale grey-green crusts in crisp blotches on the upper bark.
+	float lich = smoothstep(0.76, 0.78, vn(vec2(a, r) * 7.0 + 13.0) * 0.75 + vn(vec2(a, r) * 23.0) * 0.25) * smoothstep(-0.2, 0.2, UV2.y);
+	bark = mix(bark, vec3(0.6, 0.63, 0.5) * (0.8 + 0.35 * vn(vec2(a, r) * 60.0)), lich * 0.9 * (1.0 - fis));
+	// Bare wood: pale, silvered, with tight grain streaks and a few deep checks.
+	float wg = vn(vec2(r * 26.0, a * 0.6)) * 0.7 + vn(vec2(r * 60.0, a * 1.5)) * 0.3;
+	float check = smoothstep(0.03, 0.01, abs(vn(vec2(r * 4.0, a * 0.15) + 31.0) - 0.5));
+	vec3 wood = vec3(0.62, 0.54, 0.43) * (0.78 + 0.35 * wg) * (1.0 - check * 0.6);
+	wood = mix(wood, vec3(dot(wood, vec3(0.33))) * vec3(1.0, 0.98, 0.95), 0.35);
+	// The bark lifts at the edge of a bare patch: a dark rim.
+	float rim = trunk ? smoothstep(0.29, 0.33, UV2.x + jit * 0.08) * (1.0 - bare) : 0.0;
+	// Moss: a dense pile of tiny tufts, darker in the hollows, with lighter tips.
+	float tuft = vn(vec2(a, r) * 38.0) * 0.6 + vn(vec2(a, r) * 90.0) * 0.4;
+	vec3 mosscol = mix(vec3(0.17, 0.24, 0.08), vec3(0.36, 0.45, 0.17), tuft * tuft) * (0.8 + 0.3 * vn(vec2(a, r) * 3.0));
+	vec3 col = mix(bark, wood, bare);
+	col *= 1.0 - rim * 0.4;
+	col = mix(col, mosscol, moss);
+	// The ends, stubs and fungus keep their own colour, with a little grain.
+	vec3 other = base * (0.88 + 0.2 * vn(vec2(a, r) * 9.0));
+	col = trunk ? col : mix(other, bark, barky);
+	ALBEDO = pow(max(col, vec3(0.0)), vec3(2.2));   // worked out in display colours, like the vertex colours
+	ROUGHNESS = mix(mix(0.88, 0.8, bare), 1.0, moss);
+	SPECULAR = mix(0.4, 0.15, moss);
+	// Bump: bark relief, the step down to bare wood, and the moss pile.
+	float h = trunk || barky > 0.5 ? (0.55 + g * 0.3 - fis * 0.9) * (1.0 - bare) + (0.35 + wg * 0.15 - check * 0.4) * bare : 0.6;
+	h = mix(h, 0.75 + tuft * 0.35, moss);
+	float bump = 0.22 * (1.0 - smoothstep(15.0, 50.0, length(VERTEX)));
+	vec3 dpx = dFdx(VERTEX);
+	vec3 dpy = dFdy(VERTEX);
+	float hx = dFdx(h);
+	float hy = dFdy(h);
+	vec3 r1 = cross(dpy, NORMAL);
+	vec3 r2 = cross(NORMAL, dpx);
+	float det = dot(dpx, r1);
+	if (abs(det) > 0.000001) {
+		vec3 grad = sign(det) * (hx * r1 + hy * r2);
+		NORMAL = normalize(abs(det) * NORMAL - bump * grad);
+	}
+	AO = mix(1.0, 0.6, fis * (1.0 - bare)) * mix(1.0, 0.8, moss * (1.0 - tuft));
+	AO_LIGHT_AFFECT = 0.5;
 }
 """

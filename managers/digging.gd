@@ -159,6 +159,8 @@ func carve(j: Dictionary, r: float, first: bool) -> void:
 					seen[k] = true
 					dirty.append(k)
 			removed += m.world.last_removed
+	if removed > 0.01 and m.settling != null:
+		m.settling.note_dig(point, r)   # a shallow hole fills back in after a while (settling.gd)
 	var gained := removed * Main.SOIL_PER_VOLUME
 	if gained > 0.0:
 		if m.ant.soil + gained > m.ant.soil_cap() and first:

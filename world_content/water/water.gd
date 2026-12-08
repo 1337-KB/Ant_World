@@ -27,6 +27,7 @@ uniform sampler2D wave_b : filter_linear_mipmap, repeat_enable;   // small rippl
 uniform vec3 shallow_col = vec3(0.22, 0.37, 0.35);   // clear, slightly green
 uniform vec3 deep_col = vec3(0.03, 0.08, 0.10);      // dark blue-green
 uniform vec3 sky_col = vec3(0.58, 0.64, 0.68);       // soft, muted sky reflection
+uniform float murk = 0.35;                           // how fast the water clouds with depth (lake_types.gd)
 varying vec3 wpos;
 
 void vertex() {
@@ -40,7 +41,7 @@ void fragment() {
 	vec4 v = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
 	v.xyz /= v.w;
 	float thick = max(0.0, (-v.z) - (-VERTEX.z));
-	float deep = 1.0 - exp(-thick * 0.35);
+	float deep = 1.0 - exp(-thick * murk);
 
 	// Ripples from two drifting noise layers, laid out in world space, so they run across the
 	// whole pool with no seams and no grid. Far away the water calms, so it doesn't shimmer.
@@ -87,6 +88,8 @@ func make_wave_tex(noise_seed: int, freq: float) -> NoiseTexture2D:
 # over ground that is actually open air with ground underneath. So it follows the real
 # shape of the pool or cavity, and if you dig out the floor, the water drains away there.
 
+var lake_mats := {}   # lake kind -> its water (lake_types.gd): the same ripples, its own colour and murk
+
 func add_water_body(p: Dictionary) -> void:
 	if water_mat == null:
 		var shader := Shader.new()
@@ -97,6 +100,18 @@ func add_water_body(p: Dictionary) -> void:
 		water_mat.set_shader_parameter("wave_b", make_wave_tex(612, 0.035))
 	var body := MeshInstance3D.new()
 	body.material_override = water_mat
+	if p.has("type"):   # lakes, and the swamp's standing water (bog)
+		var kind := str(p["type"])
+		if not lake_mats.has(kind):
+			var lt := LakeTypes.of(p)
+			var lm := water_mat.duplicate() as ShaderMaterial
+			var sc: Color = lt["shallow"]
+			var dc: Color = lt["deep"]
+			lm.set_shader_parameter("shallow_col", Vector3(sc.r, sc.g, sc.b))
+			lm.set_shader_parameter("deep_col", Vector3(dc.r, dc.g, dc.b))
+			lm.set_shader_parameter("murk", float(lt["murk"]))
+			lake_mats[kind] = lm
+		body.material_override = lake_mats[kind]
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(body)
 	p["mesh"] = body
@@ -106,6 +121,13 @@ func add_water_body(p: Dictionary) -> void:
 	unbuilt_rivers.erase(p)
 	built_water.append(p)
 	rebuild_water(p)
+
+# Whether a cell is inside a swamp water body's own square (terrain.gd gen_marsh): each square draws only its own cells.
+func marsh_owns(p: Dictionary, c: Vector2i) -> bool:
+	var half := float(Terrain.MARSH_SQ) * 0.5
+	var x0 := roundi(float(p["x"]) - half)
+	var z0 := roundi(float(p["z"]) - half)
+	return c.x >= x0 and c.x < x0 + Terrain.MARSH_SQ and c.y >= z0 and c.y < z0 + Terrain.MARSH_SQ
 
 # Open air at the water line, with ground below to hold the water.
 func is_water_cell(x: int, z: int, level: float, support: int) -> bool:
@@ -230,12 +252,23 @@ func _rebuild_water(p: Dictionary) -> void:
 	var is_stream: bool = p.get("kind", "") == "stream"
 	var queue: Array[Vector2i] = []
 	var seen := {}
-	for dx in range(-1, 2):
-		for dz in range(-1, 2):
-			var c := Vector2i(cx + dx, cz + dz)
+	var is_marsh: bool = p.get("kind", "") == "marsh"
+	if is_marsh:
+		# Swamp water starts from every low spot in its square (terrain.gd gen_marsh).
+		for sv in p["seeds"]:
+			var c: Vector2i = sv
+			if seen.has(c):
+				continue
 			seen[c] = true
 			if is_water_cell(c.x, c.y, level, support):
 				queue.append(c)
+	else:
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				var c := Vector2i(cx + dx, cz + dz)
+				seen[c] = true
+				if is_water_cell(c.x, c.y, level, support):
+					queue.append(c)
 	var steps: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var i := 0
 	while i < queue.size():
@@ -253,6 +286,8 @@ func _rebuild_water(p: Dictionary) -> void:
 				continue
 			if is_stream and not m.terrain.streams.owns(p, n.x, n.y):
 				continue   # this water belongs to the next piece of the river
+			if is_marsh and (not marsh_owns(p, n) or m.terrain.near_pool(float(n.x), float(n.y), 1.2)):
+				continue   # pools and lakes have their own water
 			if is_water_cell(n.x, n.y, level, support):
 				queue.append(n)
 
@@ -308,6 +343,8 @@ func _rebuild_water(p: Dictionary) -> void:
 				var nb2: Vector2i = c + d
 				if surface.has(nb2):
 					continue
+				if is_marsh and not marsh_owns(p, nb2):
+					continue   # swamp water stays in its own square, so neighbours never draw the same spot twice
 				if world.sample_density(Vector3(nb2.x, level, nb2.y)) <= 0.0 and world.sample_density(Vector3(nb2.x, level - 1.5, nb2.y)) > 0.0:
 					surface[nb2] = true
 					next.append(nb2)
@@ -325,6 +362,8 @@ func _rebuild_water(p: Dictionary) -> void:
 		for dx in range(-1, 2):
 			for dz in range(-1, 2):
 				var nb3 := Vector2i(c.x + dx, c.y + dz)
+				if is_marsh and not marsh_owns(p, nb3):
+					continue
 				if not surface.has(nb3):
 					ring[nb3] = true
 	for c in ring:
@@ -382,6 +421,8 @@ func _rebuild_water(p: Dictionary) -> void:
 	if not is_instance_valid(body) or p.get("mesh") != body:
 		return   # the water was put away while it was being built
 	body.mesh = mesh
+	if p.get("kind", "") == "marsh" and m.swamp_life != null:
+		m.swamp_life.decorate(p)   # duckweed and lily pads, once its water is known
 
 func water_surface_at(pos: Vector3) -> float:
 	var cell := Vector2i(roundi(pos.x), roundi(pos.z))
@@ -498,6 +539,9 @@ func find_water_source() -> Dictionary:
 			"stream":
 				if near_water_cell(p, a):
 					return p   # in or beside one of the long rivers
+			"marsh":
+				if near_water_cell(p, a):
+					return p   # in or beside the swamp's standing water
 	return {}
 
 # True when the ant stands within a few units of a cell that really holds water, so you can drink from the bank.
@@ -603,6 +647,8 @@ func forget_far(here: Vector2, far: float) -> void:
 		(p["mesh"] as MeshInstance3D).queue_free()
 		p.erase("mesh")
 		p.erase("cells")
+		if m.swamp_life != null:
+			m.swamp_life.forget(p)
 		p["built"] = false
 		p["dirty"] = false
 		built_water.erase(p)

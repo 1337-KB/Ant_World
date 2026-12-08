@@ -34,6 +34,7 @@ static var shader: Shader
 const SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 
 instance uniform float bend = 1.0;
 uniform float blade_len = 4.6;
@@ -42,11 +43,13 @@ uniform vec3 base_col : source_color = vec3(0.2, 0.36, 0.1);
 uniform vec3 tip_col : source_color = vec3(0.5, 0.66, 0.24);
 
 varying float t;
+varying vec2 gxz;
 
 void vertex() {
 	t = clamp(VERTEX.y / blade_len, 0.0, 1.0);
 	// A little sway in the wind, more toward the tip.
 	vec3 o = MODEL_MATRIX[3].xyz;
+	gxz = o.xz;
 	float a = bend * arc + sin(TIME * 1.7 + o.x * 0.3 + o.z * 0.2) * 0.04 * (1.0 - bend * 0.7);
 	float phi = a * t;
 	if (abs(a) > 0.0005) {
@@ -61,7 +64,7 @@ void fragment() {
 	vec3 col = mix(base_col, tip_col, smoothstep(0.0, 0.9, t));
 	col = mix(col, col * 1.35, rib * 0.6);
 	col *= 0.85 + 0.15 * smoothstep(0.0, 0.3, 1.0 - abs(UV.x * 2.0 - 1.0));
-	ALBEDO = col;
+	ALBEDO = rt_ground(col, gxz);
 	ROUGHNESS = 0.55;
 	SPECULAR = 0.4;
 	BACKLIGHT = col * 0.5;

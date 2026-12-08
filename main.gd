@@ -16,7 +16,7 @@ const PLAINS := 6
 const BIOME_NAMES := ["Forest", "Desert dunes", "Rocky highlands", "Frozen tundra", "Swamp", "Savanna", "Plains"]
 const TREE_CHANCE := [1.0, 0.3, 0.3, 0.3, 0.6, 0.35, 0.35]  # how likely a plant site is accepted, per biome (the plant differs by biome)
 const ROCK_CHANCE := [0.4, 0.5, 1.0, 0.6, 0.15, 0.3, 0.15]   # same for boulders
-const BEETLE_CHANCE := [1.0, 0.2, 0.3, 0.1, 0.6, 1.0, 0.8]       # per biome: forest, desert, highlands, tundra, swamp, savanna
+const BEETLE_CHANCE := [1.0, 0.2, 0.3, 0.1, 0.0, 1.0, 0.8]       # per biome: forest, desert, highlands, tundra, swamp (none), savanna
 const CENTIPEDE_CHANCE := [0.8, 0.2, 0.8, 0.0, 1.0, 0.1, 0.2]
 const FIREFLY_CHANCE := [0.5, 0.05, 0.1, 0.15, 1.0, 0.1, 0.4]
 const DRAGONFLY_CHANCE := [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # per biome: dragonflies live in the forest only
@@ -29,7 +29,7 @@ const BIOME_RESOURCES := [                             # what the resource sites
 	["pebble", "resin", "resin", "sugar"],
 	["pebble", "pebble", "pebble", "sugar"],
 	["sugar", "sugar", "pebble", "fiber"],
-	["fiber", "fiber", "resin", "sugar"],
+	["fiber", "fiber", "sugar", "sugar"],   # swamp: reeds and nectar, no resin
 	["sugar", "sugar", "fiber", "pebble"],
 	["sugar", "fiber", "fiber", "pebble"],
 ]
@@ -103,7 +103,8 @@ const MESH_RADIUS := 12       # columns actually drawn (about 224 units; beyond 
 const COLLISION_COLS := 7.0   # only ground this close is solid; farther ground is just a picture, which is much cheaper
 const TERRAIN_FADE_START := 120.0   # the detailed ground starts to thin out here...
 const TERRAIN_FADE_END := 180.0    # ...and is gone here, where the distant land takes over
-const TREE_FADE_END := 190.0        # trees and rocks fade out by about here
+const TREE_FADE_END := 190.0        # trees and rocks fade out by about here (at the default Draw distance)
+static var tree_fade_end := TREE_FADE_END   # the actual distance, set from Draw distance (apply_draw_distance)
 const GRASS_FADE_START := 70.0
 const GRASS_FADE_END := 110.0
 const GRASS_COLS := 9.0       # grass and pebbles are drawn only this close (there are far too many to draw all the way out)
@@ -115,16 +116,18 @@ const DEEP_NEAR_MOUND := 62.0   # near a termite mound it goes much deeper, beca
 const ACTIVE_COLS := 4.0      # creatures only move and think this close
 const REGION_SIZE := 32.0     # grass, rocks and trees are grouped in squares this big, shown only near the ant
 const GEN_BUDGET_MS := 5.0    # time per frame spent generating terrain data
-const DAY_LENGTH := 600.0              # seconds for a full day and night (10 minutes)
+const DAY_LENGTH := 1200.0             # seconds for a full day and night (20 minutes)
 const SPIDER_RESPAWN_SECONDS := 120.0
 const BEETLE_RESPAWN_SECONDS := 150.0
 const CENTIPEDE_RESPAWN_SECONDS := 150.0
 const DRAGONFLY_RESPAWN_SECONDS := 420.0
 const FISH_RESPAWN_SECONDS := 240.0
+const TUNDRA_RESPAWN_SECONDS := 180.0   # woolly bears
 const FISH_PER_REGION := 3.4            # in a lake region deep enough to hold fish
 const FISH_AGGRESSIVE_SHARE := 0.14     # about one fish in seven is a biter (so a fuller lake is not a deadlier one)
 const LAKE_SHELL_TRIES := 6             # shell sites tried per lake region (only deep bed counts)
-const LAKE_PLANT_TRIES := 26            # sea plants tried per lake region
+const LAKE_PLANT_TRIES := 26            # water plants tried per lake region
+const LAKE_BED_TRIES := 22              # stones, branches, litter, shells and stonewort tried per lake region
 const PICKUP_RESPAWN_SECONDS := 90.0   # how long a spot takes to grow its resource back
 const PIECE_ORDER := ["pebble_wall", "fiber_floor", "pillar"]
 
@@ -239,6 +242,9 @@ var scent: Scent           # [Z] to smell what is nearby: see scent.gd
 var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
 var outposts: Outposts     # satellite nests out in the world: see outposts.gd
 var rides: CreatureRides   # riding a tired beetle or a dazed dragonfly: see creature_rides.gd
+var sleeping: Sleeping     # sleeping in a nest chamber to pass the night: see sleeping.gd
+var upgrades: Upgrades     # carrying capacity earned by colony tasks: see upgrades.gd
+var settling: Settling     # shallow dig holes fill back in after a while: see settling.gd
 var speed_feel: SpeedFeel   # makes speed feel fast: wider view, footstep bob, dust, wind: see speed_feel.gd
 var mould: Molding         # moulding sculptures out of wet mud (Shift+B): see molding.gd
 var paint: Painting        # dyeing the ground, tunnels and sculptures, and stencilled signs (Shift+P): see painting.gd
@@ -267,6 +273,9 @@ var world_map: WorldMap
 var pheromone: Pheromone
 var hiding: Hiding
 var sky_life: SkyLife
+var swamp_life: SwampLife   # leeches, duckweed, lily pads, bubbles and marsh lights in the swamp: see swamp_life.gd
+var tundra_life: TundraLife   # snow fleas (and frost and aurora): see tundra_life.gd
+var cold: Cold   # the tundra's cold: warmth, freezing, frost on the screen: see cold.gd
 var far_terrain: FarTerrain     # the coarse picture out to the horizon
 var mid_terrain: FarTerrain     # a finer picture of the middle distance, between the detailed ground and the horizon
 var show_help := false   # F1 toggles the full controls list
@@ -375,6 +384,15 @@ func _ready() -> void:
 	rides = CreatureRides.new()
 	add_child(rides)
 	rides.setup(self)
+	sleeping = Sleeping.new()
+	add_child(sleeping)
+	sleeping.setup(self)
+	upgrades = Upgrades.new()
+	add_child(upgrades)
+	upgrades.setup(self)
+	settling = Settling.new()
+	add_child(settling)
+	settling.setup(self)
 	speed_feel = SpeedFeel.new()
 	add_child(speed_feel)
 	speed_feel.setup(self)
@@ -400,6 +418,15 @@ func _ready() -> void:
 	add_child(steps)
 	sky_life = SkyLife.new()
 	add_child(sky_life)
+	swamp_life = SwampLife.new()
+	add_child(swamp_life)
+	swamp_life.setup(self)
+	tundra_life = TundraLife.new()
+	add_child(tundra_life)
+	tundra_life.setup(self)
+	cold = Cold.new()
+	add_child(cold)
+	cold.setup(self)
 	# The detailed ground only reaches about 210 units. Past that, a medium-detail picture (grid of 8)
 	# out to 560, and past that a coarse one (grid of 16) to the horizon. Each is drawn lower than the
 	# one inside it, so the finer one always wins where they overlap.
@@ -474,6 +501,32 @@ func _ready() -> void:
 		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
 			show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
 
+# Draw distance (settings.gd): how many columns of detailed ground are drawn round you. Everything that sits
+# on that ground follows it: the ground's own fade, the trees and rocks, and where the stand-in trees of the
+# middle-distance picture take over (they fade in as the real ones fade out, so there is no gap).
+func apply_draw_distance(cols: int) -> void:
+	stream.mesh_radius = cols
+	var ground_r := float(cols) * 16.0
+	var old_end := tree_fade_end
+	tree_fade_end = ground_r - 6.0
+	if material != null:
+		material.set_shader_parameter("fade_end", ground_r - 12.0)
+		material.set_shader_parameter("fade_start", ground_r - 72.0)
+	if mid_terrain != null:
+		mid_terrain.set_handover(tree_fade_end)
+	# Scenery already standing keeps the distance it was made with, so update it.
+	if absf(old_end - tree_fade_end) > 0.5:
+		for key in stream.region_nodes:
+			retune_fade(stream.region_nodes[key], old_end)
+
+func retune_fade(n: Node, old_end: float) -> void:
+	for ch in n.get_children():
+		var g := ch as GeometryInstance3D
+		if g != null and absf(g.visibility_range_end - old_end) < 0.5:
+			g.visibility_range_end = tree_fade_end
+		if ch.get_child_count() > 0:
+			retune_fade(ch, old_end)
+
 func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebuild: float, tree_skip: float, tree_chance: float, mounds: bool) -> FarTerrain:
 	var ft := FarTerrain.new()
 	ft.radius = radius
@@ -489,6 +542,8 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 	ft.edge_fn = terrain.edge_dist
 	ft.biome_fn = terrain.biome_at
 	ft.glade_fn = terrain.glade_at
+	ft.density_fn = terrain.stand_density
+	ft.woodland_fn = func(x: float, z: float, b: int) -> String: return Woodlands.name_at(terrain, x, z, b)
 	ft.lake_fn = terrain.far_lake_level
 	ft.mounds_fn = terrain.far_mounds
 	ft.marks_fn = func(cen: Vector2, far: float, near: float) -> Array: return Pigments.far_marks(content, cen, far, near)
@@ -501,13 +556,13 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 # ---------- Per-frame updates ----------
 
 func _process(delta: float) -> void:
-	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open or (settings_menu != null and settings_menu.is_open)
+	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open or (settings_menu != null and settings_menu.is_open) or sleeping.asleep
 	abilities.rock_cd -= delta
 	abilities.update_class_menu()
 	ant.has_queen = is_instance_valid(queen)
 	atmos.update_cover(delta)
 	ui.update_flash(delta)
-	atmos.update_daynight(delta)
+	atmos.update_daynight(delta * sleeping.time_rate())   # the sky runs fast while you sleep
 	gfx.update(delta)
 	dig.handle_dig(delta)
 	dig.update_brush_preview()
@@ -674,7 +729,10 @@ func _unhandled_input(event: InputEvent) -> void:
 						mould.on = false
 					return
 				if not ant.eat_sugar():
-					show_message("Nothing to eat, or you are full and at full health. You need sugar on you.")
+					if int(ant.inventory["sugar"]) < Ant.EAT_COST:
+						show_message("A meal takes %d sugar. You have %d." % [Ant.EAT_COST, int(ant.inventory["sugar"])])
+					else:
+						show_message("You are full and at full health.")
 			KEY_Q:
 				building.feed_queen()
 			KEY_MINUS:
@@ -768,7 +826,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				perf.toggle()
 			KEY_K:
 				ant.respawn()
-				show_message("Respawned at %s." % outposts.last_spot if is_instance_valid(queen) else "Respawned at the start. Place a queen to set your spawn.")
+				show_message("Respawned at %s." % outposts.last_spot if outposts.last_spot != "the start" else "Respawned at the start. Place a queen or use a nest chamber to set your spawn.")
 
 	if event is InputEventMouseButton and event.pressed:
 		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open:
@@ -816,6 +874,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 # Pressing E opens the nearest box or barrel.
 func _on_deposit() -> void:
+	if sleeping.try_use():
+		return   # E got you up, or lay you down in a nest chamber (sleeping.gd)
 	if rafting.try_use():
 		return   # E got you on or off a leaf raft
 	if rides.try_use():

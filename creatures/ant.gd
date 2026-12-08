@@ -42,9 +42,19 @@ const DASH_HIT_RADIUS := 2.2
 const EVADE_TIME := 0.35        # invulnerable this long after a side or back dash
 const ROCK_SLOW := 0.12        # slowdown when carrying a full load of rocks
 const ROCK_CAP := 12          # soldiers can carry this many rocks
+const WORKER_ROCK_CAP := 3    # workers can make and carry a few, so they are not defenseless
 # A soldier carries only a little: enough to found a queen, build a campfire, make a leaf umbrella and light
 # fires with resin. Anything not listed here a soldier cannot carry at all (workers carry CAPACITY of each).
 const SOLDIER_CARRY := {"sugar": 30, "fiber": 30, "pebble": 10, "silk": 10, "resin": 10}
+var carry_max := 30            # how much of each resource you can carry. Rises from 30 to 80 as you upgrade (upgrades.gd)
+# The other upgrade paths (upgrades.gd). These start a new ant weaker than the class's own stats and grow past them.
+var speed_k := 0.85            # walking and sprinting speed
+var energy_max := 80.0         # sprint energy
+var acid_dmg_k := 0.7          # acid spray damage
+var acid_range_k := 0.85       # acid spray reach
+var acid_max := 70.0           # acid you can hold
+var health_k := 0.75           # most health
+var regen := 0.5               # health a second while the queen looks after you
 # Classes. You change class by pressing E next to your queen.
 const ROLE_NAMES := ["Worker", "Soldier"]
 const ROLES := [
@@ -62,7 +72,8 @@ const FLOAT_DEPTH := 0.35    # how far under the surface the body rests when you
 const ACID_MAX := 100.0
 const HEALTH_REGEN := 0.5    # health gained per second, but only while the colony has a queen
 const REGEN_CAP := 60.0      # the queen only heals you up to here. Above it you must eat sugar.
-const SUGAR_HEAL := 15.0     # health from eating one sugar (press T)
+const EAT_COST := 3          # sugar one meal takes (press T)
+const SUGAR_HEAL := 15.0     # health from one meal
 const NO_QUEEN_RESPAWN_HEALTH := 30.0
 # Hunger. Fullness runs from full to empty over one day (Main.DAY_LENGTH). Hungry (below HUNGRY_AT)
 # the queen stops healing you; empty, you starve and lose health until you eat. Sugar fills you up.
@@ -70,7 +81,7 @@ const FULL_MAX := 100.0
 const HUNGRY_AT := 25.0
 const STARVE_EVERY := 4.0     # seconds between each point of health lost while starving
 const STARVE_DAMAGE := 1.0
-const SUGAR_FILL := 35.0      # fullness from one sugar
+const SUGAR_FILL := 35.0      # fullness from one meal
 const EFFORT_HUNGER := 1.5    # sprinting or dashing burns food this many times faster
 const RESPAWN_FULL := 50.0
 const SPRINT_MULT := 1.7     # sprint speed compared with walking
@@ -101,7 +112,7 @@ var rocks := 0                 # soldiers make these from soil and throw them
 var eat_cd := 0.0
 var eating := 0.0            # seconds of chewing left; 0 when not eating
 var eat_last_health := 0.0   # used to notice that you were hurt mid-meal
-const EAT_TIME := 1.6        # how long one sugar takes to eat
+const EAT_TIME := 1.6        # how long one meal takes to eat
 const EAT_MOVE := 0.3        # walking speed while eating, as a fraction of normal
 var dash_time := 0.0           # time left in the current dash
 var dash_cd := 0.0
@@ -158,11 +169,28 @@ const LOCK_BREAKAWAY := 99.0   # the lock always holds the enemy in sight (lower
 const LOCK_TURN_RATE := 10.0   # how firmly the camera follows the enemy (lower = looser)
 var cam_yaw := 0.0             # how far the camera is turned from the body's facing while locked on
 var lock_engaged := false      # true while the lock is actually steering the camera
+# The lock is soft: the mouse still moves the camera, as an offset from the enemy, so you can look down to dig
+# or aim a throw. Let the mouse rest (and stop digging) and the camera eases back onto the enemy.
+const LOCK_FREE_YAW := 1.4     # how far (radians) the mouse can pull the view off the enemy, each side
+const LOCK_RETURN_AFTER := 0.9 # seconds of a still mouse before the view drifts back
+const LOCK_RETURN_RATE := 2.5
+var lock_off_yaw := 0.0
+var lock_off_pitch := 0.0
+var mouse_still := 0.0
 var lock_target: Creature      # the enemy you are locked on to (see targeting.gd): the camera keeps it in sight
 var focus_node: Node3D        # a boss move makes the camera swing to look at this for a moment
 var focus_time := 0.0
 var webbed_time := 0.0          # stuck in web (a boss spider's shot): cannot walk, jump or dash
 var web_cocoon: MeshInstance3D
+# Wriggling free: every fresh press of W, A, S, D or Space tears some of the web, so mashing gets you out
+# in a second or two instead of the full time. Once free, new web will not stick for a moment, so a spider
+# cannot keep you tied up with shot after shot.
+const WIGGLE_CUT := 0.4        # seconds of web torn per key press
+const WEB_GRACE := 1.5         # seconds after breaking free when web cannot stick
+const WIGGLE_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE]
+var web_grace := 0.0
+var glued := false             # the hold is a sundew's glue, not a web: no cocoon (sundew.gd)
+var wiggle := 0.0              # the cocoon shakes as you struggle (fades fast)
 var controls_locked := false   # true while a menu is open: no walking, jumping, or depositing
 var look_locked := false       # true while the hotbar ring is open: the mouse picks a slot instead of looking
 var inventory := {"sugar": 0, "pebble": 0, "fiber": 0, "glow": 0, "silk": 0, "resin": 0, "crystal": 0, "relic": 0, "shell": 0,
@@ -351,39 +379,54 @@ func _input(event: InputEvent) -> void:
 		# Queue the movement; _process applies it smoothly.
 		look_yaw -= event.relative.x * SENSITIVITY * Settings.mouse_mult
 		look_pitch -= event.relative.y * SENSITIVITY * Settings.mouse_mult * (-1.0 if Settings.invert_y else 1.0)
+		mouse_still = 0.0
 	if event.is_action_pressed("ui_cancel"):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_E and not controls_locked:
 		deposit_requested.emit()
+	if event is InputEventKey and event.pressed and not event.echo and webbed_time > 0.0 and WIGGLE_KEYS.has(event.keycode):
+		webbed_time -= WIGGLE_CUT
+		wiggle = 1.0
 
 func _process(delta: float) -> void:
 	hunger(delta)
 	var regen_cap := REGEN_CAP * max_health / MAX_HEALTH
 	if has_queen and health < regen_cap and fullness > HUNGRY_AT:
-		health = minf(regen_cap, health + HEALTH_REGEN * delta)   # the queen's care needs a fed ant
+		health = minf(regen_cap, health + regen * delta)   # the queen's care needs a fed ant
 	# Apply a fraction of the queued mouse movement each frame, so looking is soft.
 	var k := minf(1.0, MOUSE_SMOOTH * delta)
 	var step_yaw := look_yaw * k
 	var step_pitch := look_pitch * k
 	look_yaw -= step_yaw
 	look_pitch -= step_pitch
-	basis = basis.rotated(basis.y, step_yaw).orthonormalized()
-	pivot.rotation.x = clampf(pivot.rotation.x + step_pitch, -1.3, 0.8)
+	mouse_still += delta
+	var locked := lock_target != null and is_instance_valid(lock_target) and not controls_locked
+	if locked:
+		# Soft lock: the mouse moves the view off the enemy instead of turning the body.
+		lock_off_yaw = clampf(lock_off_yaw + step_yaw, -LOCK_FREE_YAW, LOCK_FREE_YAW)
+		lock_off_pitch = clampf(lock_off_pitch + step_pitch, -1.3, 1.0)
+		var busy := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+		if mouse_still > LOCK_RETURN_AFTER and not busy:
+			var back := minf(1.0, LOCK_RETURN_RATE * delta)
+			lock_off_yaw = lerpf(lock_off_yaw, 0.0, back)
+			lock_off_pitch = lerpf(lock_off_pitch, 0.0, back)
+	else:
+		lock_off_yaw = 0.0
+		lock_off_pitch = 0.0
+		basis = basis.rotated(basis.y, step_yaw).orthonormalized()
+		pivot.rotation.x = clampf(pivot.rotation.x + step_pitch, -1.3, 0.8)
 
 	# Locked on: the camera holds the enemy in sight (cam_yaw), while the body is still yours to steer
 	# with A and D and walk anywhere with W, so you can run away facing the enemy.
-	var locked := lock_target != null and is_instance_valid(lock_target) and not controls_locked
 	lock_engaged = false
 	if locked:
-		look_yaw = 0.0   # the mouse does not turn you away while the lock holds
-		look_pitch = 0.0
 		var lt := basis.inverse() * (lock_target.hit_center() - pivot.global_position)
 		var lflat := Vector2(lt.x, lt.z).length()
 		var lyaw := atan2(-lt.x, -lt.z)
 		if absf(lyaw) < LOCK_BREAKAWAY and lflat > 0.3:
 			lock_engaged = true
-			cam_yaw = lerp_angle(cam_yaw, lyaw, minf(1.0, LOCK_TURN_RATE * delta))   # only the camera turns; the body stays as you steer it
-			var lpitch := clampf(atan2(lt.y, maxf(lflat, 0.3)), -0.9, 0.7)
+			cam_yaw = lerp_angle(cam_yaw, lyaw + lock_off_yaw, minf(1.0, LOCK_TURN_RATE * delta))   # only the camera turns; the body stays as you steer it
+			var lpitch := clampf(atan2(lt.y, maxf(lflat, 0.3)) + lock_off_pitch, -1.3, 0.8)
 			pivot.rotation.x = lerpf(pivot.rotation.x, lpitch, minf(1.0, LOCK_TURN_RATE * 0.8 * delta))
 
 	if not lock_engaged:
@@ -429,9 +472,18 @@ func _physics_process(delta: float) -> void:
 	dash_cd -= delta
 	update_eating(delta)
 	invuln -= delta
+	var was_webbed := webbed_time > 0.0
 	webbed_time -= delta
+	web_grace -= delta
+	if was_webbed and webbed_time <= 0.0:
+		webbed_time = 0.0
+		web_grace = WEB_GRACE   # free: the next web will not stick straight away
+	wiggle = maxf(0.0, wiggle - delta * 5.0)
 	if web_cocoon != null:
-		web_cocoon.visible = webbed_time > 0.0
+		web_cocoon.visible = webbed_time > 0.0 and not glued
+		if web_cocoon.visible:
+			WebLook.fade(web_cocoon, webbed_time / 0.8)   # the threads give way over the last moment
+			web_cocoon.rotation.z = sin(Time.get_ticks_msec() * 0.045) * 0.12 * wiggle   # shakes as you struggle
 
 	# Poison: a pulse of damage every second until it wears off.
 	if poison_time > 0.0:
@@ -500,7 +552,7 @@ func _physics_process(delta: float) -> void:
 		if energy <= 0.0:
 			exhausted = true
 	else:
-		energy = minf(ENERGY_MAX, energy + ENERGY_REGEN * delta)
+		energy = minf(energy_max, energy + ENERGY_REGEN * delta)
 		if exhausted and energy >= RECOVER_AT:
 			exhausted = false
 
@@ -612,22 +664,26 @@ func focus_on(node: Node3D, seconds: float) -> void:
 	focus_node = node
 	focus_time = seconds
 
+# Stuck to a sundew's glue for a few seconds: held just like a web (mash to wriggle free), with no cocoon.
+# False when it does not stick (you just broke free of something).
+func stick(seconds: float) -> bool:
+	if web_grace > 0.0 or webbed_time > 0.0:
+		return false
+	webbed_time = seconds
+	glued = true
+	return true
+
 # Stuck in web for a few seconds: a white cocoon shows around the ant.
 func web_up(seconds: float) -> void:
-	webbed_time = seconds
+	if web_grace > 0.0:
+		return   # just broke free: it does not stick
+	webbed_time = maxf(webbed_time, seconds)
+	glued = false
 	if web_cocoon == null:
-		web_cocoon = MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 1.4
-		sm.height = 2.8
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.95, 0.95, 1.0, 0.45)
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		sm.material = mat
-		web_cocoon.mesh = sm
-		web_cocoon.position = Vector3(0, 0.4, 0)
+		# Threads wound round your body and tying you to the ground (web_look.gd).
+		web_cocoon = WebLook.instance(WebLook.wrap_mesh())
 		add_child(web_cocoon)
+	WebLook.fade(web_cocoon, 1.0)
 	web_cocoon.visible = true
 
 func start_dash() -> void:
@@ -763,20 +819,29 @@ func collect_nearby() -> void:
 	var center := global_position + basis.y * 0.4 * BODY_SCALE
 	var reach := PICKUP_RANGE * stat("pickup")
 	# Soldiers can take their thrown rocks back.
-	if role == 1 and rocks < ROCK_CAP:
+	if rocks < rock_cap():
 		for node in Registry.of("rocks"):
 			var r := node as RockShot
 			if r != null and r.can_collect() and r.global_position.distance_to(center) <= reach + 1.0:
 				rocks += 1
 				r.queue_free()
-				if rocks >= ROCK_CAP:
+				if rocks >= rock_cap():
 					break
 	# Resources and finds are picked up by hand with E (gathering.gd), not by walking over them.
 
 # ---------- Classes ----------
 
 func stat(key: String) -> float:
-	return float((ROLES[role] as Dictionary)[key])
+	var v := float((ROLES[role] as Dictionary)[key])
+	match key:   # the upgrade paths (upgrades.gd)
+		"speed": v *= speed_k
+		"spray_dmg": v *= acid_dmg_k
+		"spray_range": v *= acid_range_k
+		"health": v *= health_k
+	return v
+
+func rock_cap() -> int:
+	return ROCK_CAP if role == 1 else WORKER_ROCK_CAP
 
 func soil_cap() -> float:
 	return SOIL_CAPACITY * stat("soil")
@@ -791,9 +856,9 @@ func set_role(new_role: int) -> Dictionary:
 	max_health = stat("health")
 	health = fraction * max_health   # you keep the same fraction of health
 	var overflow := {}
-	if role != 1 and rocks > 0:
-		inventory["pebble"] = int(inventory["pebble"]) + rocks   # rocks crumble into pebbles
-		rocks = 0
+	if rocks > rock_cap():
+		inventory["pebble"] = int(inventory["pebble"]) + rocks - rock_cap()   # the extra rocks crumble into pebbles
+		rocks = rock_cap()
 	for k in inventory:
 		var cap := int(carry_cap(k))
 		var have := int(inventory[k])
@@ -916,14 +981,14 @@ func apply_poison(seconds: float, dps: float) -> void:
 	poison_time = maxf(poison_time, seconds)
 	poison_dps = maxf(poison_dps, dps)
 
-# Eat one sugar from what you carry. Eating takes a moment: you slow down and chew while the health
+# Eat a meal (EAT_COST sugar) from what you carry. Eating takes a moment: you slow down and chew while the health
 # trickles in (see update_eating). Returns true if it worked or you are already eating.
 func eat_sugar() -> bool:
 	if eating > 0.0:
 		return true
-	if int(inventory["sugar"]) <= 0 or (health >= max_health and poison_time <= 0.0 and fullness >= FULL_MAX - 5.0):
+	if int(inventory["sugar"]) < EAT_COST or (health >= max_health and poison_time <= 0.0 and fullness >= FULL_MAX - 5.0):
 		return false
-	inventory["sugar"] = int(inventory["sugar"]) - 1
+	inventory["sugar"] = int(inventory["sugar"]) - EAT_COST
 	start_eating()
 	return true
 
@@ -975,10 +1040,12 @@ func carry_cap(kind: String) -> float:
 	match kind:
 		"soil": return soil_cap()
 		"water": return water_cap()
-		"rock": return float(ROCK_CAP) if role == 1 else 0.0
+		"rock": return float(rock_cap())
 	if role == 1:
-		return float(SOLDIER_CARRY.get(kind, 0))
-	return float(CAPACITY) * stat("carry")
+		# The soldier's small pack grows too: its base size until you can carry 50, then in step with you.
+		var base := int(SOLDIER_CARRY.get(kind, 0))
+		return float(maxi(base, roundi(float(base) * float(carry_max) / 50.0)))
+	return float(carry_max)
 
 func set_carried(kind: String, value: float) -> void:
 	match kind:

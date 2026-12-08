@@ -38,6 +38,7 @@ var dirty := {}             # tiles whose ground was dug or filled, to be rebuil
 const SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 
 global uniform vec3 ant_pos;
 uniform float fade_in0 = 0.0;
@@ -50,9 +51,11 @@ varying vec4 tint;
 varying float seed_v;
 varying float fade_s;   // how much of the distance fade is left for this blade: whole blades drop out instead of shrinking
 varying float style;   // 0 green meadow or forest, 1 dry savanna grass, 2 dark swamp grass
+varying vec2 gxz;      // where the blade stands, for the regional colour
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
+	gxz = o.xz;
 	float d = length(o - INV_VIEW_MATRIX[3].xyz);
 	float s = smoothstep(fade_in0, fade_in1, d) * (1.0 - smoothstep(fade_out0, fade_out1, d));
 	hv = UV.y;
@@ -95,6 +98,7 @@ void fragment() {
 		tip_c = vec3(0.86, 0.72, 0.36);
 	}
 	vec3 col = mix(root_c, tip_c, pow(max(h, 0.0001), 0.8)) * tint.rgb;
+	col = rt_ground(col, gxz);                                     // the regional colour, as on the ground below
 	col *= mix(0.72, 1.0, h);                                      // a little darker at the root: blades shade each other
 	col *= 0.9 + 0.2 * (1.0 - abs(UV.x - 0.5) * 1.2);              // slightly darker along the blade's edges
 	ALBEDO = col;

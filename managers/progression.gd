@@ -55,6 +55,7 @@ var check_timer := 0.0
 # The goals sheet (Tab): leaf paper on a rope, like the craft menu (ui/parchment_art.gd).
 const Art := preload("res://ui/parchment_art.gd")
 const SHEET_W := 430
+const GROWTH_W := 400
 var sheet_parts: Dictionary
 var panel: Control            # the whole sheet with its rope
 var col: VBoxContainer
@@ -63,6 +64,13 @@ var sub_label: Label
 var obj_list: VBoxContainer
 var obj_rows: Array = []      # per objective: {"box": TextureRect, "text": Label, "bar": ProgressBar, "count": Label}
 var notes_label: Label
+# Your ant's four upgrade paths, each with its level, what it gives now and the task that raises it next (upgrades.gd).
+var growth_parts: Dictionary   # its own sheet of paper, hanging beside the colony goals
+var growth_panel: Control
+var growth_col: VBoxContainer
+var growth_title: Label
+var path_rows := {}   # path -> {"head", "value", "task", "bar", "count", "line"}
+var growth_note: Label
 var built_tier := -1
 var open := false
 
@@ -96,6 +104,52 @@ func setup(main: Main) -> void:
 	notes_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	notes_label.custom_minimum_size = Vector2(SHEET_W - 76, 0)
 	col.add_child(notes_label)
+	growth_parts = Art.sheet_parts(GROWTH_W)
+	growth_panel = growth_parts["holder"]
+	growth_panel.visible = false
+	growth_col = VBoxContainer.new()
+	growth_col.add_theme_constant_override("separation", 3)
+	growth_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(growth_parts["sheet"] as PanelContainer).add_child(growth_col)
+	growth_title = Art.ink_label("Your ant", Art.CAVEAT, 700, 36, Art.INK)
+	growth_col.add_child(growth_title)
+	growth_col.add_child(Art.ink_label("Serve the colony to grow stronger.", Art.CAVEAT, 500, 20, Art.INK_SOFT))
+	growth_col.add_child(Art.rule_rect(42))
+	for path in Upgrades.ORDER:
+		if path != Upgrades.ORDER[0]:
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(0, 4)
+			gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			growth_col.add_child(gap)
+		# One line: the path and its level, then what it gives now. Under it the next task, then its bar.
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 10)
+		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		growth_col.add_child(top)
+		var head := Art.ink_label("", Art.CAVEAT, 600, 24, Art.INK)
+		top.add_child(head)
+		var value := Art.ink_label("", Art.LORA_ITALIC, 400, 12, Art.INK_SOFT)
+		value.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		top.add_child(value)
+		var task_l := Art.ink_label("", Art.LORA, 400, 14, Art.INK)
+		task_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		task_l.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
+		growth_col.add_child(task_l)
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 10)
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		growth_col.add_child(line)
+		var bar := Art.progress_bar()
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		line.add_child(bar)
+		var count := Art.ink_label("", Art.LORA_ITALIC, 500, 13, Art.INK_SOFT)
+		line.add_child(count)
+		path_rows[path] = {"head": head, "value": value, "task": task_l, "bar": bar, "count": count, "line": line}
+	growth_note = Art.ink_label("", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT)
+	growth_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	growth_note.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
+	growth_col.add_child(growth_note)
+	add_child(growth_panel)
 	add_child(panel)
 	Art.fit_sheet(sheet_parts, 300)
 
@@ -148,10 +202,13 @@ func fit_panel() -> void:
 	Art.fit_sheet(sheet_parts, h)
 	var view := panel.get_viewport_rect().size
 	panel.position = Vector2(view.x - panel.size.x - 16.0, 150.0)
+	Art.fit_sheet(growth_parts, int(growth_col.get_combined_minimum_size().y) + 52)
+	growth_panel.position = Vector2(panel.position.x - growth_panel.size.x - 12.0, 150.0)
 
 func toggle() -> void:
 	open = not open
 	panel.visible = open
+	growth_panel.visible = open
 	if open:
 		refresh()
 
@@ -380,6 +437,7 @@ func refresh() -> void:
 		title_label.text = "Campaign won"
 		sub_label.text = "Colony goals          Tab to close"
 		notes_label.text = "Your colony rules the land. You can keep playing."
+		refresh_carry()
 		fit_panel.call_deferred()
 		return
 	title_label.text = "Tier %d: %s" % [tier, TIER_NAMES[tier]]
@@ -417,4 +475,36 @@ func refresh() -> void:
 		if n.strip_edges() != "":
 			shown.append(n.strip_edges())
 	notes_label.text = "\n\n".join(shown)
+	refresh_carry()
 	fit_panel.call_deferred()
+
+func refresh_carry() -> void:
+	var u: Upgrades = m.upgrades
+	if u == null:
+		return
+	var meals_task := false
+	var gift_task := false
+	for path in Upgrades.ORDER:
+		var r: Dictionary = path_rows[path]
+		(r["head"] as Label).text = "%s %d/%d" % [Upgrades.NAMES[path], u.level(path), u.max_level(path)]
+		(r["value"] as Label).text = u.value_text(path)
+		if u.done_all(path):
+			(r["task"] as Label).text = "Complete."
+			(r["line"] as Control).visible = false
+			continue
+		var t: Dictionary = u.task(path)
+		var p := u.progress(path)
+		(r["task"] as Label).text = "Next: " + String(t["text"])
+		(r["line"] as Control).visible = true
+		var bar: ProgressBar = r["bar"]
+		bar.max_value = int(p[1])
+		bar.value = int(p[0])
+		(r["count"] as Label).text = "%d / %d" % [int(p[0]), int(p[1])]
+		meals_task = meals_task or t.get("stat", "") == "meals"
+		gift_task = gift_task or t.has("gift")
+	var notes: Array[String] = []
+	if meals_task:
+		notes.append("Feed the queen: press Q beside her when she is hungry. A meal takes %d sugar." % Upgrades.MEAL_SUGAR)
+	if gift_task:
+		notes.append("Gifts: carry them to the queen and press Q beside her.")
+	growth_note.text = "\n".join(PackedStringArray(notes))

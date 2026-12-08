@@ -12,6 +12,7 @@ extends RefCounted
 const SHADER_CODE := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 
 uniform sampler2D leaf_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float sway = 0.25;         // how far the crown moves in the wind
@@ -20,6 +21,8 @@ uniform float fade_near = 0.0;     // distance fade by dither (0 = off; trees us
 uniform float fade_far = 0.0;
 uniform float flat_leaf = 0.0;     // 0..1: how far each leaf's own light and dark is pulled toward grey (calms noisy bushes)
 uniform float upright = 0.0;       // 1 = turn only around the vertical axis, so hanging strands always hang straight down
+uniform float can_turn = 1.0;      // 0 for evergreens: their needles never turn in autumn (region_tint.gdshaderinc)
+varying vec2 pxz;
 varying float dist;
 varying float solid;               // 1 for stems and berries that share the mesh: no leaf cut-out, no billboard
 
@@ -34,6 +37,7 @@ void vertex() {
 	float gust = sin(TIME * 1.1 + VERTEX.x * 0.31 + VERTEX.z * 0.23) + 0.5 * sin(TIME * 2.3 + VERTEX.z * 0.5);
 	VERTEX += vec3(gust, 0.0, gust * 0.6) * sway * clamp(VERTEX.y / sway_height, 0.0, 1.0);
 	solid = UV2.y;
+	pxz = MODEL_MATRIX[3].xz;
 	dist = length(MODEL_MATRIX[3].xyz - INV_VIEW_MATRIX[3].xyz);
 	// Turn the card to face the camera: push each corner out sideways and up in view space.
 	vec2 off = (UV - vec2(0.5)) * UV2.x;
@@ -65,7 +69,7 @@ void fragment() {
 			NORMAL = -NORMAL;   // undo the automatic back-face flip: both sides shade the same
 		}
 	}
-	ALBEDO = COLOR.rgb * leaf;
+	ALBEDO = solid < 0.5 ? rt_leaf(COLOR.rgb * leaf, pxz, pxz, can_turn) : COLOR.rgb * leaf;   // regional colour on the leaves
 	ROUGHNESS = 0.92;
 	BACKLIGHT = ALBEDO * 0.35;   // sunlight shines through leaves
 }
@@ -237,6 +241,7 @@ static func conifer_material() -> ShaderMaterial:
 		conifer_mat.shader = material().shader
 		conifer_mat.set_shader_parameter("leaf_tex", needle_texture())
 		conifer_mat.set_shader_parameter("sway", 0.3)
+		conifer_mat.set_shader_parameter("can_turn", 0.0)
 	return conifer_mat
 
 # The material for bushes: the same cards, a smaller sway, and a fade with distance like the grass has.

@@ -1,3 +1,5 @@
 extends RefCounted
 
-# Not used any more (the tree bark experiment was reverted). Safe to delete, along with bark.gd.uid.
+# This script has moved to res://world_content/flora/bark.gd.
+# This old copy is left empty on purpose, so Godot cannot pick it up by mistake instead of the real one
+# (two scripts with the same class name). It is safe to delete; tidy_old_files.ps1 deletes it for you.

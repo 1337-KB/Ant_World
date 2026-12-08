@@ -15,7 +15,7 @@ var pending := {}      # item type -> true while it is being drawn
 func icon(type: String) -> Texture2D:
 	if icons.has(type):
 		return icons[type]
-	if not pending.has(type) and Crafting.RECIPES.has(type) and type != "shell_armor":
+	if not pending.has(type) and Crafting.RECIPES.has(type):
 		pending[type] = true
 		_draw_icon.call_deferred(type)
 	return null
@@ -258,6 +258,9 @@ static func grass_tuft() -> ArrayMesh:
 	return st.commit()
 
 func _draw_icon(type: String) -> void:
+	if type == "shell_armor":
+		await _shoot(type, shell_plates(), AABB(Vector3(-0.4, -0.05, -0.3), Vector3(0.8, 0.35, 0.8)), 2.0, 0.35)
+		return
 	if type == "umbrella":
 		var u = preload("res://managers/umbrella.gd").new()
 		var um: Node3D = u.build_model()
@@ -319,3 +322,28 @@ func _shoot(key: String, thing: Node3D, box: AABB, distance: float, flat: float)
 	pending.erase(key)
 	vp.queue_free()
 	changed.emit()
+
+# The shell plate has no placed model (you wear it at once), so its picture is two scallop valves from the shell
+# lamp, overlapping like armour plates: one showing its ribbed back, the one behind its pearly inside.
+static func shell_plates() -> Node3D:
+	LampModel.setup_materials()
+	var root := Node3D.new()
+	# A shade darker than the lamp's shells, so the pale pearl still reads against the parchment.
+	var mat := LampModel.shell_mat.duplicate() as StandardMaterial3D
+	mat.albedo_color = Color(0.8, 0.74, 0.7)
+	mat.roughness = 0.35
+	var back := LampModel.build_valve(-1.0, Vector3(0, 10, 0))
+	var front := LampModel.build_valve(1.0, Vector3(0, 10, 0))
+	var behind := Node3D.new()
+	behind.position = Vector3(-0.12, 0.12, -0.18)
+	behind.rotation = Vector3(0.55, 0.5, 0.1)
+	root.add_child(behind)
+	FurnitureModel.add_mesh(behind, back[0], mat)
+	FurnitureModel.add_mesh(behind, back[1], LampModel.nacre_mat)
+	var top := Node3D.new()
+	top.position = Vector3(0.08, 0.02, -0.12)
+	top.rotation = Vector3(-0.25, -0.35, -0.08)
+	root.add_child(top)
+	FurnitureModel.add_mesh(top, front[0], mat)
+	FurnitureModel.add_mesh(top, front[1], LampModel.nacre_mat)
+	return root

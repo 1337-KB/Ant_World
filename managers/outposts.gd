@@ -53,6 +53,12 @@ func placement_problem(at: Vector3) -> String:
 
 # Where to respawn: the queen or the outpost nearest to where you fell.
 func pick_spawn(died_at: Vector3) -> Vector3:
+	# The nest chamber you last used comes first (sleeping.gd).
+	if m.sleeping != null:
+		var bed := m.sleeping.respawn_spot()
+		if bed != Vector3.INF:
+			last_spot = "your nest chamber"
+			return bed
 	if not is_instance_valid(m.queen):
 		last_spot = "the start"
 		return m.ant.spawn_point
@@ -101,7 +107,7 @@ func _process(delta: float) -> void:
 	var ant := m.ant
 	var healing := ant.health < ant.max_health
 	ant.health = minf(ant.max_health, ant.health + HEAL * delta)
-	ant.energy = minf(Ant.ENERGY_MAX, ant.energy + 30.0 * delta)
+	ant.energy = minf(ant.energy_max, ant.energy + 30.0 * delta)
 	ant.exhausted = false
 	ant.poison_time = 0.0
 	hint = "Resting at your outpost%s   [E] outpost store" % ("  (healing)" if healing else "")

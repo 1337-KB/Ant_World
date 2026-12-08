@@ -16,8 +16,8 @@ extends RefCounted
 #   desert bloom    desert marigold: a woolly grey rosette with yellow layered flowers
 #   moss            a domed cushion with spore capsules on red stalks
 #   saxifrage       purple saxifrage: a tight grey-green cushion studded with five-petal flowers
-#   fly agaric      red cap with pyramidal white warts, white gills, a hanging skirt and a bulb with volva rings,
-#                   and a young button beside it
+#   fly agaric      a deep red cap fading to orange at the rim, torn cream veil patches, pale gills, a hanging
+#                   skirt, a bulb with broken volva rings, and a younger domed one beside it
 #   porcini         a fat netted club stem, a brown bun cap and a spongy pale underside of pores
 #   parasol         a tall snakeskin stem with a ring, a wide cap of brown scales and a dark centre bump
 #   mushroom cluster  honey fungus: a tuft of honey-brown caps on curved stems with rings
@@ -526,38 +526,125 @@ static func cap_height(d: float) -> float:
 	return 0.12
 
 static func fly_agaric(b: Flora.Builder) -> void:
-	var white := Color(0.96, 0.95, 0.9)
+	# A mature fruit body with its cap opened out almost flat, and a younger one still domed beside it.
+	# Real fly agarics are a deep, slightly glossy blood red that fades to orange at the rim, and the
+	# "spots" are torn, fluffy cream patches of the veil, uneven in size and partly washed off by rain.
+	var stem_c := Color(0.86, 0.83, 0.74)
+	var soil := Color(0.32, 0.24, 0.17)
 	var h := 0.95
-	# The bulb with broken rings of the volva round it.
-	lathe(b, Vector3.ZERO, [[0.16, 0.0, white.darkened(0.25)], [0.21, 0.08, white.darkened(0.1)], [0.2, 0.17, white], [0.13, 0.26, white]], 12,
-		func(a: float, t: float) -> Vector2: return Vector2(1.0 + 0.08 * absf(sin(t * 9.0 + sin(a * 3.0))), 0.0))
-	stipe(b, Vector3(0, 0.22, 0), h - 0.22, 0.12, 0.085, white)
-	# The skirt: a ring that hangs down from high on the stem.
-	lathe(b, Vector3.ZERO, [[0.095, 0.8, white], [0.15, 0.76, white], [0.21, 0.66, white.darkened(0.05)], [0.22, 0.6, Color(0.95, 0.88, 0.6)]], 14,
-		func(a: float, t: float) -> Vector2: return Vector2(1.0 + 0.1 * sin(a * 7.0) * t, 0.015 * sin(a * 5.0) * t))
-	var r := 0.6
-	var ch := 0.3
-	var top := Vector3(0, h, 0)
-	var red := func(a: float, t: float, c: Color) -> Color:
-		return c.lerp(Color(0.95, 0.45, 0.08), smoothstep(0.85, 1.0, t) * 0.5).lerp(Color(0.98, 0.7, 0.3), (1.0 - smoothstep(0.36, 0.5, t)) * 0.3 * absf(sin(a * 30.0)))
-	cap(b, top, r, ch, white.darkened(0.06), Color(0.82, 0.09, 0.05), 1.0, red)
-	# Pyramidal white warts left by the veil, thicker toward the middle.
-	for i in 34:
-		var gp := golden(i, 34, 0.93)
-		var d := gp.length()
-		var y := cap_height(d) * ch
-		var pos := top + Vector3(gp.x * r, y, gp.y * r)
-		var slope := (cap_height(minf(d + 0.05, 1.0)) - cap_height(maxf(d - 0.05, 0.0))) * ch / (0.1 * r)
-		var out := Vector3(gp.x, 0.0, gp.y).normalized() if d > 0.01 else Vector3.ZERO
-		var nrm := (Vector3.UP - out * slope).normalized()
-		spike(b, pos - nrm * 0.015, nrm, 0.05 + 0.04 * (1.0 - d), 0.045 * (1.2 - d * 0.5), white, 4)
-	# A young button just breaking through the ground: an egg of white warts with a blush of red.
-	var bp := Vector3(0.55, 0.0, 0.25)
-	lathe(b, bp, [[0.1, 0.0, white.darkened(0.2)], [0.16, 0.08, white], [0.17, 0.16, Color(0.9, 0.5, 0.4)], [0.12, 0.25, Color(0.85, 0.2, 0.1)], [0.0, 0.29, Color(0.85, 0.2, 0.1)]], 12)
-	for i in 10:
-		var gp := golden(i, 10, 0.8)
-		var d := gp.length()
-		spike(b, bp + Vector3(gp.x * 0.15, 0.27 - d * d * 0.12, gp.y * 0.15), Vector3(gp.x, 1.0, gp.y), 0.03, 0.022, white, 4)
+	agaric_stem(b, Vector3.ZERO, h, 0.12, 0.085, 0.21, stem_c, soil, Vector3(0.04, 0.0, -0.03), 1.0)
+	agaric_cap(b, Vector3(0.04, h, -0.03), 0.62, 0.27, 0.0, 0.07, 1.0, 46, 0.0)
+	# The younger one: shorter, its cap still a deep dome crowded with veil patches.
+	var yp := Vector3(0.56, 0.0, 0.3)
+	agaric_stem(b, yp, 0.42, 0.09, 0.07, 0.15, stem_c, soil, Vector3(-0.03, 0.0, 0.02), 0.0)
+	agaric_cap(b, yp + Vector3(-0.03, 0.42, 0.02), 0.27, 0.24, 0.85, 0.04, 2.3, 34, 0.35)
+
+# A fly agaric stem on `foot`: height h, radius r0 low down to r1 under the cap, a bulb of radius bulb_r with
+# broken rings of veil round it, earth on its foot, a slight lean, and a hanging skirt if skirt > 0.
+static func agaric_stem(b: Flora.Builder, foot: Vector3, h: float, r0: float, r1: float, bulb_r: float, c: Color, soil: Color, lean: Vector3, skirt: float) -> void:
+	var dirt := func(a: float, t: float, col: Color) -> Color:
+		var fib := 0.06 * absf(sin(a * 13.0 + t * 3.0)) + 0.04 * sin(a * 29.0 - t * 5.0)   # fine lengthwise fibres
+		var shag := 0.08 * smoothstep(0.3, 0.0, t) * absf(sin(t * 40.0 + a * 2.0))         # torn scales low down
+		return col.darkened(fib + shag).lerp(soil, smoothstep(0.12, 0.0, t) * 0.75)
+	# The bulb.
+	lathe(b, foot, [[bulb_r * 0.7, -0.02, soil], [bulb_r, h * 0.06, c.darkened(0.2)], [bulb_r * 0.95, h * 0.14, c.darkened(0.08)], [r0 * 1.05, h * 0.24, c]], 14,
+		func(a: float, t: float) -> Vector2: return Vector2(1.0 + 0.06 * sin(a * 3.0 + 1.0) + 0.04 * sin(a * 7.0), 0.0), dirt)
+	stipe(b, foot + Vector3(0, h * 0.2, 0), h * 0.8, r0, r1, c, 1.0, dirt, lean)
+	# Broken rings of the volva: torn cream crusts round the top of the bulb.
+	for ring in 2:
+		var y := h * (0.1 + 0.07 * float(ring))
+		var rr := bulb_r * (0.98 - 0.12 * float(ring))
+		for k in 7:
+			if hash1(float(k) * 3.1 + float(ring) * 7.7 + foot.x * 13.0) < 0.3:
+				continue   # gaps where the ring broke
+			var a := (float(k) + hash1(float(k) * 1.7 + float(ring))) * TAU / 7.0
+			var out := Vector3(cos(a), 0.0, sin(a))
+			var bas := Basis(out.cross(Vector3.UP).normalized(), Vector3.UP, out)
+			blob(b, foot + out * rr + Vector3(0, y, 0), Vector3(0.05 + 0.03 * hash1(float(k) + 0.3), 0.022, 0.018) * (h / 0.95 * 0.6 + 0.4),
+				Color(0.84, 0.8, 0.68).darkened(0.1 * hash1(float(k) * 5.0)), 6, 3, bas)
+	if skirt <= 0.0:
+		return
+	# The skirt: a thin ring hanging from high on the stem, its lower edge ragged and a little yellow.
+	var top := foot + lean * 0.56   # where the curved stem has got to at skirt height
+	lathe(b, top, [[r1 * 1.08, h * 0.84, c], [r1 * 1.6, h * 0.8, c], [r1 * 2.3, h * 0.71, c.darkened(0.04)], [r1 * 2.45, h * 0.64, Color(0.86, 0.8, 0.58)]], 18,
+		func(a: float, t: float) -> Vector2: return Vector2(1.0 + (0.08 * sin(a * 5.0) + 0.05 * sin(a * 11.0 + 2.0)) * t, (0.025 * sin(a * 6.0 + 1.0) - 0.02 * absf(sin(a * 13.0))) * t),
+		func(a: float, t: float, col: Color) -> Color: return col.darkened(0.08 * absf(sin(a * 31.0)) * t))
+
+# A fly agaric cap over `top`: radius r, height ch. dome 0 is an opened, nearly flat cap; 1 a young deep dome.
+# tilt leans it, seed varies its shape, warts is how many veil patches it can carry and fresh (0 to 1) makes
+# them bigger and denser, as on a young cap the rain has not washed yet.
+static func agaric_cap(b: Flora.Builder, top: Vector3, r: float, ch: float, dome: float, tilt: float, seed: float, warts: int, fresh: float) -> void:
+	var tilt_a := seed * 2.3
+	var wob := func(a: float) -> float:
+		return 1.0 + 0.045 * sin(a * 2.0 + seed) + 0.03 * sin(a * 3.0 + seed * 2.0) + 0.015 * sin(a * 7.0 + seed * 3.0)
+	var hgt := func(d: float) -> float:   # top of the cap at a share d of its radius
+		return lerpf(cap_height(d), 0.1 + 0.9 * sqrt(maxf(0.0, 1.0 - d * d)), dome)
+	var surf := func(d: float, a: float) -> Vector3:
+		var w: float = wob.call(a)
+		return top + Vector3(cos(a) * d * r * w, ch * float(hgt.call(d)) + tilt * r * d * cos(a - tilt_a), sin(a) * d * r * w)
+	# Colours: dark blood red in the middle, scarlet across, washed orange at the rim, with soft blotches.
+	var centre_c := Color(0.34, 0.05, 0.035)
+	var mid_c := Color(0.5, 0.08, 0.045)
+	var rim_c := Color(0.6, 0.2, 0.07)
+	var gill_c := Color(0.9, 0.87, 0.76)
+	var NU := 26
+	var NV := 56
+	grid(b, NU, NV, true, true,
+		func(u: float, v: float) -> Vector3:
+			var a := v * TAU
+			var w: float = wob.call(a)
+			if u < 0.38:   # the underside, from the stem out to the rim
+				var k := u / 0.38
+				var d := lerpf(0.15, 0.96, k)
+				return top + Vector3(cos(a) * d * r * w, -ch * (0.03 + 0.12 * k * k) + tilt * r * d * cos(a - tilt_a), sin(a) * d * r * w)
+			if u < 0.46:   # rolling over the rim
+				var k := (u - 0.38) / 0.08
+				var d := 0.96 + 0.04 * sin(k * PI)
+				var y := lerpf(-ch * 0.15, ch * float(hgt.call(1.0)), k)
+				return top + Vector3(cos(a) * d * r * w, y + tilt * r * d * cos(a - tilt_a), sin(a) * d * r * w)
+			var d := 1.0 - (u - 0.46) / 0.54
+			return surf.call(d, a),
+		func(u: float, v: float) -> Color:
+			var a := v * TAU
+			if u < 0.38:
+				var k := u / 0.38
+				# Crowded free gills: thin pale plates with darker gaps, shaded deeper toward the stem.
+				return gill_c.darkened(0.1 * absf(sin(a * float(NV) * 0.25)) + 0.14 * (1.0 - k))
+			var d := 1.0 if u < 0.46 else 1.0 - (u - 0.46) / 0.54
+			var c := centre_c.lerp(mid_c, smoothstep(0.0, 0.55, d)).lerp(rim_c, smoothstep(0.78, 1.0, d) * (0.55 - 0.3 * dome))
+			var blot := sin(a * 3.0 + d * 6.0 + seed) * 0.5 + sin(a * 5.0 - d * 9.0 + seed * 2.0) * 0.35 + (hash1(a * 3.7 + d * 11.0 + seed) - 0.5) * 0.3
+			c = c.darkened(0.07 * blot) if blot > 0.0 else c.lightened(-0.05 * blot)
+			# Faint grooves at the rim of an opened cap.
+			c = c.darkened(0.08 * absf(sin(a * float(NV) * 0.25)) * smoothstep(0.84, 1.0, d) * (1.0 - dome))
+			return c)
+	# The veil patches: flat, torn, fluffy crusts, crowded toward the middle and thinning out toward the rim.
+	for i in warts:
+		var hd := hash1(float(i) * 1.37 + seed * 5.1)
+		var d := sqrt(hd) * lerpf(0.9, 0.94, dome)
+		if hash1(float(i) * 9.13 + seed) < d * d * (0.45 - 0.3 * fresh):
+			continue   # washed off by rain, more often near the rim
+		var a := hash1(float(i) * 4.71 + seed * 2.9) * TAU
+		var p: Vector3 = surf.call(d, a)
+		var e := 0.03
+		var px: Vector3 = surf.call(minf(d + e, 1.0), a) - surf.call(maxf(d - e, 0.0), a)
+		var pz: Vector3 = surf.call(d, a + e) - surf.call(d, a - e)
+		var n := pz.cross(px).normalized()
+		if n.y < 0.0:
+			n = -n
+		var side := px.normalized()
+		var fwd := n.cross(side).normalized()
+		side = fwd.cross(n).normalized()
+		var spin := Basis(n, hash1(float(i) * 2.2) * TAU)
+		var size := (0.016 + 0.05 * pow(hash1(float(i) * 6.6 + seed), 1.6)) * (1.15 - 0.45 * d) * (r / 0.62 * 0.55 + 0.45) * (1.0 + 0.5 * fresh)
+		var squash := 0.55 + 0.45 * hash1(float(i) * 8.8)
+		var col := Color(0.88, 0.85, 0.74).lerp(Color(0.84, 0.76, 0.56), hash1(float(i) * 3.3 + seed) * 0.6).darkened(0.08 * hash1(float(i) * 7.4))
+		var bas := spin * Basis(side, n, fwd)
+		var thick := size * (0.32 + 0.25 * fresh)
+		blob(b, p - n * size * 0.12, Vector3(size, thick, size * squash), col, 7, 3, bas)
+		# Most patches are torn: a smaller lobe off one side breaks up the round outline.
+		if hash1(float(i) * 5.5 + seed) < 0.7:
+			var off := bas.x * size * (0.55 + 0.3 * hash1(float(i) * 1.9)) + bas.z * size * 0.3 * (hash1(float(i) * 2.8) - 0.5)
+			blob(b, p + off - n * size * 0.14, Vector3(size * 0.55, thick * 0.8, size * 0.45), col.darkened(0.04), 6, 3, bas)
 
 static func porcini(b: Flora.Builder) -> void:
 	var stem := Color(0.86, 0.8, 0.62)

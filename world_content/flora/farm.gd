@@ -9,7 +9,7 @@ extends RefCounted
 const CROPS := {
 	"mushroom": {
 		"label": "Food mushrooms", "seed": {"sugar": 3}, "grow": 90.0, "thirst": 0.10,
-		"yield": "sugar", "amount": 12, "cap": Color(0.85, 0.35, 0.25), "stem": Color(0.92, 0.88, 0.78),
+		"yield": "sugar", "amount": 12, "cap": Color(0.42, 0.16, 0.11), "stem": Color(0.86, 0.83, 0.74),
 	},
 	"moss": {
 		"label": "Fiber moss", "seed": {"fiber": 3}, "grow": 60.0, "thirst": 0.07,
@@ -60,6 +60,40 @@ static func mat(c: Color, glow: float = 0.0) -> StandardMaterial3D:
 		m.emission_energy_multiplier = glow
 	return m
 
+static var wine_meshes: Array = [null, null]
+static var wine_mat: StandardMaterial3D = null
+
+# A food mushroom (wine cap): a white stem with a thick split ring and a broad wine-red cap, smooth and a
+# little uneven, with grey-violet gills. stage 1 is a ripe one, its cap opened flatter and faded at the rim.
+static func wine_cap_mesh(stage: int) -> ArrayMesh:
+	if wine_meshes[stage] != null:
+		return wine_meshes[stage]
+	var b := Flora.Builder.new()
+	var stem := Color(0.86, 0.83, 0.74)
+	var open := float(stage)
+	FloraModels.stipe(b, Vector3.ZERO, 0.45, 0.075, 0.06, stem, 1.3,
+		func(a: float, t: float, c: Color) -> Color: return c.darkened(0.05 * absf(sin(a * 11.0 + t * 4.0))).lerp(Color(0.32, 0.24, 0.17), smoothstep(0.15, 0.0, t) * 0.7))
+	# The ring, split into cogs on its underside.
+	FloraModels.lathe(b, Vector3.ZERO, [[0.062, 0.36, stem], [0.1, 0.35, stem], [0.12, 0.32, stem.darkened(0.05)], [0.1, 0.3, stem.darkened(0.12)]], 14,
+		func(a: float, t: float) -> Vector2: return Vector2(1.0 + 0.12 * absf(sin(a * 4.0)) * t, 0.0))
+	var wine := Color(0.42, 0.16, 0.11)
+	var rim := Color(0.58, 0.38, 0.26)
+	var paint := func(a: float, t: float, c: Color) -> Color:
+		var blot := 0.06 * sin(a * 3.0 + t * 7.0) + 0.04 * sin(a * 7.0 - t * 5.0)
+		return c.lerp(rim, smoothstep(0.75, 0.25, t) * (0.25 + 0.35 * open)).darkened(blot)
+	FloraModels.cap(b, Vector3(0, 0.45, 0), 0.3 + 0.03 * open, 0.2 - 0.06 * open, Color(0.46, 0.4, 0.42), wine, 1.0, paint,
+		func(a: float, t: float) -> Vector2: return Vector2(1.0 + 0.04 * sin(a * 2.0 + 1.0) + 0.025 * sin(a * 5.0), 0.0))
+	wine_meshes[stage] = b.build()
+	return wine_meshes[stage]
+
+static func wine_cap_material() -> StandardMaterial3D:
+	if wine_mat == null:
+		wine_mat = StandardMaterial3D.new()
+		wine_mat.vertex_color_use_as_albedo = true
+		wine_mat.vertex_color_is_srgb = true
+		wine_mat.roughness = 0.75
+	return wine_mat
+
 # Rebuilds the plants to match how far along the crop is.
 static func refresh_visual(p: Placeable) -> void:
 	if p.crop_node == null:
@@ -96,34 +130,13 @@ static func add_plant(parent: Node3D, crop: String, pos: Vector3, s: float, info
 	parent.add_child(n)
 	match crop:
 		"mushroom":
-			var stem := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.07 * s
-			cm.bottom_radius = 0.1 * s
-			cm.height = 0.45 * s
-			stem.mesh = cm
-			stem.material_override = mat(info["stem"])
-			stem.position.y = 0.22 * s
-			n.add_child(stem)
-			var cap := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = 0.3 * s
-			sm.height = 0.38 * s
-			cap.mesh = sm
-			cap.material_override = mat(info["cap"])
-			cap.position.y = 0.48 * s
-			n.add_child(cap)
-			if ripe:
-				for k in 3:
-					var dot := MeshInstance3D.new()
-					var dm := SphereMesh.new()
-					dm.radius = 0.04
-					dm.height = 0.08
-					dot.mesh = dm
-					dot.material_override = mat(Color(1, 0.95, 0.85))
-					var da := TAU * float(k) / 3.0
-					dot.position = Vector3(cos(da) * 0.15 * s, 0.62 * s, sin(da) * 0.15 * s)
-					n.add_child(dot)
+			# Wine caps, the mushroom people grow in garden beds: a burgundy-brown cap that pales with age.
+			var mi := MeshInstance3D.new()
+			mi.mesh = wine_cap_mesh(1 if ripe else 0)
+			mi.material_override = wine_cap_material()
+			mi.scale = Vector3.ONE * s
+			mi.rotation.y = float(parent.get_child_count()) * 2.4
+			n.add_child(mi)
 		"moss":
 			for k in 4:
 				var tuft := MeshInstance3D.new()
