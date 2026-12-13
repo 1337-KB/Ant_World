@@ -159,6 +159,16 @@ func respawn_creature(home: Vector3, kind: String) -> void:
 			spawn_centipede(home)
 		"woolly_bear":
 			spawn_tundra(WoollyBear.new(), home)
+		"grasshopper":
+			spawn_tundra(Grasshopper.new(), home)
+		"pill_bug":
+			spawn_tundra(PillBug.new(), home)
+		"pseudoscorpion":
+			spawn_biome_hunter(BiomeHunter.Kind.PSEUDOSCORPION, home)
+		"mantis":
+			spawn_biome_hunter(BiomeHunter.Kind.MANTIS, home)
+		"antlion":
+			spawn_antlion(home)
 		"dung_beetle":
 			spawn_tundra(DungBeetle.new(), home)
 		"dragonfly":
@@ -217,6 +227,21 @@ func spawn_tundra(c: Crawler, pos: Vector3) -> Crawler:
 		c.set_active(not m.atmos.night_creatures)
 	return c
 
+func spawn_biome_hunter(kind: BiomeHunter.Kind, pos: Vector3) -> void:
+	var hunter := BiomeHunter.new()
+	hunter.kind = kind
+	spawn_tundra(hunter, pos)
+
+func spawn_antlion(pos: Vector3) -> void:
+	var antlion := Antlion.new()
+	antlion.ant = m.ant
+	antlion.ground_at = m.terrain.ground_height
+	antlion.is_loaded = m.stream.ground_ready
+	antlion.home = pos
+	antlion.died.connect(_on_creature_died)
+	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(antlion)
+	antlion.global_position = pos
+
 # A creature died: drop its loot, and for fireflies, bring a new one back later.
 func _on_creature_died(c: Creature) -> void:
 	if not (c is Crawler or c is Spider):   # bugs with legs fall over instead (death_anim.gd), with their own bump of dust
@@ -234,6 +259,8 @@ func _on_creature_died(c: Creature) -> void:
 		p.amount = randi_range(1, 3)
 		m.add_child(p)
 		p.global_position = c.global_position
+	if not c.respawns:
+		return
 	var home := c.home
 	if c is TermiteQueen:
 		colony_destroyed((c as TermiteQueen).colony)
@@ -258,6 +285,15 @@ func _on_creature_died(c: Creature) -> void:
 		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "dung_beetle"))
 	elif c is WoollyBear:
 		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "woolly_bear"))
+	elif c is Grasshopper:
+		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "grasshopper"))
+	elif c is PillBug:
+		m.get_tree().create_timer(Main.TUNDRA_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "pill_bug"))
+	elif c is BiomeHunter:
+		var hunter_kind := "mantis" if (c as BiomeHunter).kind == BiomeHunter.Kind.MANTIS else "pseudoscorpion"
+		m.get_tree().create_timer(Main.CENTIPEDE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, hunter_kind))
+	elif c is Antlion:
+		m.get_tree().create_timer(Main.CENTIPEDE_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "antlion"))
 	elif c is Dragonfly:
 		m.get_tree().create_timer(Main.DRAGONFLY_RESPAWN_SECONDS).timeout.connect(respawn_creature.bind(home, "dragonfly"))
 	elif c is Fish:
@@ -285,9 +321,12 @@ func region_colony(job: Dictionary) -> void:
 		if col.is_empty():
 			continue
 		if rect.has_point(Vector2(float(col["x"]), float(col["z"]))):
-			spawn_colony(col, job["key"])
+			spawn_colony(col, job)
 
-func spawn_colony(col: Dictionary, key: Vector2i) -> void:
+# The queen and her lights come in this step; the rooms' contents and then each termite are steps of their own straight
+# after (Content.spawn_later), as a whole colony in one frame stalls the game for a quarter second.
+func spawn_colony(col: Dictionary, job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
 	col["workers"] = 0
 	col["soldiers"] = 0
 	if col["dead"]:
@@ -315,13 +354,18 @@ func spawn_colony(col: Dictionary, key: Vector2i) -> void:
 		l.omni_range = 16.0
 		rn.add_child(l)
 		l.global_position = lp + Vector3(0, 2.0, 0)
-	# What is in the rooms: the larder heap, eggs, fungus gardens (mound_life.gd).
-	MoundLife.decorate(col, rn, m.world)
+	# What is in the rooms: the larder heap, eggs, fungus gardens (mound_life.gd). Before the termites, as nurses
+	# go to the larder.
+	m.content.spawn_later(job, decorate_mound.bind(col, key))
 	col["nurses"] = 0
 	for i in (14 if col.get("great", false) else 6):
-		spawn_termite(col, "soldier")
+		m.content.spawn_later(job, spawn_termite.bind(col, "soldier"))
 	for i in 6:
-		spawn_termite(col, "worker")
+		m.content.spawn_later(job, spawn_termite.bind(col, "worker"))
+
+func decorate_mound(col: Dictionary, key: Vector2i) -> void:
+	if m.stream.region_nodes.has(key):   # not if the region was unloaded in the meantime
+		MoundLife.decorate(col, m.stream.region_nodes[key], m.world)
 
 func spawn_termite(col: Dictionary, kind: String) -> void:
 	if col["dead"]:
@@ -480,11 +524,18 @@ func burst_dust(pos: Vector3) -> void:
 # close its health bar appears at the bottom of the screen. It drops a lot of loot and never returns.
 
 const BOSS_ENGAGE_RANGE := 40.0
-const BOSS_KINDS := ["spider", "beetle", "centipede"]
+const BOSS_KINDS := ["spider", "beetle", "centipede", "mantis"]
+const OrchidEmpress := preload("res://creatures/orchid_empress.gd")
+# Creatures only move and think near you (Main.ACTIVE_COLS, about 64 units): farther off, their region sleeps. But a
+# boss fights you from farther than that (they give up at 70) and belongs to the region it was born in, so walking
+# away mid-fight froze it where it was, even in mid-air, until you came back. A boss now runs on its own while you
+# are close enough to be fighting it, and finishes any move it is in the middle of (keep_awake).
+const BOSS_AWAKE := 100.0        # a boss keeps going while you are this close...
+const BOSS_AWAKE_BUSY := 130.0   # ...and finishes a move it is in the middle of out to here (the ground is solid this far)
 
 var current_boss: Creature = null
 
-# Spawns a boss of the given kind ("spider", "beetle", "centipede").
+# Spawns a boss of the given kind ("spider", "beetle", "centipede", "mantis").
 func spawn_boss(kind: String, pos: Vector3) -> void:
 	var c: Creature = null
 	match kind:
@@ -499,6 +550,12 @@ func spawn_boss(kind: String, pos: Vector3) -> void:
 		"centipede":
 			c = spawn_centipede(pos, false)
 			c.make_boss("Elder Centipede", 2.4, 7.0, 1.7, 0.55)
+		"mantis":
+			var empress := OrchidEmpress.new()
+			empress.molting.connect(_on_empress_molting)
+			c = spawn_tundra(empress, pos)
+			c.make_boss("Orchid Empress", OrchidEmpress.BOSS_SIZE, 7.0, 1.7)
+			c.boss_loot = 60
 	if c != null:
 		c.set_active(true)   # a boss is always out, day or night
 
@@ -514,15 +571,19 @@ func drop_boss_loot(c: Creature, kind: String) -> void:
 		p.global_position = c.global_position + Vector3(randf_range(-1.5, 1.5), 1.0, randf_range(-1.5, 1.5))
 	m.show_message("BOSS DEFEATED: " + c.boss_name)
 
-# Called every frame: shows the bar of the nearest boss that is close enough.
+# Called every frame: shows the bar of the nearest boss that is close enough, and keeps the bosses you are fighting
+# awake.
 func update_boss(delta: float) -> void:
 	var best: Creature = null
 	var best_d := BOSS_ENGAGE_RANGE
 	for c in Registry.of("creatures"):
 		var cr := c as Creature
-		if not cr.is_boss or not cr.active:
+		if not cr.is_boss:
 			continue
 		var d := cr.global_position.distance_to(m.ant.global_position)
+		keep_awake(cr, d)
+		if not cr.active:
+			continue
 		if d < best_d:
 			best_d = d
 			best = cr
@@ -533,6 +594,18 @@ func update_boss(delta: float) -> void:
 			m.ant.focus_on(best, 1.8)   # the camera swings to the boss the first time you come near
 	current_boss = best
 	m.ui.update_boss_bar(delta, best)
+
+# A boss `d` units from you runs even where its region has gone to sleep, while you are close enough to be fighting
+# it (BOSS_AWAKE) or it is in the middle of a move: in the air, or with a warning ring on show (BOSS_AWAKE_BUSY).
+# Otherwise it sleeps with its region again. Only while its region is showing, so a boss never fights you unseen.
+func keep_awake(boss: Creature, d: float) -> void:
+	if boss.dying >= 0.0 or boss.get("dead") == true:
+		return   # a dying creature already runs on its own until it is gone
+	var busy: bool = boss.get("ghost") == true or (boss.ring != null and boss.ring.visible)
+	var awake := boss.is_visible_in_tree() and (d < BOSS_AWAKE or (busy and d < BOSS_AWAKE_BUSY))
+	var mode := Node.PROCESS_MODE_PAUSABLE if awake else Node.PROCESS_MODE_INHERIT
+	if boss.process_mode != mode:
+		boss.process_mode = mode
 
 # The Broodmother calls her young: smaller, weaker spiders that attack you at once.
 func _on_brood_summoned(boss: Spider, count: int) -> void:
@@ -551,6 +624,11 @@ func _on_brood_summoned(boss: Spider, count: int) -> void:
 		s.set_active(true)
 		s.state = Spider.State.CHASE
 		boss.brood.append(s)
+
+# The Orchid Empress molts halfway through her fight: the camera turns to watch her come out of her old skin.
+func _on_empress_molting(empress: Node3D) -> void:
+	m.show_message("The Orchid Empress is molting! Her old skin splits...")
+	m.ant.focus_on(empress, 3.0)
 
 # The Elder Tunnel Worm bursts up and shakes the tunnel roof loose near you (underground only).
 func _on_worm_collapse(point: Vector3) -> void:

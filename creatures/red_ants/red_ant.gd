@@ -142,14 +142,14 @@ func build_model() -> void:
 
 ## Rust red head, chest and legs, a near-black gaster. Used for the queen too.
 static func paint(am: AntModel) -> void:
-	am.body_mat.albedo_color = RED
+	am.body_mat.albedo_color = AntModel.tint(RED)
 	if am.head_mat != null:
-		am.head_mat.albedo_color = RED
-	am.thorax_mat.albedo_color = RED_CHEST
+		am.head_mat.albedo_color = AntModel.tint(RED)
+	am.thorax_mat.albedo_color = AntModel.tint(RED_CHEST)
 	if am.sleeve_mat != null:
-		am.sleeve_mat.albedo_color = RED.darkened(0.15)
+		am.sleeve_mat.albedo_color = AntModel.tint(RED.darkened(0.15))
 	var dark := am.body_mat.duplicate() as StandardMaterial3D
-	dark.albedo_color = DARK
+	dark.albedo_color = AntModel.tint(DARK)
 	dark.clearcoat = 0.45
 	if am.gaster_pivot != null:
 		_dark(am.gaster_pivot, dark, am.body_mat)
@@ -301,7 +301,7 @@ func do_fight(delta: float, to_ant: Vector3, dist: float) -> void:
 		face(to_ant)
 		if bite_cd <= 0.0:
 			bite_cd = BITE_INTERVAL
-			ant.take_damage((SOLDIER_BITE if role == Role.SOLDIER else WORKER_BITE) * damage_mult)
+			ant.take_damage((SOLDIER_BITE if role == Role.SOLDIER else WORKER_BITE) * damage_mult, global_position)
 	else:
 		walk_toward(ant.global_position, CHASE_SPEED, delta)
 

@@ -40,6 +40,7 @@ var riffles: Array = []        # per river: PackedFloat32Array of the s at the m
 var rough_pts: Array = []      # per river: PackedFloat32Array, rapids_at() for each point
 var grid := {}                 # Vector2i -> Array of Vector2i(river, point index)
 var lengths: Array = []
+var tributaries := {}          # secondary river index -> {parent, target}; both ends meet major rivers
 
 func build(t: Terrain, seed_v: int) -> void:
 	terrain = t
@@ -51,6 +52,139 @@ func build(t: Terrain, seed_v: int) -> void:
 		var a_out := a_in + rng.randf_range(0.75, 1.25)
 		trace(r, a_in, a_out, rng)
 	index()
+	build_tributaries(seed_v)
+	grid.clear()
+	index()
+
+func is_tributary(r: int) -> bool:
+	return tributaries.has(r)
+
+func build_tributaries(seed_v: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v * 3571 + 8161
+	# Inner and outer circuits bridge the gaps between neighbouring major rivers.
+	for radius in [3500.0, 7800.0]:
+		for parent in COUNT:
+			var target := (parent + 1) % COUNT
+			var start := river_anchor(parent, radius, true)
+			var finish := river_anchor(target, radius, false)
+			add_tributary(parent, target, connector_route(start, finish, rng.randf() * TAU))
+
+func river_anchor(r: int, radius: float, outgoing: bool) -> Vector2:
+	var pts: PackedVector3Array = paths[r]
+	var bend := 0
+	var nearest := INF
+	for i in pts.size():
+		var distance := Vector2(pts[i].x, pts[i].y).distance_squared_to(Main.STORAGE_XZ)
+		if distance < nearest:
+			nearest = distance
+			bend = i
+	var best := bend
+	var error := INF
+	for i in range(bend if outgoing else 0, pts.size() if outgoing else bend + 1):
+		var distance := absf(Vector2(pts[i].x, pts[i].y).distance_to(Main.STORAGE_XZ) - radius)
+		if distance < error:
+			error = distance
+			best = i
+	return Vector2(pts[best].x, pts[best].y)
+
+func connector_route(start: Vector2, finish: Vector2, phase: float) -> PackedVector2Array:
+	var a := start - Main.STORAGE_XZ
+	var b := finish - Main.STORAGE_XZ
+	var sweep := fposmod(b.angle() - a.angle(), TAU)
+	var radius := (a.length() + b.length()) * 0.5
+	var steps := maxi(8, ceili(radius * sweep / 180.0))
+	const OPTIONS := 21
+	const CENTER := OPTIONS / 2
+	var rows: Array[PackedVector2Array] = []
+	var costs: Array[PackedFloat32Array] = []
+	var previous: Array[PackedInt32Array] = []
+	for i in range(steps + 1):
+		var t := float(i) / steps
+		var angle := a.angle() + sweep * t
+		var envelope := sin(PI * t)
+		var baseline := lerpf(a.length(), b.length(), t) + radius * 0.075 * envelope * sin(t * TAU * 1.6 + phase)
+		var row := PackedVector2Array()
+		var cost := PackedFloat32Array()
+		var back := PackedInt32Array()
+		for j in OPTIONS:
+			var p := Main.STORAGE_XZ + Vector2.from_angle(angle) * (baseline + (j - CENTER) * 140.0 * envelope)
+			if i == 0:
+				p = start
+			elif i == steps:
+				p = finish
+			row.append(p)
+			cost.append(INF)
+			back.append(-1)
+			if (i == 0 or i == steps) and j != CENTER:
+				continue
+			var h := terrain.base_height(p.x, p.y)
+			var cut := maxf(0.0, h - LEVEL)
+			var fill := maxf(0.0, LEVEL - h)
+			var weight := 1.0 + pow(cut / 8.0, 2.0) + fill * fill * 0.3 + absf(j - CENTER) * 0.025
+			if terrain.edge_dist(p.x, p.y) < 220.0 or p.distance_to(Main.STORAGE_XZ) < KEEP_CLEAR + 250.0:
+				weight += 10000.0
+			if i == 0:
+				cost[j] = weight
+				continue
+			for k in range(maxi(0, j - 2), mini(OPTIONS, j + 3)):
+				var candidate := costs[i - 1][k] + weight + (j - k) * (j - k) * 0.3
+				if candidate < cost[j]:
+					cost[j] = candidate
+					back[j] = k
+		rows.append(row)
+		costs.append(cost)
+		previous.append(back)
+	var route := PackedVector2Array()
+	route.resize(steps + 1)
+	var selected := CENTER
+	for i in range(steps, -1, -1):
+		route[i] = rows[i][selected]
+		selected = previous[i][selected]
+	# Smooth the low-ground corridor before baking, keeping both exact confluences fixed.
+	for pass_i in 2:
+		var smoothed := route.duplicate()
+		for i in range(1, route.size() - 1):
+			smoothed[i] = (route[i - 1] + route[i] * 2.0 + route[i + 1]) * 0.25
+		route = smoothed
+	var curve := Curve2D.new()
+	curve.bake_interval = STEP
+	for i in route.size():
+		var tangent := (route[mini(i + 1, route.size() - 1)] - route[maxi(0, i - 1)]) / 6.0
+		curve.add_point(route[i], -tangent, tangent)
+	var baked := curve.get_baked_points()
+	var length := curve.get_baked_length()
+	curve.clear_points()
+	var s := 0.0
+	for i in baked.size():
+		if i > 0:
+			s += baked[i - 1].distance_to(baked[i])
+		var tangent := (baked[mini(i + 1, baked.size() - 1)] - baked[maxi(0, i - 1)]).normalized()
+		var taper := smoothstep(0.0, 180.0, s) * smoothstep(0.0, 180.0, length - s)
+		var bend := (18.0 * sin(s / 143.0 + phase) + 7.0 * sin(s / 53.0 - phase)) * taper
+		curve.add_point(baked[i] + tangent.orthogonal() * bend)
+	return curve.get_baked_points()
+
+func add_tributary(parent: int, target: int, route: PackedVector2Array) -> void:
+	var pts := PackedVector3Array()
+	var wid := PackedFloat32Array()
+	var s := 0.0
+	for i in route.size():
+		var p := route[i]
+		if i > 0:
+			s += route[i - 1].distance_to(p)
+		pts.append(Vector3(p.x, p.y, s))
+		wid.append(2.0 * (5.5 + 1.1 * sin(s / 113.0 + parent) + 0.3 * sin(s / 37.0 + target)))
+	var r := paths.size()
+	paths.append(pts)
+	widths.append(wid)
+	lengths.append(s)
+	stretches.append([{"from": 0.0, "to": s + 1.0, "level": LEVEL}])
+	riffles.append(PackedFloat32Array())
+	var rough := PackedFloat32Array()
+	rough.resize(pts.size())
+	rough_pts.append(rough)
+	tributaries[r] = {"parent": parent, "target": target}
 
 # A point in the middle of the edge river, in direction angle from the middle of the world.
 func edge_point(angle: float) -> Vector2:
@@ -150,7 +284,7 @@ func index() -> void:
 # Where (x, z) is relative to the nearest river: {} when no river is near, otherwise
 # {"river", "d" (distance from the middle of the channel), "s" (how far along), "w" (half-width),
 #  "level" (water level), "tangent" (downstream, flat), "center" (nearest point on the middle line)}.
-func sample(x: float, z: float) -> Dictionary:
+func sample(x: float, z: float, main_only: bool = false) -> Dictionary:
 	var list = grid.get(Vector2i(floori(x / CELL), floori(z / CELL)))
 	if list == null:
 		return {}
@@ -158,14 +292,28 @@ func sample(x: float, z: float) -> Dictionary:
 	var q := Vector2(x, z)
 	var near_d := INF
 	var near_e := Vector2i(-1, -1)
+	var main_d := INF
+	var main_e := Vector2i(-1, -1)
 	for e: Vector2i in list:
+		if main_only and is_tributary(e.x):
+			continue
 		var pt: Vector3 = paths[e.x][e.y]
 		var dd := (pt.x - x) * (pt.x - x) + (pt.y - z) * (pt.y - z)
 		if dd < near_d:
 			near_d = dd
 			near_e = e
+		if not is_tributary(e.x) and dd < main_d:
+			main_d = dd
+			main_e = e
 	if near_e.x < 0:
 		return {}
+	if is_tributary(near_e.x) and main_e.x >= 0:
+		var primary := sample_segments(main_e, q)
+		if not primary.is_empty() and float(primary["d"]) <= float(primary["w"]):
+			return primary
+	return sample_segments(near_e, q)
+
+func sample_segments(near_e: Vector2i, q: Vector2) -> Dictionary:
 	var r := near_e.x
 	var pts: PackedVector3Array = paths[r]
 	var best_d := INF
@@ -189,6 +337,29 @@ func sample(x: float, z: float) -> Dictionary:
 	best["level"] = level_at(r, float(best["s"]))
 	return best
 
+func water_table(x: float, z: float, standing_level: float) -> float:
+	var list: Array = grid.get(Vector2i(floori(x / CELL), floori(z / CELL)), [])
+	if list.is_empty():
+		return standing_level
+	var nearest := {}
+	var distances := {}
+	var q := Vector2(x, z)
+	for e: Vector2i in list:
+		var pt: Vector3 = paths[e.x][e.y]
+		var distance := q.distance_squared_to(Vector2(pt.x, pt.y))
+		if distance < float(distances.get(e.x, INF)):
+			distances[e.x] = distance
+			nearest[e.x] = e
+	var level := standing_level
+	# Both banks influence a confluence; switching to the nearest centreline creates a water step.
+	for r: int in nearest:
+		var sm := sample_segments(nearest[r], q)
+		if sm.is_empty():
+			continue
+		var blend := smoothstep(float(sm["w"]) + 3.0, float(sm["w"]) + MARGIN, float(sm["d"]))
+		level = minf(level, lerpf(float(sm["level"]), standing_level, blend))
+	return level
+
 func level_at(r: int, s: float) -> float:
 	for st in stretches[r]:
 		if s < float(st["to"]):
@@ -205,6 +376,8 @@ func next_dip(r: int, s: float) -> Dictionary:
 
 # How rough the water is at s: 1 in the rapids just above a dip and in the middle of a riffle, 0 on calm water.
 func rapids_at(r: int, s: float) -> float:
+	if is_tributary(r):
+		return 0.0
 	var rp: PackedFloat32Array = rough_pts[r]
 	var f := clampf(s / STEP, 0.0, float(rp.size() - 1))
 	var i := mini(int(f), rp.size() - 2)
@@ -226,6 +399,9 @@ func carve(x: float, z: float, h0: float) -> float:
 	# and a lip at the top of each dip, level with the water, so each stretch holds its own water.
 	var rough := rapids_at(r, s)
 	var depth := DEPTH * (1.0 - 0.35 * rough)
+	if is_tributary(r):
+		var ford := 1.0 - smoothstep(10.0, 24.0, absf(s - roundf(s / 900.0) * 900.0))
+		depth = lerpf(1.0, 0.38, ford)
 	var bed := level - depth * (1.0 - 0.6 * pow(minf(d / w, 1.0), 2.0))
 	for dp in dips:
 		if int(dp["river"]) != r:
@@ -283,6 +459,8 @@ func flow_at(sm: Dictionary) -> Vector3:
 	if sm.is_empty() or float(sm["d"]) > float(sm["w"]) + 0.5:
 		return Vector3.ZERO
 	var speed := 5.5 + 5.5 * rapids_at(int(sm["river"]), float(sm["s"]))   # the rapids and riffles run fast
+	if is_tributary(int(sm["river"])):
+		speed = 0.8
 	speed *= clampf(10.0 / maxf(float(sm["w"]), 3.0), 0.75, 1.4)   # faster where the channel narrows
 	speed *= 1.0 - 0.4 * smoothstep(0.5, 1.0, float(sm["d"]) / float(sm["w"]))   # slower near the banks
 	return (sm["tangent"] as Vector3) * speed

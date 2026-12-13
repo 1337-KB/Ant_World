@@ -14,6 +14,7 @@ extends RefCounted
 #   coneflower      purple coneflower: drooping pink rays under a spiky orange-brown cone
 #   cattail         tall upright strap leaves and the brown velvet spike with its thin spike above
 #   desert bloom    desert marigold: a woolly grey rosette with yellow layered flowers
+#   desert poppy    orange-yellow cups above finely divided, blue-green leaves
 #   moss            a domed cushion with spore capsules on red stalks
 #   saxifrage       purple saxifrage: a tight grey-green cushion studded with five-petal flowers
 #   fly agaric      a deep red cap fading to orange at the rim, torn cream veil patches, pale gills, a hanging
@@ -275,7 +276,7 @@ static func golden(i: int, n: int, r: float) -> Vector2:
 # ---------- The kinds ----------
 
 static func has(id: int) -> bool:
-	return id in [0, 1, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26]
+	return id in [0, 1, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26, 29]
 
 static func build(b: Flora.Builder, id: int) -> void:
 	var stem_g := Color(0.28, 0.44, 0.16)
@@ -324,6 +325,8 @@ static func build(b: Flora.Builder, id: int) -> void:
 			acorn(b)
 		26:
 			tussock(b)
+		29:
+			desert_poppy(b)
 
 # Leaves at the foot of a plant, spread round like a rosette.
 static func rosette(b: Flora.Builder, n: int, length: float, width: float, shape: int, c0: Color, c1: Color, rise: float = 0.25, droop: float = 0.35, phase: float = 0.0) -> void:
@@ -444,6 +447,30 @@ static func desert_marigold(b: Flora.Builder) -> void:
 		corolla(b, top, 10, 0.17, 0.07, STRAP, 0.1, 0.12, 0.1, Color.WHITE, Color.WHITE, float(i), ray, 0.0, 4, 2)
 		corolla(b, top + Vector3(0, 0.012, 0), 10, 0.14, 0.065, STRAP, 0.25, 0.1, 0.1, Color.WHITE, Color.WHITE, float(i) + 0.3, ray, 0.0, 4, 2)
 		lathe(b, top, [[0.055, 0.0, Color(0.85, 0.6, 0.05)], [0.045, 0.03, Color(0.95, 0.72, 0.1)], [0.0, 0.04, Color(0.85, 0.6, 0.05)]], 10)
+
+static func desert_poppy(b: Flora.Builder) -> void:
+	var green := Color(0.34, 0.48, 0.38)
+	var pale := Color(0.49, 0.62, 0.5)
+	for i in 6:
+		var a := float(i) * 2.39996
+		var direction := Vector3(cos(a), 0.22, sin(a))
+		var tip := direction * 0.32 + Vector3.UP * 0.08
+		tube(b, [Vector3.ZERO, tip], 0.012, 0.008, green, pale, 4, 4)
+		for side in [-1, 0, 1]:
+			var angle := a + float(side) * 0.55
+			leaf(b, tip, Vector3(cos(angle), 0.18, sin(angle)), 0.28, 0.045, LANCE, 0.15, 0.05, green, pale)
+	for i in 3:
+		var a := float(i) * TAU / 3.0 + 0.5
+		var base := Vector3(cos(a) * 0.08, 0.0, sin(a) * 0.08)
+		var top := Vector3(cos(a) * 0.18, 0.85 + float(i) * 0.1, sin(a) * 0.18)
+		tube(b, [base, base.lerp(top, 0.5), top], 0.018, 0.012, green, pale, 4, 5)
+		var petals := func(u: float, x: float) -> Color:
+			return Color(0.98, 0.52, 0.05).lerp(Color(1.0, 0.78, 0.17), u).darkened(0.06 * absf(x))
+		corolla(b, top, 4, 0.28, 0.34, ROUND, 0.9, 0.08, 0.28, Color.WHITE, Color.WHITE, a, petals, 0.02, 6, 5)
+		blob(b, top + Vector3.UP * 0.03, Vector3(0.035, 0.045, 0.035), Color(0.88, 0.65, 0.1), 6, 4)
+		for k in 6:
+			var sa := TAU * float(k) / 6.0
+			spike(b, top + Vector3(cos(sa) * 0.03, 0.02, sin(sa) * 0.03), Vector3(cos(sa), 1.5, sin(sa)), 0.065, 0.007, Color(0.95, 0.73, 0.12), 3)
 
 static func moss(b: Flora.Builder) -> void:
 	# A cushion of countless tiny leafy shoots: a bumpy dome, dark in the hollows and bright on the tips.

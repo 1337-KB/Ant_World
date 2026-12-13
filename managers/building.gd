@@ -66,6 +66,8 @@ func update_ghost() -> void:
 	var h := size * 0.5
 	var b := Basis(Vector3.UP, yaw)
 	var n: Vector3 = hit["normal"]
+	if not build_mode and held in Placeable.SURFACE_LAMPS:
+		b = Basis(Quaternion(Vector3.UP, n.normalized())) * b
 	# How far the box reaches along the surface normal.
 	var extent := absf(n.dot(b.x)) * h.x + absf(n.dot(b.y)) * h.y + absf(n.dot(b.z)) * h.z
 	var pos: Vector3 = hit["position"] + n * (extent - 0.05)
@@ -160,6 +162,8 @@ func spawn_placeable(type: String, xform: Transform3D) -> Placeable:
 	var p := Placeable.new()
 	p.type = type
 	p.world = m.world
+	if type == "garden_bed":
+		p.farm_main = m
 	p.moved.connect(_on_placeable_moved)
 	if Placeable.DEFENSE.has(type):
 		p.collapsed.connect(_on_trap_collapsed)
@@ -273,6 +277,13 @@ func stored(kind: String) -> int:
 	for c in containers():
 		total += float((c as Placeable).stock.get(kind, 0.0))
 	return int(total)
+
+func stored_totals() -> Dictionary:
+	var totals := {}
+	for c in containers():
+		for kind in (c as Placeable).stock:
+			totals[kind] = float(totals.get(kind, 0.0)) + float((c as Placeable).stock[kind])
+	return totals
 
 func spend_stored(kind: String, amount: int) -> void:
 	var left := float(amount)

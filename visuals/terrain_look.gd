@@ -8,7 +8,7 @@ extends RefCounted
 #   stone               : cracked strata, dark in the cracks
 #   dirt, clay, mounds  : pebbly, crumbly soil
 #   gravel              : chunky stones
-#   sand                : fine grains, with the odd glint
+#   sand                : wind-shaped ripples, fine grains and sparse mineral glints
 #   mud                 : dark and wet, so it shines
 #   snow, chalk         : soft and smooth, snow glints
 # The bumps catch the light because the shader tilts the surface normal where the detail rises and
@@ -27,6 +27,7 @@ uniform sampler2D cells : repeat_enable, filter_linear_mipmap;   // cell edges: 
 uniform float fade_start = 200.0;   // the detailed ground starts to thin out here...
 uniform float fade_end = 262.0;     // ...and is gone here, where the distant land takes over
 uniform float bump_height = 0.16;   // how tall the surface detail is, in world units
+uniform float underground_soil = 0.0;
 // Woodlands (woodlands.gd): a map of the whole world giving each patch of woodland its own floor colour and a
 // carpet of fallen leaves, needles, moss or petals. Off until the map is made.
 uniform sampler2D wl_tint : hint_default_black, filter_linear, repeat_disable;   // rgb: floor colour / 2, a: how much carpet
@@ -173,50 +174,34 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		rough = 0.88;
 		strength = 1.3;
 	} else if (id == 5) {
-		// Sand: fine grain and the odd glint, never the same twice. Big slow zones decide everything else:
-		// which way the wind ripples run here (and whether there are any: some stretches are smooth and
-		// wind-polished), how coarse the grain is, and a faint shift of colour from golden to paler or pinker
-		// sand. The ripples wander and fork (their lines are warped by noise), and the fine grain is sampled on
-		// a grid turned to a different angle in each zone at odd scales, so no rows or repeats line up.
-		float zone = tri_grain(wp * 0.0055 + vec3(17.0, 0.0, 5.0), w);
-		float zone2 = tri_grain(wp * 0.017 + vec3(2.0, 0.0, 31.0), w);
-		float zone3 = tri_grain(wp * 0.031 + vec3(9.0, 0.0, 13.0), w);
-		float ang = (zone - 0.5) * 5.0 + (zone3 - 0.5) * 1.2;
-		mat2 rot = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang)));
-		vec2 q = rot * wp.xz;
-		vec3 wq = vec3(q.x, wp.y, q.y);
-		// Dune swells give the far slopes shape: warm and bright on one side, cooler and darker on the other.
-		float swell = tri_grain(wp * 0.012, w);
-		float swell2 = tri_grain(wp * 0.04 + vec3(3.0, 0.0, 9.0), w);
-		// Wind ripples: crests across the wind, bending and forking, strong in some zones and gone in others.
-		float warp = tri_grain(wq * 0.06 + vec3(5.0, 0.0, 1.0), w) * 7.0 + tri_grain(wq * 0.23, w) * 1.2;
-		float rip = texture(grain, vec2(q.x * 0.02 + warp * 0.01, q.y * 0.13 + warp * 0.12)).r;
-		float rip_amt = smoothstep(0.35, 0.65, zone2) * (0.6 + 0.4 * zone3);
-		float rip_line = smoothstep(0.55, 0.9, 1.0 - abs(rip * 2.0 - 1.0)) * rip_amt;
-		float trough = smoothstep(0.62, 0.95, abs(rip * 2.0 - 1.0)) * rip_amt;   // darker heavy grains settle in the troughs
-		vec3 golden = vec3(1.06, 0.98, 0.86);
-		vec3 pale = vec3(1.02, 1.0, 0.96);
-		vec3 pink = vec3(1.05, 0.94, 0.9);
-		vec3 hue = mix(mix(golden, pale, smoothstep(0.3, 0.7, zone3)), pink, smoothstep(0.55, 0.8, zone) * 0.6);
-		hue *= 0.94 + 0.12 * tri_grain(wp * 0.09 + vec3(7.0, 0.0, 3.0), w);   // soft mottling a few units across
-		base *= hue * mix(vec3(0.92, 0.88, 0.88), vec3(1.04, 1.0, 0.95), smoothstep(0.25, 0.75, swell * 0.7 + swell2 * 0.3));
-		base = mix(base, base * vec3(0.84, 0.8, 0.76), trough * 0.5);
-		// Grain at three odd sizes on the turned grid; coarse in some zones, fine and smooth in others.
-		float coarse = smoothstep(0.45, 0.72, zone3 * 0.6 + (1.0 - zone2) * 0.4);   // coarse where the ripples are weak
-		float f1 = tri_grain(wq * 4.7 + vec3(0.3, 0.0, 7.1), w);
-		float f2 = tri_grain(wq * 12.3 + vec3(5.2, 0.0, 1.9), w);
-		float f3 = tri_grain(wp * 27.1 + vec3(1.7, 0.0, 3.3), w);
-		float crumb = f1 * 0.45 + f2 * 0.35 + f3 * 0.2;
-		float pit = (1.0 - smoothstep(0.04, 0.2, tri_cells(wq * 2.05 + vec3(3.0, 0.0, 0.0), w))) * coarse;
-		float peb = smoothstep(0.3, 0.45, tri_cells(wq * 4.3, w)) * step(0.72, f1) * (0.3 + 0.7 * coarse);
-		base = mix(base, base * vec3(0.9, 0.86, 0.8), pit * 0.5);                    // pits are darker and a little browner
-		base = mix(base, base * vec3(1.08, 1.05, 1.0) + vec3(0.02), peb * 0.5);   // pebbles are paler
-		float grit = mix(0.05, 0.27, coarse);   // smooth, wind-polished sand has hardly any
-		k = 0.84 + 0.08 * g3 + 0.2 * (g1 - 0.5) + 0.16 * (swell - 0.5) - 0.07 * rip_line + grit * (crumb - 0.5) - 0.1 * pit;
-		h = g2 * 0.15 + crumb * mix(0.08, 0.7, coarse) - pit * 0.4 + peb * 0.3 + swell * 1.2 + swell2 * 0.5 + rip_line * 0.6 - trough * 0.15;
-		spec = 0.12 + 0.3 * step(0.9, g3);
-		rough = 0.95;
-		strength = 0.85;
+		// A shared wind direction keeps neighbouring ripples coherent across dune slopes.
+		float drift = tri_grain(wp * 0.018 + vec3(17.0, 3.0, 5.0), w);
+		float patches = tri_grain(wp * 0.09 + vec3(2.0, 7.0, 31.0), w);
+		float bend = tri_grain(wp * 0.055 + vec3(5.0, 1.0, 9.0), w);
+		float phase = (dot(wp.xz, vec2(0.92, 0.39)) + wp.y * 0.18) * 10.0;
+		phase += (bend - 0.5) * 9.0 + (patches - 0.5) * 1.4;
+		float resolved = 1.0 - smoothstep(0.5, 2.5, fwidth(phase));
+		float exposure = smoothstep(0.25, 0.68, patches) * (0.55 + 0.45 * drift);
+		float ripple = pow(0.5 + 0.5 * sin(phase), 3.0);
+		float rip_amt = exposure * resolved;
+		float trough = (1.0 - ripple) * rip_amt;
+		vec3 hue = mix(vec3(1.06, 0.94, 0.78), vec3(1.03, 1.01, 0.94), smoothstep(0.25, 0.75, drift));
+		base *= hue * (0.95 + 0.10 * patches);
+		base *= 1.0 - 0.065 * trough;
+
+		float fine = tri_grain(wp * 8.7 + vec3(0.3, 4.1, 7.1), w);
+		float dust = tri_grain(wp * 21.3 + vec3(5.2, 1.9, 3.3), w);
+		// Fade subpixel grit and ridges before they become crawling normal-map noise.
+		float footprint = max(length(dFdx(wp)), length(dFdy(wp)));
+		float grain_detail = 1.0 - smoothstep(0.025, 0.12, footprint);
+		float grit = (fine - 0.5) * 0.65 + (dust - 0.5) * 0.35;
+		float mineral = smoothstep(0.76, 0.86, dust) * smoothstep(0.58, 0.75, fine) * grain_detail;
+		k = 0.92 + 0.08 * (g1 - 0.5) + grit * 0.12 * grain_detail + mineral * 0.08;
+		h = ripple * rip_amt * 0.20 + grit * grain_detail * 0.035;
+		ao = 1.0 - trough * 0.05;
+		spec = 0.13 + mineral * 0.10;
+		rough = 0.94 - mineral * 0.12;
+		strength = 0.65;
 	} else if (id == 6) {
 		// Mud: wet, dark, soft and glossy. Mostly smooth slick with soft lumps and slumps, shallow puddles that
 		// shine like glass, a green algae film and bits of rotting plant. Only a few small spots near the edges of
@@ -288,6 +273,34 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		strength = 0.55;
 	}
 
+	if (underground_soil > 0.0 && (id == 1 || id == 2 || id == 4)) {
+		float floor_share = smoothstep(0.45, 0.9, wnrm.y);
+		float wall_share = 1.0 - floor_share;
+		float mottling = tri_grain(wp * 0.13 + vec3(13.7, 5.2, 2.3), w);
+		float grains = tri_grain(wp * 9.0 + vec3(4.1, 7.3, 12.6), w);
+		float detail = 1.0 - smoothstep(0.025, 0.12, length(fwidth(wp)));
+		float clods = smoothstep(0.12, 0.7, c2 + (g2 - 0.5) * 0.2);
+		float layers = tri_grain(vec3(wp.x * 0.07, wp.y * 0.8, wp.z * 0.07), w);
+		float minerals = smoothstep(0.7, 0.84, g3) * smoothstep(0.3, 0.65, c2);
+		vec3 earth = mix(vec3(0.27, 0.18, 0.11), vec3(0.43, 0.31, 0.2), mottling);
+		if (id == 4) {
+			earth *= vec3(1.12, 0.94, 0.88);
+		} else if (id == 2) {
+			earth = mix(earth, base, 0.6);   // Deep stone stays distinguishable from soil.
+		}
+		earth *= 0.92 + 0.16 * layers;
+		earth = mix(earth, vec3(0.47, 0.42, 0.33), minerals * 0.35);
+		base = mix(base, earth, underground_soil);
+		k = mix(k, 0.88 + 0.12 * g2 + 0.08 * clods * wall_share, underground_soil);
+		float soil_height = g2 * 0.16 + layers * 0.08 * wall_share;
+		soil_height += clods * mix(0.035, 0.18, wall_share) + minerals * 0.06;
+		soil_height += (grains - 0.5) * 0.045 * detail;
+		h = mix(h, soil_height, underground_soil);
+		ao = mix(ao, 0.96 + 0.04 * clods, underground_soil);
+		rough = mix(rough, 0.98, underground_soil);
+		spec = mix(spec, 0.1, underground_soil);
+		strength = mix(strength, mix(0.28, 0.55, wall_share), underground_soil);
+	}
 
 	o_albedo = base * k;
 	o_h = h;

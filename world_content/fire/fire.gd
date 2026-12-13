@@ -40,6 +40,9 @@ const SMOULDER_TIME := 4.0
 var light: OmniLight3D
 var seed_t := randf() * 100.0
 
+func _notification(what: int) -> void:
+	Registry.track_transform(self, "fires", what)
+
 func _ready() -> void:
 	Registry.add(self, "fires")
 

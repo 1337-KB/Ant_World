@@ -4,9 +4,9 @@ extends Crawler
 # A fast night hunter, long and segmented. Its bite is weak but poisons: you keep losing
 # health for a few seconds afterwards, until you eat sugar. It is a little slower than a
 # sprinting ant, so sprint away. It also goes for the queen, but bites her gently.
-# Killing one drops sugar.
+# After biting an ant, it pulls away briefly before coming in again. Killing one drops sugar.
 
-enum State { WANDER, CHASE, ATTACK, FLEE, RAID, COIL, SWEEP, BURROW, TUNNEL, RUMBLE, STUN, SPIT, TAIL, PROWL }
+enum State { WANDER, CHASE, ATTACK, FLEE, RAID, COIL, SWEEP, BURROW, TUNNEL, RUMBLE, STUN, SPIT, TAIL, PROWL, HIT_AND_RUN, BITE_WINDUP }
 
 const CHASE_SPEED := 8.5
 const FLEE_SPEED := 9.0
@@ -15,6 +15,8 @@ const LOSE_RANGE := 32.0
 const BITE_RANGE := 2.6
 const BITE_DAMAGE := 5.0
 const BITE_INTERVAL := 1.2
+const BITE_WINDUP_TIME := 0.8
+const BITE_DODGE_CUE := 0.25
 const POISON_SECONDS := 5.0
 const POISON_DPS := 3.0
 const FLEE_BELOW := 0.25
@@ -24,6 +26,8 @@ const QUEEN_BITE_DAMAGE := 3.0
 const ANT_PRIORITY := 9.0
 const SEGMENTS := 9
 const SEG_SPACING := 0.78
+const HIT_RUN_TIME := 1.3
+const HIT_RUN_DISTANCE := 7.0
 
 # Boss moves. The Elder Centipede coils up and whips its body round in a circle (get out of the
 # red ring, or jump over it), and burrows to come up under you (move out of the ring where it
@@ -73,6 +77,9 @@ const PROWL_SPEED := 4.0
 
 var state := State.WANDER
 var bite_cd := 0.0
+var bite_windup := 0.0
+var bite_warning: Label3D
+var thought_this_frame := false
 var flee_time := 0.0
 var tail_cd := 2.0
 var chain := 0                # burrows done in a row (below a quarter health it chains two)
@@ -94,6 +101,7 @@ var after_spit := false       # the breather after a spit is short
 var chase_t := 0.0
 var prowl_t := 0.0
 var prowl_side := 1.0
+var hit_run_left := 0.0
 
 # The size a grown centipede spawns at (1 = the model as built, about 6 ant lengths long).
 # Tried at 2.0 (true to life, 12 ant lengths) and it looked too big.
@@ -146,8 +154,7 @@ func turned_on_ant() -> void:
 	state = State.CHASE
 
 func build_model() -> void:
-	# A giant redheaded centipede (see models/centipede_model.gd). The head and each segment node
-	# carry their own parts; the segment nodes follow the path the head took.
+	# Baked redheaded-centipede anatomy on the original trail-following body chain.
 	body_root = Node3D.new()
 	add_child(body_root)
 	kit = CentipedeModel.new()
@@ -155,6 +162,14 @@ func build_model() -> void:
 	head.position = Vector3(0, 0.55, -0.4)
 	body_root.add_child(head)
 	kit.build_head(head)
+	bite_warning = Label3D.new()
+	bite_warning.text = "!"
+	bite_warning.font_size = 100
+	bite_warning.outline_size = 12
+	bite_warning.pixel_size = 0.01
+	bite_warning.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	bite_warning.visible = false
+	add_child(bite_warning)
 	for i in SEGMENTS:
 		var node := Node3D.new()
 		var z := 0.25 + i * SEG_SPACING
@@ -162,14 +177,24 @@ func build_model() -> void:
 		body_root.add_child(node)
 		kit.build_segment(node, i, SEGMENTS)
 		segs.append({"node": node, "z": z, "legs": []})
-	BugParts.end()
 	last_pos = global_position
 
 func queen_in_reach() -> bool:
 	var q := get_queen()
 	return q != null and global_position.distance_to(q.global_position) < QUEEN_SIGHT
 
+func _physics_process(delta: float) -> void:
+	thought_this_frame = false
+	super(delta)
+	if sim_skip:
+		return   # it did not move this step (creature.gd sim_delta)
+	if state == State.BITE_WINDUP and (not thought_this_frame or dead):
+		state = State.CHASE
+	if bite_warning != null:
+		bite_warning.visible = state == State.BITE_WINDUP and not dead
+
 func think(delta: float, to_ant: Vector3, dist: float) -> void:
+	thought_this_frame = true
 	bite_cd -= delta
 	if is_boss:
 		if boss_think(delta, to_ant, dist):
@@ -216,15 +241,56 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 			if dist > BITE_RANGE * size * 1.5:
 				state = State.CHASE
 			elif bite_cd <= 0.0:
+				state = State.BITE_WINDUP
+				bite_windup = BITE_WINDUP_TIME
+				update_bite_warning()
+		State.BITE_WINDUP:
+			face(to_ant)
+			if dist > BITE_RANGE * size * 1.5 or ant_hidden():
+				state = State.CHASE
+				bite_warning.visible = false
+				return
+			bite_windup -= delta
+			if bite_windup <= 0.0:
+				bite_warning.visible = false
 				bite_cd = BITE_INTERVAL
-				ant.take_damage(BITE_DAMAGE * damage_mult)
-				ant.apply_poison(POISON_SECONDS, POISON_DPS)
+				ant.take_damage(BITE_DAMAGE * damage_mult, global_position)
+				if ant.invuln <= 0.0:
+					ant.apply_poison(POISON_SECONDS, POISON_DPS)
+				if not is_boss:
+					state = State.HIT_AND_RUN
+					hit_run_left = HIT_RUN_TIME
+				else:
+					state = State.ATTACK
+			else:
+				update_bite_warning()
+		State.HIT_AND_RUN:
+			hit_run_left -= delta
+			if hit_run_left <= 0.0 or dist >= HIT_RUN_DISTANCE or ant_hidden():
+				state = State.CHASE
+			else:
+				var away := -to_ant + up * to_ant.dot(up)
+				if away.length_squared() < 0.01:
+					away = -forward
+				walk_toward(global_position + away.normalized() * HIT_RUN_DISTANCE, CHASE_SPEED, delta)
 		State.FLEE:
 			flee_time -= delta
 			walk_toward(global_position - to_ant, FLEE_SPEED, delta)
 			if flee_time <= 0.0:
 				state = State.WANDER
 				pick_target()
+
+func update_bite_warning() -> void:
+	bite_warning.position = Vector3(0, 2.2 * size, -0.4 * size)
+	bite_warning.modulate = Color("ff5948") if bite_windup <= BITE_DODGE_CUE else Color("ffd25c")
+	bite_warning.visible = true
+
+func raid_step(delta: float, dist: float) -> bool:
+	var was_fighting := raid_fighting
+	var handled := super(delta, dist)
+	if was_fighting and not raid_fighting and state == State.HIT_AND_RUN:
+		state = State.CHASE
+	return handled
 
 # ---------- Boss moves ----------
 
@@ -318,8 +384,9 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				set_ring(tail_pos, 1.0, false)
 				var off := ant.global_position - tail_pos
 				if Vector2(off.x, off.z).length() < TAIL_RADIUS * moves_k() and off.y < 2.0:
-					ant.take_damage(TAIL_DAMAGE * damage_mult)
-					ant.apply_poison(POISON_SECONDS, POISON_DPS)
+					ant.take_damage(TAIL_DAMAGE * damage_mult, global_position)
+					if ant.invuln <= 0.0:
+						ant.apply_poison(POISON_SECONDS, POISON_DPS)
 				tail_cd = TAIL_GAP
 				state = State.CHASE
 			return true
@@ -341,8 +408,9 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				var off := ant.global_position - global_position
 				var along := Vector2(off.x, off.z).length()
 				if along < SWEEP_RADIUS * moves_k() and off.y < 0.9:
-					ant.take_damage(SWEEP_DAMAGE * damage_mult)
-					ant.apply_poison(POISON_SECONDS, POISON_DPS)
+					ant.take_damage(SWEEP_DAMAGE * damage_mult, global_position)
+					if ant.invuln <= 0.0:
+						ant.apply_poison(POISON_SECONDS, POISON_DPS)
 			if phase_time >= SWEEP_TIME:
 				set_ring(global_position, 1.0, false)
 				state = State.STUN
@@ -440,9 +508,10 @@ func erupt() -> void:
 	trail.clear()   # it comes up with its body stretched out behind it
 	var off := ant.global_position - erupt_point
 	if Vector2(off.x, off.z).length() < ERUPT_RADIUS * moves_k() and off.y < 2.0:
-		ant.take_damage(ERUPT_DAMAGE * damage_mult)
-		ant.knock_up(9.0)
-		ant.apply_poison(POISON_SECONDS, POISON_DPS)
+		ant.take_damage(ERUPT_DAMAGE * damage_mult, global_position)
+		if ant.invuln <= 0.0:
+			ant.knock_up(9.0)
+			ant.apply_poison(POISON_SECONDS, POISON_DPS)
 	phase_time = 0.0
 	if desperate() and chain < 1:
 		chain += 1   # nearly dead: it dives again at once, with a shorter warning
@@ -482,7 +551,8 @@ func animate(delta: float) -> void:
 		walk_phase += delta * (20.0 if state != State.WANDER else 10.0)
 	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
 	last_pos = global_position
-	kit.animate(delta, minf(speed, 14.0) / size)
+	var bite_ready := 0.35 + 0.65 * (1.0 - bite_windup / BITE_WINDUP_TIME) if state == State.BITE_WINDUP else 0.0
+	kit.animate(delta, minf(speed, 14.0) / size, bite_ready)
 	var curl_to := 1.0 if (state == State.COIL or state == State.SWEEP) else 0.0
 	curl = lerpf(curl, curl_to, minf(1.0, 7.0 * delta))
 	var burrowed := state == State.BURROW or state == State.TUNNEL or state == State.RUMBLE
@@ -507,8 +577,13 @@ func animate(delta: float) -> void:
 			(s["node"] as Node3D).position.y = 0.55
 	# The front rears back a little when biting.
 	var rear := 0.0
-	if state == State.ATTACK:
+	if state == State.BITE_WINDUP:
+		rear = 0.35
+	elif state == State.ATTACK:
 		rear = maxf(0.0, 1.0 - absf(bite_cd / BITE_INTERVAL * 2.0 - 1.0)) * 0.25
+	elif not is_boss and state == State.CHASE and bite_cd <= 0.0 and is_instance_valid(ant) and not ant_hidden():
+		var distance := global_position.distance_to(ant.global_position)
+		rear = 0.32 * (1.0 - smoothstep(BITE_RANGE * size, BITE_RANGE * size + 3.0, distance))
 	if state == State.COIL:
 		rear = -0.35   # rears back as it coils
 	body_root.rotation.x = lerpf(body_root.rotation.x, -rear, minf(1.0, 10.0 * delta))

@@ -393,14 +393,6 @@ static func ball(b: Flora.Builder, r: float, pos: Vector3, scale: Vector3, color
 	sm.rings = 4
 	b.add(sm, Transform3D(Basis.from_scale(scale), pos), color)
 
-static func col(body: StaticBody3D, size: Vector3, pos: Vector3, rot: Basis = Basis.IDENTITY) -> void:
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = size
-	cs.shape = bs
-	cs.transform = Transform3D(rot, pos)
-	body.add_child(cs)
-
 # Where a point in the cabin's frame is in the world.
 static func to_world(site: Dictionary, lx: float, lz: float) -> Vector2:
 	var yaw: float = site["yaw"]
@@ -482,8 +474,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 		var gray := rng.randf_range(0.38, 0.55)
 		ball(b, 1.0, pos + Vector3(rng.randf_range(-0.3, 0.3), -0.4, rng.randf_range(-0.3, 0.3)), Vector3(rng.randf_range(1.2, 1.9), rng.randf_range(0.7, 1.1), rng.randf_range(1.0, 1.6)), kc(Color(gray, gray * 0.97, gray * 0.92), K_STONE))
 	box(b, Vector3(W - 0.2, 0.5, D - 0.2), Vector3(0, -0.25, 0), kc(Color(0.38, 0.27, 0.17), K_BOARD_H))
-	col(body, Vector3(W + 2.4, 9.0, D + 2.4), Vector3(0, -4.9, 0))
-	col(body, Vector3(W + 1.0, 1.4, D + 1.0), Vector3(0, -0.7, 0))
 
 	# ---------- Log walls ----------
 	var rows := int(WALL_H)
@@ -514,20 +504,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 				var cseg := (W - 0.6) * 0.5 - DOOR_HALF - 0.3
 				box(b, Vector3(cseg, 0.34, 0.62), Vector3(-(DOOR_HALF + 0.3 + cseg * 0.5), cy, D * 0.5), chink)
 				box(b, Vector3(cseg, 0.34, 0.62), Vector3(DOOR_HALF + 0.3 + cseg * 0.5, cy, D * 0.5), chink)
-	col(body, Vector3(W + 2.0, WALL_H + 1.0, 2.0), Vector3(0, WALL_H * 0.5 + 0.5, -D * 0.5))
-	col(body, Vector3(2.0, WALL_H + 1.0, D + 2.0), Vector3(-W * 0.5, WALL_H * 0.5 + 0.5, 0))
-	col(body, Vector3(2.0, WALL_H + 1.0, D + 2.0), Vector3(W * 0.5, WALL_H * 0.5 + 0.5, 0))
-	var front_seg := (W + 1.6) * 0.5 - DOOR_HALF
-	col(body, Vector3(front_seg, WALL_H + 1.0, 2.0), Vector3(-(DOOR_HALF + front_seg * 0.5), WALL_H * 0.5 + 0.5, D * 0.5))
-	col(body, Vector3(front_seg, WALL_H + 1.0, 2.0), Vector3(DOOR_HALF + front_seg * 0.5, WALL_H * 0.5 + 0.5, D * 0.5))
-	col(body, Vector3(DOOR_HALF * 2.0 + 1.0, WALL_H - DOOR_H + 1.0, 2.0), Vector3(0, (WALL_H + DOOR_H) * 0.5 + 0.5, D * 0.5))
-	# Solid gable ends, built as stacked blocks that follow the triangle, so nothing is hollow up there.
-	for gi2 in 4:
-		var gk := float(gi2)
-		var gw := (W + 0.8) * (1.0 - (gk + 0.5) / 4.0)
-		for gz: float in [-1.0, 1.0]:
-			col(body, Vector3(gw, RISE / 4.0 + 0.2, 1.6), Vector3(0, WALL_H + RISE * (gk + 0.5) / 4.0, gz * D * 0.5))
-
 	# Door frame and an open door.
 	box(b, Vector3(0.55, DOOR_H + 0.4, 0.9), Vector3(-DOOR_HALF - 0.2, (DOOR_H + 0.4) * 0.5, D * 0.5 + 0.15), dark_v)
 	box(b, Vector3(0.55, DOOR_H + 0.4, 0.9), Vector3(DOOR_HALF + 0.2, (DOOR_H + 0.4) * 0.5, D * 0.5 + 0.15), dark_v)
@@ -580,7 +556,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 		# The slates, their rows and the moss on them are drawn by the shader. Painted barge boards on the gable edges.
 		for sz2: float in [-1.0, 1.0]:
 			box_xf(b, Vector3(slab_len + 0.2, 0.95, 0.4), xf * Transform3D(Basis.IDENTITY, Vector3(0, -0.1, sz2 * (slab_w * 0.5))), trim)
-		col(body, Vector3(slab_len, 1.6, slab_w), center + rb * Vector3(0, -0.4, 0), rb)
 	box(b, Vector3(1.3, 0.55, slab_w + 0.2), Vector3(0, yr + 0.55, 0), slate_dark)
 
 	# ---------- Stone chimney ----------
@@ -593,16 +568,12 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 	box(b, Vector3(3.3, 1.2, 3.2), ch_pos + Vector3(0, shoulder + 0.5, 0), fieldstone, Basis(Vector3(0, 0, 1), 0.0))
 	box(b, Vector3(3.0, ch_top - shoulder, 2.9), ch_pos + Vector3(0, shoulder + (ch_top - shoulder) * 0.5, 0), fieldstone)
 	box(b, Vector3(4.1, 0.5, 3.8), ch_pos + Vector3(0, ch_top + 0.3, 0), kc(Color(0.34, 0.33, 0.32), K_STONE))
-	col(body, Vector3(3.4, ch_top + 0.5, 3.2), ch_pos + Vector3(0, (ch_top - 0.5) * 0.5, 0))
 
 	# ---------- Porch ----------
 	box(b, Vector3(9.0, 0.5, 5.0), Vector3(0, -0.25, D * 0.5 + 2.6), kc(Color(0.4, 0.29, 0.18), K_BOARD_H))
 	box(b, Vector3(8.6, 7.0, 4.6), Vector3(0, -4.0, D * 0.5 + 2.6), kc(Color(0.42, 0.4, 0.37), K_MASONRY))
 	box(b, Vector3(5.2, 4.0, 1.5), Vector3(0, -2.6, D * 0.5 + 5.9), kc(Color(0.44, 0.42, 0.39), K_MASONRY))
 	box(b, Vector3(5.2, 0.5, 1.5), Vector3(0, -0.8, D * 0.5 + 5.9), kc(Color(0.42, 0.3, 0.19), K_BOARD_H))
-	col(body, Vector3(9.0, 0.5, 5.0), Vector3(0, -0.25, D * 0.5 + 2.6))
-	col(body, Vector3(8.6, 7.0, 4.6), Vector3(0, -4.0, D * 0.5 + 2.6))
-	col(body, Vector3(5.2, 4.8, 1.5), Vector3(0, -2.9, D * 0.5 + 5.9))
 	for sx3: float in [-1.0, 1.0]:
 		var post := CylinderMesh.new()
 		post.top_radius = 0.3
@@ -613,25 +584,19 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 	box(b, Vector3(8.8, 0.6, 0.7), Vector3(0, 7.2, D * 0.5 + 4.8), kc(Color(0.3, 0.21, 0.13), K_LOG_X))
 	var porch_roof := Basis(Vector3(1, 0, 0), 0.14)
 	box(b, Vector3(10.4, 0.5, 6.6), Vector3(0, 7.9, D * 0.5 + 2.5), slate, porch_roof)
-	col(body, Vector3(10.4, 1.2, 6.6), Vector3(0, 7.6, D * 0.5 + 2.5), porch_roof)
-	for sx4: float in [-1.0, 1.0]:
-		col(body, Vector3(0.8, 7.4, 0.8), Vector3(sx4 * 4.0, 3.7, D * 0.5 + 4.8))
 
 	# ---------- Inside: hearth, table, bed ----------
 	box(b, Vector3(2.6, 4.8, 5.6), Vector3(W * 0.5 - 1.7, 2.4, -4.0), kc(Color(0.47, 0.45, 0.42), K_MASONRY))
 	box(b, Vector3(0.9, 2.6, 3.2), Vector3(W * 0.5 - 3.05, 1.5, -4.0), kc(Color(0.05, 0.04, 0.04), K_PLAIN))
 	box(g, Vector3(0.5, 0.9, 2.2), Vector3(W * 0.5 - 3.0, 0.6, -4.0), Color(1.0, 0.45, 0.12))
-	col(body, Vector3(2.6, 4.8, 5.6), Vector3(W * 0.5 - 1.7, 2.4, -4.0))
 	box(b, Vector3(5.6, 0.4, 3.4), Vector3(-3.0, 3.0, 3.0), plank_h)
 	for lx2: float in [-1.0, 1.0]:
 		for lz2: float in [-1.0, 1.0]:
 			box(b, Vector3(0.45, 2.8, 0.45), Vector3(-3.0 + lx2 * 2.4, 1.4, 3.0 + lz2 * 1.4), dark_v)
-	col(body, Vector3(5.6, 3.0, 3.4), Vector3(-3.0, 1.5, 3.0))
 	box(b, Vector3(7.0, 1.0, 3.8), Vector3(-W * 0.5 + 4.3, 0.5, -D * 0.5 + 2.4), dark_h)
 	box(b, Vector3(6.6, 0.7, 3.4), Vector3(-W * 0.5 + 4.3, 1.35, -D * 0.5 + 2.4), kc(Color(0.8, 0.76, 0.66), K_PLAIN))
 	box(b, Vector3(4.2, 0.8, 3.5), Vector3(-W * 0.5 + 5.6, 1.6, -D * 0.5 + 2.4), kc(Color(0.45, 0.18, 0.13), K_PLAIN))
 	box(b, Vector3(1.6, 0.6, 2.4), Vector3(-W * 0.5 + 1.6, 1.9, -D * 0.5 + 2.4), kc(Color(0.86, 0.82, 0.72), K_PLAIN))
-	col(body, Vector3(7.0, 1.9, 3.8), Vector3(-W * 0.5 + 4.3, 0.95, -D * 0.5 + 2.4))
 	for i in 2:
 		var stool := CylinderMesh.new()
 		stool.top_radius = 0.9
@@ -639,7 +604,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 		stool.height = 1.7
 		stool.radial_segments = 14
 		b.add(stool, Transform3D(Basis.IDENTITY, Vector3(-5.5 + float(i) * 5.5, 0.85, 5.8)), kc(Color(0.42, 0.3, 0.19), K_LOG_Y))
-		col(body, Vector3(1.7, 1.7, 1.7), Vector3(-5.5 + float(i) * 5.5, 0.85, 5.8))
 
 	# ---------- Outside: woodpile and a path of stepping stones ----------
 	var pile_x := -W * 0.5 - 3.6
@@ -648,7 +612,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 		var n := 5 - (row % 2)
 		for k in n:
 			log_z(b, 3.8, Vector3(pile_x + (float(k) - float(n - 1) * 0.5) * 0.95, 0.4 + float(row) * 0.8, 4.0), wood(rng, Color(0.48, 0.34, 0.21)))
-	col(body, Vector3(5.2, 3.8, 4.4), Vector3(pile_x, 1.2, 4.0))
 	for i in 9:
 		var lz3 := D * 0.5 + 8.5 + float(i) * 2.6
 		var lx3 := rng.randf_range(-0.9, 0.9) + sin(float(i) * 0.7) * 1.2
@@ -661,7 +624,6 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 		stone.radial_segments = 7
 		var sg := rng.randf_range(0.42, 0.55)
 		b.add(stone, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(lx3, gh - gy + 0.05, lz3)), kc(Color(sg, sg * 0.98, sg * 0.92), K_STONE))
-		col(body, Vector3(2.0, 1.2, 2.0), Vector3(lx3, gh - gy + 0.05, lz3))
 
 	# ---------- Build the meshes ----------
 	var mi := MeshInstance3D.new()
@@ -669,6 +631,13 @@ static func make(body: StaticBody3D, site: Dictionary, gy: float, rng: RandomNum
 	mi.material_override = surface_material()
 	mi.set_meta("fade", true)
 	body.add_child(mi)
+
+	# Keep openings and small climbable details aligned with the visible wood and stone.
+	var collision := CollisionShape3D.new()
+	var shape := mi.mesh.create_trimesh_shape()
+	shape.backface_collision = true
+	collision.shape = shape
+	body.add_child(collision)
 
 	var gi := MeshInstance3D.new()
 	gi.mesh = g.build()

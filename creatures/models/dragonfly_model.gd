@@ -49,6 +49,9 @@ const DARK := Color(0.07, 0.08, 0.07)
 var wings: Array = []         # each: {"node": Node3D, "side": float}
 var shell_mat: StandardMaterial3D
 var eye_mat: StandardMaterial3D
+static var wing_shader: Shader
+static var wing_mats := {}    # hind wing or not -> the shared wing material
+static var wing_meshes := {}  # "side:hind" -> the shared wing mesh, so a new dragonfly builds none
 
 func _ready() -> void:
 	BugParts.begin("dragonfly")
@@ -161,20 +164,26 @@ static func wing_mesh(side: float, span: float, chord_base: float, chord_mid: fl
 	return st.commit()
 
 func build_wings() -> void:
-	var sh := Shader.new()
-	sh.code = WING_SHADER
+	if wing_shader == null:
+		wing_shader = Shader.new()
+		wing_shader.code = WING_SHADER
 	for hind in [false, true]:
-		var mat := ShaderMaterial.new()
-		mat.shader = sh
-		mat.set_shader_parameter("amber", 0.35 if hind else 0.15)
+		if not wing_mats.has(hind):
+			var shared := ShaderMaterial.new()
+			shared.shader = wing_shader
+			shared.set_shader_parameter("amber", 0.35 if hind else 0.15)
+			wing_mats[hind] = shared
+		var mat: ShaderMaterial = wing_mats[hind]
 		for side in [-1.0, 1.0]:
 			var pivot := Node3D.new()
 			pivot.position = Vector3(side * 0.28, 0.42, -0.6 if not hind else 0.05)
 			add_child(pivot)
-			var span := 3.3 if not hind else 3.2
-			var mesh := wing_mesh(side, span, 0.6 if not hind else 1.05, 0.75 if not hind else 0.82, 0.15)
+			var key := "%d:%s" % [int(side), str(hind)]
+			if not wing_meshes.has(key):
+				var span := 3.3 if not hind else 3.2
+				wing_meshes[key] = wing_mesh(side, span, 0.6 if not hind else 1.05, 0.75 if not hind else 0.82, 0.15)
 			var w := MeshInstance3D.new()
-			w.mesh = mesh
+			w.mesh = wing_meshes[key]
 			w.material_override = mat
 			w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			pivot.add_child(w)

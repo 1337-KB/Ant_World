@@ -65,11 +65,15 @@ func die() -> void:
 
 func _physics_process(delta: float) -> void:
 	if dead:
+		sim_skip = false
 		death_time += delta
 		stick_to_ground(delta)
 		if DeathAnim.step(self, death_time):
 			queue_free()
 		return
+	delta = sim_delta(delta)
+	if delta <= 0.0:
+		return   # far from you: it moves on a later physics step (creature.gd sim_delta)
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
 		return   # the ground here is not built yet, so wait
 	if shelter_step(delta):
@@ -98,13 +102,13 @@ func _physics_process(delta: float) -> void:
 	apply_pain()
 	if uses_trail:
 		update_trail()
-	animate(delta)
+	animate_visuals(delta)
 
 # Walk into a silk trap and you get stuck for a few seconds.
 func check_webs() -> void:
 	if stuck_time > 0.0 or web_immunity > 0.0:
 		return
-	for t in Registry.of("traps"):
+	for t in Registry.nearby("traps", global_position, Placeable.TRAP_RADIUS):
 		var web := t as Placeable
 		var off := web.global_position - global_position
 		if Vector2(off.x, off.z).length() < Placeable.TRAP_RADIUS and absf(off.y) < 2.0:
@@ -170,13 +174,13 @@ func walk_toward(goal: Vector3, speed: float, delta: float) -> void:
 		go = chosen
 	var stride := cur_speed * delta
 	var to := global_position + go * stride
-	if not ghost and not room_at(to):
+	if not ghost and not room_along(to):
 		# The step would put its body into the earth (the side of a tunnel, a steep bank in a mound).
 		# It slides along instead: up the slope, or angled off the wall, whichever is clearest.
 		var best := Vector3.INF
 		var best_d := INF
 		for cand: Vector3 in [to + up * stride, global_position + go.rotated(up, 0.7) * stride, global_position + go.rotated(up, -0.7) * stride, global_position + go.rotated(up, 1.3) * stride, global_position + go.rotated(up, -1.3) * stride]:
-			if room_at(cand):
+			if room_along(cand):
 				var dd := body_depth(cand)
 				if dd < best_d:
 					best_d = dd
@@ -258,9 +262,10 @@ func stick_to_ground(delta: float) -> void:
 		return
 	var found := false
 	var inside := false
+	var fall_distance := (fall_speed + 20.0 * delta) * delta
 	for lift in [1.2, 0.5]:
 		var from: Vector3 = global_position + Vector3.UP * float(lift)
-		var hit := cast(from, global_position + Vector3.DOWN * 3.0)
+		var hit := cast(from, global_position + Vector3.DOWN * maxf(3.0, fall_distance))
 		if hit.is_empty():
 			continue
 		if body_depth(hit["position"]) > IN_EARTH:
@@ -281,7 +286,11 @@ func stick_to_ground(delta: float) -> void:
 			global_position.y += 7.0 * delta   # scramble up out of the ground (a steep bank it is climbing)
 		else:
 			fall_speed += 20.0 * delta
-			global_position.y -= fall_speed * delta
+			var to := global_position + Vector3.DOWN * fall_speed * delta
+			if room_along(to):
+				global_position = to
+			else:
+				fall_speed = 0.0   # solid voxel terrain is still a floor while its collider is rebuilt
 			if global_position.y < -20.0:
 				global_position = home + Vector3(0, 5, 0)
 				fall_speed = 0.0

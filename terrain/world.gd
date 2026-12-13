@@ -3,6 +3,7 @@ extends RefCounted
 
 # Nothing below this height can be dug or smoothed, so the world has a floor.
 const BEDROCK_Y := -77
+const LEVEL_HALF_HEIGHT := 1.75
 
 # Ground was taken away somewhere in this box (by digging, a raid tunnel or smoothing). Moulded mud listens, so a
 # sculpture whose ground was dug out from under it can fall.
@@ -224,6 +225,175 @@ func paint_sphere(center: Vector3, radius: float, id: int) -> Array[Vector3i]:
 
 func dig_sphere(center: Vector3, radius: float) -> Array[Vector3i]:
 	return dig_capsule(center, center, radius)
+
+# The chamber floor is at center.y; axis points from the entrance into the room.
+func dig_chamber(center: Vector3, axis: Vector3, width: float, depth: float, height: float, rectangular: bool) -> Array[Vector3i]:
+	var forward := Vector3(axis.x, 0, axis.z).normalized()
+	var right := Vector3.UP.cross(forward)
+	var ex := absf(right.x) * width + absf(forward.x) * depth + 2.0
+	var ez := absf(right.z) * width + absf(forward.z) * depth + 2.0
+	var lo := Vector3i(floori(center.x - ex), floori(center.y - 1.0), floori(center.z - ez))
+	var hi := Vector3i(ceili(center.x + ex), ceili(center.y + height + 1.0), ceili(center.z + ez))
+	var changed := false
+	last_removed = 0.0
+	var empty: Array[Vector3i] = []
+	if forward == Vector3.ZERO or width <= 0.0 or depth <= 0.0 or height <= 0.0 or lo.y < BEDROCK_Y:
+		return empty
+	var first := world_to_chunk(lo.x, lo.y, lo.z)
+	var last := world_to_chunk(hi.x, hi.y, hi.z)
+	for cx in range(first.x, last.x + 1):
+		for cy in range(first.y, last.y + 1):
+			for cz in range(first.z, last.z + 1):
+				if is_pending(Vector3i(cx, cy, cz)):
+					return empty
+	for x in range(lo.x, hi.x + 1):
+		for z in range(lo.z, hi.z + 1):
+			var offset := Vector3(x - center.x, 0, z - center.z)
+			var side := absf(offset.dot(right))
+			var along := absf(offset.dot(forward))
+			if side > width + 1.0 or along > depth + 1.0:
+				continue
+			for y in range(maxi(lo.y, BEDROCK_Y), hi.y + 1):
+				var dy := float(y) - center.y
+				var distance: float
+				if rectangular:
+					distance = maxf(maxf(side - width, along - depth), maxf(-dy, dy - height))
+				else:
+					var q := Vector3(side / width, dy / height, along / depth)
+					distance = maxf(-dy, (q.length() - 1.0) * minf(minf(width, depth), height))
+				if distance > 1.0:
+					continue
+				var old := get_density(x, y, z)
+				var value := maxf(minf(old, distance), -1.0)
+				if value < old:
+					var chunk := get_or_create_chunk(world_to_chunk(x, y, z))
+					var local := world_to_local(x, y, z)
+					chunk.set_density(local.x, local.y, local.z, value)
+					last_removed += clampf(old * 0.5 + 0.5, 0.0, 1.0) - clampf(value * 0.5 + 0.5, 0.0, 1.0)
+					changed = true
+	if not changed:
+		return empty
+	carved.emit(Vector3(lo), Vector3(hi))
+	return _chunks_touching(lo, hi)
+
+# Plan a shallow horizontal floor edit before spending resources. The outer sample ring blends
+# into the existing terrain; the center uses the same plane density at every x/z.
+func plan_floor_level(center: Vector3, radius: float) -> Dictionary:
+	var pad := ceili(radius)
+	var lo := Vector3i(floori(center.x) - pad, floori(center.y - 2.0), floori(center.z) - pad)
+	var hi := Vector3i(ceili(center.x) + pad, ceili(center.y + 2.0), ceili(center.z) + pad)
+	var edits := {}
+	var added := 0.0
+	var removed := 0.0
+	var floors := 0
+	for x in range(lo.x, hi.x + 1):
+		for z in range(lo.z, hi.z + 1):
+			var distance := Vector2(float(x) - center.x, float(z) - center.z).length()
+			var weight := smoothstep(0.0, 1.0, clampf(radius - distance, 0.0, 1.0))
+			if weight <= 0.0:
+				continue
+			var top := Vector3(x, center.y + LEVEL_HALF_HEIGHT, z)
+			while top.y > center.y + 0.25 and sample_density(top) > 0.0:
+				top.y -= 0.1
+			if top.y <= center.y + 0.25:
+				continue
+			var surface = raycast(top, Vector3.DOWN, top.y - (center.y - LEVEL_HALF_HEIGHT), 0.1)
+			if surface == null:
+				continue
+			floors += 1
+			for y in range(lo.y, hi.y + 1):
+				if y < BEDROCK_Y or float(y) > top.y or absf(float(y) - center.y) > LEVEL_HALF_HEIGHT or is_pending(world_to_chunk(x, y, z)):
+					continue
+				var old := get_density(x, y, z)
+				var target := clampf(center.y - float(y), -1.0, 1.0)
+				var value := lerpf(old, target, weight)
+				if absf(value - old) < 0.0001:
+					continue
+				var change := clampf(value * 0.5 + 0.5, 0.0, 1.0) - clampf(old * 0.5 + 0.5, 0.0, 1.0)
+				if change > 0.0:
+					added += change
+				else:
+					removed -= change
+				var material := get_material(x, y, z)
+				if old <= 0.0 and value > 0.0:
+					material = Blocks.DIRT
+				edits[Vector3i(x, y, z)] = [value, material]
+	return {"edits": edits, "added": added, "removed": removed, "lo": lo, "hi": hi, "floors": floors}
+
+func plan_wall_level(center: Vector3, radius: float, normal: Vector3) -> Dictionary:
+	# Traverse voxel columns along the dominant normal axis, including for diagonal walls.
+	var along_x := absf(normal.x) >= absf(normal.z)
+	var major := normal.x if along_x else normal.z
+	var minor := normal.z if along_x else normal.x
+	var tangent := Vector3(-normal.z, 0.0, normal.x)
+	var pad := ceili(radius + LEVEL_HALF_HEIGHT) + 1
+	var lo := Vector3i(floori(center.x) - pad, floori(center.y) - pad, floori(center.z) - pad)
+	var hi := Vector3i(ceili(center.x) + pad, ceili(center.y) + pad, ceili(center.z) + pad)
+	var edits := {}
+	var added := 0.0
+	var removed := 0.0
+	var surfaces := 0
+	var minor_center := center.z if along_x else center.x
+	var major_center := center.x if along_x else center.z
+	var minor_lo := lo.z if along_x else lo.x
+	var minor_hi := hi.z if along_x else hi.x
+	for y in range(lo.y, hi.y + 1):
+		if y < BEDROCK_Y:
+			continue
+		for side in range(minor_lo, minor_hi + 1):
+			var on_plane := major_center - minor * (side - minor_center) / major
+			var plane_point := Vector3(on_plane, y, side) if along_x else Vector3(side, y, on_plane)
+			var offset := plane_point - center
+			var distance := Vector2(offset.dot(tangent), offset.y).length()
+			var weight := smoothstep(0.0, 1.0, clampf(radius - distance, 0.0, 1.0))
+			if weight <= 0.0:
+				continue
+			var air_distance := LEVEL_HALF_HEIGHT
+			while air_distance > 0.25 and sample_density(plane_point + normal * air_distance) > 0.0:
+				air_distance -= 0.1
+			if air_distance <= 0.25:
+				continue
+			var surface = raycast(plane_point + normal * air_distance, -normal, air_distance + LEVEL_HALF_HEIGHT, 0.1)
+			if surface == null:
+				continue
+			surfaces += 1
+			var span := LEVEL_HALF_HEIGHT / absf(major)
+			for axis in range(floori(on_plane - span), ceili(on_plane + span) + 1):
+				var pos := Vector3i(axis, y, side) if along_x else Vector3i(side, y, axis)
+				var signed_distance := (Vector3(pos) - center).dot(normal)
+				if absf(signed_distance) > LEVEL_HALF_HEIGHT or signed_distance > air_distance or is_pending(world_to_chunk(pos.x, pos.y, pos.z)):
+					continue
+				var old := get_density(pos.x, pos.y, pos.z)
+				var target := clampf(-signed_distance, -1.0, 1.0)
+				var value := lerpf(old, target, weight)
+				if absf(value - old) < 0.0001:
+					continue
+				var change := clampf(value * 0.5 + 0.5, 0.0, 1.0) - clampf(old * 0.5 + 0.5, 0.0, 1.0)
+				if change > 0.0:
+					added += change
+				else:
+					removed -= change
+				var material := get_material(pos.x, pos.y, pos.z)
+				if old <= 0.0 and value > 0.0:
+					material = Blocks.DIRT
+				edits[pos] = [value, material]
+	return {"edits": edits, "added": added, "removed": removed, "lo": lo, "hi": hi, "floors": surfaces}
+
+func apply_floor_level(plan: Dictionary) -> Array[Vector3i]:
+	var edits: Dictionary = plan["edits"]
+	last_added = float(plan["added"])
+	last_removed = float(plan["removed"])
+	if edits.is_empty():
+		var empty: Array[Vector3i] = []
+		return empty
+	for p: Vector3i in edits:
+		var edit: Array = edits[p]
+		set_voxel(p.x, p.y, p.z, float(edit[0]), int(edit[1]))
+	var lo: Vector3i = plan["lo"]
+	var hi: Vector3i = plan["hi"]
+	if last_removed > 0.0:
+		carved.emit(Vector3(lo), Vector3(hi))
+	return _chunks_touching(lo, hi)
 
 # Blur the density field around a point. Rough surfaces get rounder.
 func smooth_sphere(center: Vector3, radius: float, strength: float = 0.5) -> Array[Vector3i]:

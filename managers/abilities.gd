@@ -2,7 +2,7 @@ class_name Abilities
 extends RefCounted
 
 # Everything the ant can DO besides digging and building: spraying acid (hold G), choosing a class
-# at your queen (E), the soldier's rocks (Y to make, V to throw), lighting fires (H) and putting
+# at your queen (E), ammo (Y to make, V to throw, Shift+V to switch), lighting fires (H) and putting
 # them out with water (hold J), and how fire spreads. main.gd calls handle_spray(), handle_fire()
 # and update_class_menu() every frame and forwards the key presses.
 
@@ -20,12 +20,15 @@ var douse_fx: LiquidStream     # the water spray
 var fire_cd := 0.0
 var splash_t := 0.0
 var douse_splash_t := 0.0
+var acid_recovery_wait := 0.0
 
 func setup(main: Main) -> void:
 	m = main
 
 const ACID_SPEED := 15.0      # launch speed of the acid jet (the soldier's is faster, so it reaches further)
 const ACID_FALL := 4.0        # how much it drops over its flight
+const ACID_EMPTY_RECOVERY := 0.75
+const ACID_RESTART := 20.0
 const WATER_SPEED := 14.0
 const WATER_FALL := 7.0       # water arcs down more
 
@@ -53,9 +56,8 @@ func stream_end(origin: Vector3, aim: Vector3, reach: float) -> Vector3:
 func handle_spray(delta: float) -> void:
 	var want := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not m.ant.controls_locked \
 			and not m.building.build_mode and not m.ant.umbrella_open and Settings.held(KEY_G)
-	if m.ant.acid_locked and m.ant.acid >= 20.0:
-		m.ant.acid_locked = false
-	var spraying := want and m.ant.acid > 0.0 and not m.ant.acid_locked
+	var spray_time := use_acid(delta, want)
+	var spraying := spray_time > 0.0
 	var cam := m.ant.camera
 	var aim := -cam.global_transform.basis.z
 	var origin := jet_origin()
@@ -71,13 +73,7 @@ func handle_spray(delta: float) -> void:
 			Effects.wet_spot(m, spray.scatter(end, origin), true, spray.hit_normal)
 
 	if not spraying:
-		m.ant.acid = minf(m.ant.acid_max, m.ant.acid + Main.ACID_REGEN * delta)
 		return
-
-	m.ant.acid = maxf(0.0, m.ant.acid - Main.ACID_DRAIN * delta)
-	if m.ant.acid <= 0.0:
-		m.ant.acid_locked = true
-		m.show_message("Out of acid.")
 
 	var spray_reach := Main.SPRAY_RANGE * m.ant.stat("spray_range")
 	var cone_cos := minf(0.96, 0.88 + 0.04 * (m.ant.stat("spray_range") - 1.0))
@@ -94,7 +90,29 @@ func handle_spray(delta: float) -> void:
 		var off_axis := (to_c - aim * along).length()
 		if off_axis < along * cone_tan + cr.hit_radius:
 			cr.acid_hit_ms = Time.get_ticks_msec()   # an acid kill, if it dies now (upgrades.gd)
-			cr.take_damage(Main.SPRAY_DPS * m.ant.stat("spray_dmg") * delta)
+			m.ant.damage_creature(cr, Main.SPRAY_DPS * m.ant.stat("spray_dmg") * spray_time)
+
+func use_acid(delta: float, want: bool) -> float:
+	if m.ant.acid_locked and m.ant.acid >= ACID_RESTART:
+		m.ant.acid_locked = false
+	if want and m.ant.acid > 0.0 and not m.ant.acid_locked:
+		var emptied := m.ant.acid <= Main.ACID_DRAIN * delta
+		var spray_time := minf(delta, m.ant.acid / Main.ACID_DRAIN)
+		m.ant.acid = maxf(0.0, m.ant.acid - Main.ACID_DRAIN * spray_time)
+		if emptied:
+			m.ant.acid = 0.0
+			m.ant.acid_locked = true
+			acid_recovery_wait = ACID_EMPTY_RECOVERY
+			m.show_message("Out of acid. Let it recover.")
+			recover_acid(delta - spray_time)
+		return spray_time
+	recover_acid(delta)
+	return 0.0
+
+func recover_acid(delta: float) -> void:
+	var waiting := minf(delta, acid_recovery_wait)
+	acid_recovery_wait -= waiting
+	m.ant.acid = minf(m.ant.acid_max, m.ant.acid + Main.ACID_REGEN * (delta - waiting))
 
 # ---------- Ant classes ----------
 # Press E next to your queen to pick a class. Worker: fast, carries a lot. Soldier: tough,
@@ -143,8 +161,8 @@ func build_class_menu() -> void:
 	title.add_theme_font_size_override("font_size", 20)
 	box.add_child(title)
 	var descs := [
-		"WORKER  [1]\nQuickest ant. Carries a lot of every resource and picks things up from further away. Average acid spray.",
-		"SOLDIER  [2]\nTougher, with a longer health bar and a powerful long acid spray. Carries soil, water and a small pack (30 sugar, 30 fiber, 10 pebbles, 10 silk, 10 resin): enough to make a queen, a campfire or a leaf umbrella, and to light fires. Press Y to turn soil into rocks, V to throw them.",
+		"WORKER  [1]\nQuickest ant. Carries a lot of every resource and picks things up from further away. Average acid spray. Holds 2 acid bombs. Shift+V switches ammo, Y crafts, V throws.",
+		"SOLDIER  [2]\nTougher, with a longer health bar and a powerful long acid spray. Carries soil, water and a small pack (30 sugar, 30 fiber, 10 pebbles, 10 silk, 10 resin). Holds 4 acid bombs. Shift+V switches rocks/bombs, Y crafts, V throws.",
 	]
 	class_buttons.clear()
 	for i in 2:
@@ -165,7 +183,7 @@ func build_class_menu() -> void:
 		box.add_child(b)
 		class_buttons.append(b)
 	var hint := Label.new()
-	hint.text = "Anything your new class cannot carry is dropped next to you. Press E or Esc to close."
+	hint.text = "Extra resources are dropped. Excess bombs return acid up to your tank limit. Press E or Esc to close."
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size = Vector2(540, 0)
 	hint.add_theme_font_size_override("font_size", 13)
@@ -180,6 +198,7 @@ func refresh_class_menu() -> void:
 func choose_role(i: int) -> void:
 	if i == m.ant.role:
 		return
+	var bombs_before := m.ant.acid_bombs
 	var overflow := m.ant.set_role(i)
 	var dropped := 0
 	for k in overflow:
@@ -197,6 +216,8 @@ func choose_role(i: int) -> void:
 	var msg := "You are now a %s ant." % Ant.ROLE_NAMES[i]
 	if dropped > 0:
 		msg += " You dropped %d items you cannot carry." % dropped
+	if bombs_before > m.ant.acid_bombs:
+		msg += " Excess bombs returned acid to your tank (up to its limit)."
 	m.show_message(msg)
 	close_class_menu()
 
@@ -205,6 +226,54 @@ func apply_spray_role() -> void:
 	var reach: float = m.ant.stat("spray_range")
 	# The drops fly as far as the spray's real reach, so what you see is what hurts.
 	spray.set_power(ACID_SPEED * (1.0 + 0.45 * (reach - 1.0)), ACID_FALL, Main.SPRAY_RANGE * reach)
+
+func toggle_ammo() -> void:
+	if m.building.build_mode or m.ant.controls_locked:
+		return
+	m.ant.selected_ammo = Ant.Ammo.ACID_BOMB if m.ant.selected_ammo == Ant.Ammo.ROCK else Ant.Ammo.ROCK
+
+func craft_ammo() -> void:
+	if m.ant.selected_ammo == Ant.Ammo.ROCK:
+		convert_soil_to_rock()
+		return
+	if m.building.build_mode or m.ant.controls_locked:
+		return
+	var count := mini(2, m.ant.acid_bomb_cap() - m.ant.acid_bombs)
+	if count <= 0:
+		m.show_message("You cannot carry more acid bombs (%d max)." % m.ant.acid_bomb_cap())
+		return
+	var cost := count * Ant.ACID_PER_BOMB
+	if m.ant.acid < cost:
+		m.show_message("You need %.1f acid to make %d acid bomb(s)." % [cost, count])
+		return
+	m.ant.acid -= cost
+	m.ant.acid_bombs += count
+	if m.ant.acid <= 0.0:
+		m.ant.acid_locked = true
+		acid_recovery_wait = ACID_EMPTY_RECOVERY
+	m.show_message("Made %d acid bomb(s)." % count)
+
+func throw_ammo() -> void:
+	if m.ant.selected_ammo == Ant.Ammo.ROCK:
+		throw_rock()
+		return
+	if m.ant.umbrella_open:
+		m.show_message("Fold your umbrella away first.")
+		return
+	if m.building.build_mode or m.ant.controls_locked or rock_cd > 0.0:
+		return
+	if m.ant.acid_bombs <= 0:
+		m.show_message("No acid bombs. Press Y to craft them from acid.")
+		return
+	m.ant.acid_bombs -= 1
+	rock_cd = Main.ROCK_COOLDOWN
+	var aim := -m.ant.camera.global_transform.basis.z
+	var bomb := AcidBomb.new()
+	bomb.world = m.world
+	bomb.thrower = m.ant
+	bomb.velocity = (aim + Vector3(0, 0.12, 0)).normalized() * Main.ROCK_SPEED
+	m.add_child(bomb)
+	bomb.global_position = m.ant.global_position + m.ant.basis.y * 0.9 + aim * 1.2
 
 func convert_soil_to_rock() -> void:
 	if m.building.build_mode or m.ant.controls_locked:
@@ -234,6 +303,7 @@ func throw_rock() -> void:
 	var aim := -m.ant.camera.global_transform.basis.z
 	var rock := RockShot.new()
 	rock.world = m.world
+	rock.thrower = m.ant
 	rock.damage = Main.ROCK_DAMAGE
 	rock.velocity = (aim + Vector3(0, 0.12, 0)).normalized() * Main.ROCK_SPEED
 	m.add_child(rock)
@@ -363,12 +433,19 @@ func finish_line() -> void:
 		m.show_message("A line that long needs %d resin." % cost)
 		return
 	var lit := 0
+	var ground_problem := ""
 	for p in pts:
+		var problem := fire_ground_problem(p)
+		if problem != "":
+			ground_problem = problem
+			continue
 		if spawn_fire(p, LINE_FUEL):
 			lit += 1
 	if lit > 0:
 		m.ant.inventory["resin"] = int(m.ant.inventory["resin"]) - cost
 		m.show_message("A line of fire, %d units long (%d resin). Creatures will not cross it." % [roundi(length), cost])
+	elif ground_problem != "":
+		m.show_message(ground_problem)
 
 func light_fire() -> void:
 	if m.ant.umbrella_open:
@@ -383,17 +460,28 @@ func light_fire() -> void:
 		m.show_message("Aim at the ground to light a fire.")
 		return
 	var pos: Vector3 = (hit as Vector3) + Vector3(0, 0.15, 0)
+	var problem := fire_ground_problem(pos)
+	if problem != "":
+		m.show_message(problem)
+		return
 	if spawn_fire(pos, 7.0):
 		m.ant.inventory["resin"] = int(m.ant.inventory["resin"]) - 1
 		m.show_message("Fire lit. Hold J to put it out with water.")
+
+func fire_ground_problem(pos: Vector3) -> String:
+	if m.terrain.biome_at(pos.x, pos.z) == Main.SWAMP:
+		return "The swamp floor is too wet to light a fire."
+	if m.water.water_surface_at(pos + Vector3(0, 0.3, 0)) > -1.0e8:
+		return "You cannot light a fire in water."
+	return ""
 
 # Returns true if a fire was started. start_fuel is how many seconds it burns on bare ground;
 # grass and flowers around it feed it for longer.
 func spawn_fire(pos: Vector3, start_fuel: float = 3.0) -> bool:
 	if Registry.of("fires").size() >= FIRE_CAP:
 		return false
-	if m.water.water_surface_at(pos + Vector3(0, 0.3, 0)) > -1.0e8:
-		return false   # nothing burns in water
+	if fire_ground_problem(pos) != "":
+		return false
 	for f in Registry.of("fires"):
 		if is_instance_valid(f) and (f as Node3D).global_position.distance_to(pos) < 1.2:
 			return false

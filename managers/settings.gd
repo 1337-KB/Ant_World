@@ -19,16 +19,17 @@ const ACTIONS := [
 	["right", "Walk right", KEY_D], ["jump", "Jump, swim up", KEY_SPACE], ["sprint", "Sprint", KEY_SHIFT],
 	["dash", "Dash, dive", KEY_CTRL], ["use", "Open, use", KEY_E], ["drink", "Drink", KEY_F],
 	["acid", "Acid spray", KEY_G], ["fire", "Light fire", KEY_H], ["douse", "Douse", KEY_J],
+	["craft_ammo", "Craft selected ammo", KEY_Y], ["throw_ammo", "Throw ammo (Shift: switch)", KEY_V],
 	["eat", "Eat sugar", KEY_T], ["feed", "Feed queen", KEY_Q], ["fill", "Fill (hold)", KEY_X],
 	["rotate", "Rotate item", KEY_R], ["craft", "Craft", KEY_C], ["build", "Build", KEY_B],
-	["ring", "Hotbar ring", KEY_ALT], ["map", "Map", KEY_M],
+	["ring", "Wheel (hotbar, paint)", KEY_ALT], ["map", "Map", KEY_M],
 	["tracker", "Termite tracker", KEY_U], ["trail", "Scent trail", KEY_L], ["seed", "Choose seed", KEY_COMMA],
 	["save", "Save", KEY_F5], ["help", "Key list", KEY_F1],
 ]
 
 const DEFAULTS := {
 	"quality": 1, "draw_distance": 0.75, "render_scale": 0.6, "fov": 0.43,
-	"dust": true, "fullscreen": false, "vsync": true,
+	"dust": true, "grass_shadows": true, "fullscreen": false, "vsync": true,
 	"vol_master": 0.8, "vol_ambience": 0.8, "vol_effects": 0.8,
 	"mouse_speed": 0.45, "invert_y": false,
 	"hints": true, "help_line": true,
@@ -179,6 +180,8 @@ func apply(key: String) -> void:
 		"dust":
 			if m.gfx.motes != null:
 				m.gfx.motes.visible = bool(v) and m.gfx.quality >= 1
+		"grass_shadows":
+			m.hill_grass.set_shadows(bool(v))
 		"fullscreen":
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if bool(v) else DisplayServer.WINDOW_MODE_WINDOWED)
 		"vsync":

@@ -9,9 +9,13 @@ extends CanvasLayer
 const WIDTH := 600.0
 const HEIGHT := 54.0
 const SPAN := PI   # the strip shows 90 degrees either side of where you face
+# The strip's shade, with no border: deepest in the middle, behind where you face, and lighter toward its two ends.
+const SHADE_MIDDLE := Color(0.02, 0.02, 0.02, 0.72)
+const SHADE_ENDS := Color(0.12, 0.12, 0.12, 0.14)
 
 var m: Main
 var strip: Control
+var shade: GradientTexture1D
 var depth_ui: Control     # the depth gauge on the left, shown only when you are underground
 var pitch_ui: Control     # the up/down indicator beside the crosshair, shown only when you are underground
 var depth := 0.0          # how far below the surface you are
@@ -24,6 +28,7 @@ const GAUGE_H := 190.0
 func setup(main: Main) -> void:
 	m = main
 	layer = 4
+	shade = shade_texture()
 	strip = Control.new()
 	strip.anchor_left = 0.5
 	strip.anchor_right = 0.5
@@ -157,10 +162,26 @@ func heading() -> float:
 func x_for(rel: float) -> float:
 	return WIDTH * 0.5 + rel / SPAN * WIDTH
 
+# The strip's shade from end to end: light at the ends, deepening smoothly to the middle.
+static func shade_texture() -> GradientTexture1D:
+	var offsets := PackedFloat32Array()
+	var colors := PackedColorArray()
+	for i in 17:
+		var u := float(i) / 16.0
+		offsets.append(u)
+		colors.append(SHADE_ENDS.lerp(SHADE_MIDDLE, 0.5 - 0.5 * cos(TAU * u)))
+	var g := Gradient.new()
+	g.offsets = offsets
+	g.colors = colors
+	g.interpolation_mode = Gradient.GRADIENT_INTERPOLATE_CUBIC
+	var tex := GradientTexture1D.new()
+	tex.gradient = g
+	tex.width = int(WIDTH)
+	return tex
+
 func _draw_strip() -> void:
 	var font := ThemeDB.fallback_font
-	strip.draw_rect(Rect2(0, 0, WIDTH, HEIGHT), Color(0.05, 0.05, 0.05, 0.6))
-	strip.draw_rect(Rect2(0, 0, WIDTH, HEIGHT), Color(0.8, 0.65, 0.35, 0.8), false, 2.0)
+	strip.draw_texture_rect(shade, Rect2(0, 0, WIDTH, HEIGHT), false)
 	var h := heading()
 
 	# Tick marks every 15 degrees, with the compass points labelled.
@@ -172,9 +193,13 @@ func _draw_strip() -> void:
 		var x := x_for(rel)
 		if names.has(deg):
 			var big := deg % 90 == 0
+			var fs := 22 if big else 16
+			var col := Color(1.0, 0.85, 0.4) if deg == 0 else Color(1, 1, 1, 0.95 if big else 0.7)
 			strip.draw_line(Vector2(x, 0), Vector2(x, 10), Color(1, 1, 1, 0.9), 2.0)
-			strip.draw_string(font, Vector2(x - 20, 29), names[deg], HORIZONTAL_ALIGNMENT_CENTER, 40.0,
-					22 if big else 16, Color(1.0, 0.85, 0.4) if deg == 0 else Color(1, 1, 1, 0.95 if big else 0.7))
+			# A soft dark edge, so the letters still read toward the ends, where the shade is light.
+			strip.draw_string_outline(font, Vector2(x - 20, 29), names[deg], HORIZONTAL_ALIGNMENT_CENTER, 40.0, fs, 4,
+					Color(0, 0, 0, 0.45 * col.a))
+			strip.draw_string(font, Vector2(x - 20, 29), names[deg], HORIZONTAL_ALIGNMENT_CENTER, 40.0, fs, col)
 		else:
 			strip.draw_line(Vector2(x, 0), Vector2(x, 6), Color(1, 1, 1, 0.45), 1.0)
 

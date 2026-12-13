@@ -17,8 +17,8 @@ const CLEAR := 60.0            # nothing round the spawn, this far out
 # Which features suit each biome, with weights.
 const KINDS := {
 	Main.FOREST: {"boulders": 1.0, "trunk": 1.2, "ring": 0.9, "hollow": 1.0, "snags": 0.5},
-	Main.SWAMP: {"trunk": 1.0, "hollow": 1.4, "snags": 1.0, "ring": 0.4},
-	Main.HIGHLANDS: {"boulders": 2.0, "trunk": 0.6, "snags": 0.6, "ring": 0.4},
+	Main.SWAMP: {"hollow": 1.4, "snags": 1.0, "ring": 0.4},
+	Main.HIGHLANDS: {"boulders": 2.0, "snags": 0.6, "ring": 0.4},
 	Main.TUNDRA: {"boulders": 2.0, "snags": 1.0},
 	Main.PLAINS: {"boulders": 0.8, "ring": 1.2},
 	Main.SAVANNA: {"boulders": 1.5, "snags": 0.6},
@@ -91,7 +91,7 @@ static func boulder_field(c: Content, job: Dictionary, x: float, z: float, rng: 
 		flora(c, job, species, x + cos(a) * d, z + sin(a) * d, rng)
 
 static func fallen_trunk(c: Content, job: Dictionary, x: float, z: float, rng: RandomNumberGenerator) -> void:
-	if c.near_obstacle(x, z, 9.0):
+	if not c.forest_log_allowed(x, z) or c.near_obstacle(x, z, 9.0):
 		return
 	var length := rng.randf_range(11.0, 17.0)
 	var radius := rng.randf_range(0.9, 1.4)

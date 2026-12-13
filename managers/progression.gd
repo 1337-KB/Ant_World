@@ -44,6 +44,10 @@ var tier := 1                 # the tier you are working on. FINAL_TIER + 1 once
 var done := {}                # objective id -> true, once reached (it stays done even if you spend the resources)
 var colonies_destroyed := 0
 var great_destroyed := false   # true once the Great Mound's queen is dead
+const FARM_YIELD_GOAL := 3
+const FARM_WATER_GOAL := 3
+var farm_harvests := 0
+var fungus_harvests := 0
 var hint_timer := 0.0
 var tracking := false         # the termite tracker (U) is on
 var track_search := 0.0       # time until the nearest colony is looked up again
@@ -247,6 +251,29 @@ func locked_text(recipe: String) -> String:
 	var t := int(RECIPE_TIERS.get(recipe, 1))
 	return "Locked. Reach tier %d (%s)." % [t, TIER_NAMES[t]]
 
+func farm_yield(amount: int) -> int:
+	return roundi(float(amount) * 1.25) if farm_harvests >= FARM_YIELD_GOAL else amount
+
+func farm_water_rate() -> float:
+	return 0.75 if fungus_harvests >= FARM_WATER_GOAL else 1.0
+
+func farm_harvested(crop: String) -> String:
+	var rewards: Array[String] = []
+	if farm_harvests < FARM_YIELD_GOAL:
+		farm_harvests += 1
+		if farm_harvests == FARM_YIELD_GOAL:
+			rewards.append("Farming reward: 25% larger harvests")
+	if crop == "fungus" and fungus_harvests < FARM_WATER_GOAL:
+		fungus_harvests += 1
+		if fungus_harvests == FARM_WATER_GOAL:
+			rewards.append("Fungus reward: beds use 25% less water")
+	return ". ".join(rewards)
+
+func farm_progress_text() -> String:
+	var harvest := "unlocked" if farm_harvests >= FARM_YIELD_GOAL else "%d/%d harvests" % [farm_harvests, FARM_YIELD_GOAL]
+	var fungus := "unlocked" if fungus_harvests >= FARM_WATER_GOAL else "%d/%d fungus harvests" % [fungus_harvests, FARM_WATER_GOAL]
+	return "Optional farming: +25%% harvest yield (%s); 25%% less bed water use (%s). Grow fungus underground." % [harvest, fungus]
+
 func colony_destroyed(colony: Dictionary) -> void:
 	colonies_destroyed += 1
 	print("[progress] colony destroyed on day %d (great mound: %s)" % [m.atmos.day_count, str(colony.get("great", false))])
@@ -436,7 +463,7 @@ func refresh() -> void:
 	if tier > FINAL_TIER:
 		title_label.text = "Campaign won"
 		sub_label.text = "Colony goals          Tab to close"
-		notes_label.text = "Your colony rules the land. You can keep playing."
+		notes_label.text = "Your colony rules the land. You can keep playing.\n\n" + farm_progress_text()
 		refresh_carry()
 		fit_panel.call_deferred()
 		return
@@ -470,6 +497,7 @@ func refresh() -> void:
 		notes.append(next)
 	else:
 		notes.append("Finish this to win the campaign.")
+	notes.append(farm_progress_text())
 	var shown: Array[String] = []
 	for n in notes:
 		if n.strip_edges() != "":

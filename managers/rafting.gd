@@ -3,7 +3,8 @@ extends Node
 
 # Riding the rivers on a leaf (world_content/leaf_raft.gd, terrain/streams.gd).
 #   E next to a leaf at the water's edge: climb on.     E near a bank: climb off.
-#   The current carries you. W paddles, S back-paddles, A/D and the mouse steer.
+#   The current carries you. W paddles, S back-paddles, A/D and the mouse steer, the Left/Right arrows paddle
+#   sideways (strafe), as on foot. If A/D are set to strafe (Ant.A_D_TURNS false), they strafe here too.
 #   Space hops the leaf (over a rock). Rocks tear the leaf: after MAX_HITS it falls apart.
 #   At a dip the leaf goes over the edge. Falling the whole way is a hard landing (a tear), but
 #   press Space in the air with a dandelion seed and the leaf floats down and sails on.
@@ -12,6 +13,7 @@ extends Node
 const RAFT_R := 1.0           # how wide the leaf is when bumping rocks
 const PADDLE := 4.5
 const BACK := 2.2
+const STRAFE := 3.0           # paddling sideways
 const BOARD_REACH := 2.8
 const HOP_SPEED := 6.0
 const GRAVITY := 20.0
@@ -124,7 +126,7 @@ func board(d: LeafRaft) -> void:
 	var fwd: Vector3 = sm.get("tangent", -d.global_transform.basis.z)
 	ant.basis = Basis.looking_at(fwd, Vector3.UP)
 	place(0.0)
-	m.show_message("On the leaf! The river carries you. W paddle, A/D steer, Space hop, E get off at a bank.")
+	m.show_message("On the leaf! The river carries you. W paddle, A/D steer, Left/Right arrows strafe, Space hop, E get off at a bank.")
 
 func try_leave() -> void:
 	var st := m.terrain.streams
@@ -197,6 +199,14 @@ func ride(delta: float, pressed: bool) -> void:
 	if not ant.controls_locked:
 		if Settings.held(KEY_W): paddle += fwd * PADDLE
 		if Settings.held(KEY_S): paddle -= fwd * BACK
+		var side := 0.0
+		if Settings.held(KEY_LEFT): side -= 1.0
+		if Settings.held(KEY_RIGHT): side += 1.0
+		if not Ant.A_D_TURNS:
+			if Settings.held(KEY_A): side -= 1.0
+			if Settings.held(KEY_D): side += 1.0
+		var right := fwd.cross(Vector3.UP)
+		paddle += right * clampf(side, -1.0, 1.0) * STRAFE
 
 	if not airborne:
 		# Left alone, the leaf slowly swings round to point downstream.
@@ -228,7 +238,7 @@ func ride(delta: float, pressed: bool) -> void:
 		if not airborne and not nd.is_empty() and float(nd["s"]) - float(sm["s"]) < Streams.RAPIDS:
 			hint = "A drop ahead!  Jump it and open a seed to float down  (seeds: %d)" % ant.seeds if ant.seeds > 0 else "A drop ahead!  Grab dandelion seeds on the banks to float over the next one."
 		elif not airborne:
-			hint = "Leaf %d/%d   W paddle  A/D steer  Space hop  E get off at a bank" % [MAX_HITS - hits, MAX_HITS]
+			hint = "Leaf %d/%d   W paddle  A/D steer  Arrows strafe  Space hop  E get off at a bank" % [MAX_HITS - hits, MAX_HITS]
 	else:
 		if pressed:
 			if gliding:

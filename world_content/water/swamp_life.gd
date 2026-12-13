@@ -6,6 +6,7 @@ extends Node3D
 #                after a few seconds in the air it lets go and drops off.
 #   duckweed     a scum of tiny bright leaves floating in patches, thickest along the edges.
 #   lily pads    floating pads (lily_pad.gd), some in flower, that you can climb onto.
+#   water striders skate across open water and flee from the ant.
 #   bubbles      marsh gas rising now and then, swelling on the surface and popping with a little ring.
 #   fluff        cattail seed drifting through the air in the gloom.
 #   marsh lights at night, pale glows drifting low over the water; they fade away as you come close.
@@ -176,10 +177,20 @@ func decorate(p: Dictionary) -> void:
 	var holder := Node3D.new()
 	add_child(holder)
 	p["deco"] = holder
-	var level := float(p.get("level_now", p.get("level0", 0.0)))
 	var r := RandomNumberGenerator.new()
 	r.seed = hash(Vector2i(roundi(float(p["x"])), roundi(float(p["z"]))))
 	var keys: Array = cells.keys()
+	var strider_rng := RandomNumberGenerator.new()
+	strider_rng.seed = hash(Vector3i(roundi(float(p["x"])), roundi(float(p["z"])), 8491))
+	var strider_count := mini(4, ceili(float(keys.size()) / 400.0))
+	for i in strider_count:
+		var cell: Vector2i = keys[strider_rng.randi() % keys.size()]
+		var strider := WaterStrider.new()
+		strider.ant = m.ant
+		strider.water = p
+		strider.water_manager = m.water
+		holder.add_child(strider)
+		strider.global_position = Vector3(cell.x, m.water.body_level_at(p, cell.x, cell.y) + 0.03, cell.y)
 	# Lily pads, where the water is deep enough to float them.
 	var n_pads := mini(PADS_MAX, int(float(keys.size()) / PAD_EVERY + r.randf()))
 	var placed: Array[Vector2] = []
@@ -187,6 +198,7 @@ func decorate(p: Dictionary) -> void:
 		if placed.size() >= n_pads:
 			break
 		var c: Vector2i = keys[r.randi() % keys.size()]
+		var level := m.water.body_level_at(p, c.x, c.y)
 		var depth := level - float(cells[c])
 		if depth < 0.9:
 			continue
@@ -200,6 +212,7 @@ func decorate(p: Dictionary) -> void:
 		placed.append(at)
 		var pad := LilyPad.new()
 		pad.lake = p
+		pad.water_manager = m.water
 		pad.radius = r.randf_range(1.1, 2.0)
 		pad.flower = r.randf() < 0.25
 		pad.stem_depth = depth
@@ -224,7 +237,9 @@ func decorate(p: Dictionary) -> void:
 		for k in count:
 			if spots.size() >= DUCKWEED_MAX:
 				break
-			spots.append(Vector3(c.x + r.randf_range(-0.5, 0.5), level + 0.035, c.y + r.randf_range(-0.5, 0.5)))
+			var x := c.x + r.randf_range(-0.5, 0.5)
+			var z := c.y + r.randf_range(-0.5, 0.5)
+			spots.append(Vector3(x, m.water.body_level_at(p, x, z) + 0.035, z))
 	if not spots.is_empty():
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -283,7 +298,7 @@ func water_spot(near: float, far: float) -> Vector3:
 		var d := rng.randf_range(near, far)
 		var x := a.x + cos(ang) * d
 		var z := a.z + sin(ang) * d
-		var lv := m.terrain.marsh_level()
+		var lv := m.terrain.marsh_level_at(x, z)
 		var s := m.water.water_surface_at(Vector3(x, lv - 0.3, z))
 		if absf(s - lv) < 0.05:
 			return Vector3(x, s, z)

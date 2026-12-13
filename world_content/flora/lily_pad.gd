@@ -6,6 +6,7 @@ extends StaticBody3D
 # Swim into the edge of a pad and the ant hops up onto it (see Ant.swim).
 
 var lake: Dictionary = {}
+var water_manager: Water
 var radius := 2.0
 var flower := false
 var stem_depth := 0.0   # how far down the lake bed is; the stalks reach down to it (0: no stalks)
@@ -286,6 +287,8 @@ func _physics_process(delta: float) -> void:
 		return
 	time += delta
 	var level := float(lake.get("level_now", lake.get("level0", base_y)))
+	if water_manager != null:
+		level = water_manager.body_level_at(lake, global_position.x, global_position.z)
 	var y := level + 0.02 + sin(time * 0.9 + phase) * 0.025
 	if absf(global_position.y - y) > 0.002:
 		global_position.y = y

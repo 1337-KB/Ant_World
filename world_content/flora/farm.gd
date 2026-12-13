@@ -19,8 +19,12 @@ const CROPS := {
 		"label": "Crystal bloom", "seed": {"crystal": 1}, "grow": 150.0, "thirst": 0.16,
 		"yield": "crystal", "amount": 4, "cap": Color(0.6, 0.55, 1.0), "stem": Color(0.4, 0.35, 0.85),
 	},
+	"fungus": {
+		"label": "Underground fungus", "seed": {"fiber": 3, "sugar": 2}, "grow": 120.0, "thirst": 0.10,
+		"yield": "sugar", "amount": 16, "cap": Color(0.76, 0.72, 0.62), "stem": Color(0.9, 0.86, 0.73),
+	},
 }
-const ORDER := ["mushroom", "moss", "crystal_bloom"]
+const ORDER := ["mushroom", "moss", "crystal_bloom", "fungus"]
 const WATER_MAX := 30.0        # how much water a bed holds
 const WATER_PER_TEND := 15.0   # taken from you each time you water it
 const RANGE := 4.5
@@ -119,7 +123,9 @@ static func refresh_visual(p: Placeable) -> void:
 		var s := lerpf(0.25, 1.0, prog) * rng.randf_range(0.85, 1.15)
 		add_plant(p.crop_node, p.crop, pos, s, info, ripe)
 	var state := "RIPE, press E to harvest" if ripe else "%d%%" % roundi(prog * 100.0)
-	if not wet and not ripe:
+	if p.farm_paused and not ripe:
+		state = "needs an underground bed"
+	elif not wet and not ripe:
 		state = "thirsty, press E to water"
 	p.farm_label.text = "%s\n%s" % [info["label"], state]
 	p.farm_label.modulate = Color(1.0, 0.9, 0.4) if ripe else (Color(0.6, 0.85, 1.0) if wet else Color(1.0, 0.6, 0.45))
@@ -129,6 +135,17 @@ static func add_plant(parent: Node3D, crop: String, pos: Vector3, s: float, info
 	n.position = pos
 	parent.add_child(n)
 	match crop:
+		"fungus":
+			for k in 3:
+				var mound := MeshInstance3D.new()
+				var mesh := SphereMesh.new()
+				mesh.radius = 0.12 * s
+				mesh.height = 0.16 * s
+				mound.mesh = mesh
+				mound.material_override = mat(Color(info["cap"]).lerp(Color(info["stem"]), float(k) * 0.3))
+				var angle := TAU * float(k) / 3.0
+				mound.position = Vector3(cos(angle) * 0.1 * s, 0.08 * s, sin(angle) * 0.1 * s)
+				n.add_child(mound)
 		"mushroom":
 			# Wine caps, the mushroom people grow in garden beds: a burgundy-brown cap that pales with age.
 			var mi := MeshInstance3D.new()
@@ -169,9 +186,23 @@ static func add_plant(parent: Node3D, crop: String, pos: Vector3, s: float, info
 
 const ASH_TIME := 180.0      # how long a dressing of wood ash keeps a bed growing faster
 const ASH_SPEED := 1.75     # and how much faster
+const FUNGUS_DEPTH := 2.0
+
+static func underground(p: Placeable) -> bool:
+	var pos := p.global_position
+	if pos != p.farm_ground_position:
+		p.farm_ground_position = pos
+		p.farm_underground = pos.y <= p.farm_main.terrain.ground_height(pos.x, pos.z) - FUNGUS_DEPTH
+	return p.farm_underground
 
 static func tick(p: Placeable, delta: float) -> void:
 	if p.crop == "":
+		return
+	var paused := p.crop == "fungus" and not underground(p)
+	if paused != p.farm_paused:
+		p.farm_paused = paused
+		refresh_visual(p)
+	if paused:
 		return
 	var info: Dictionary = CROPS[p.crop]
 	var ash_t := float(p.stock.get("ash_t", 0.0))
@@ -180,7 +211,7 @@ static func tick(p: Placeable, delta: float) -> void:
 		delta *= ASH_SPEED   # wood ash: potash and lime, so the crop grows faster for a while
 	var changed := false
 	if p.farm_water > 0.0:
-		p.farm_water = maxf(0.0, p.farm_water - float(info["thirst"]) * delta)
+		p.farm_water = maxf(0.0, p.farm_water - float(info["thirst"]) * delta * p.farm_main.progression.farm_water_rate())
 		if p.growth < 1.0:
 			var before := int(p.growth * 8.0)
 			p.growth = minf(1.0, p.growth + delta / float(info["grow"]))
@@ -224,6 +255,9 @@ static func tend(m: Main, p: Placeable) -> void:
 	if p.crop == "":
 		var crop: String = ORDER[chosen]
 		var seed_info: Dictionary = CROPS[crop]
+		if crop == "fungus" and not underground(p):
+			m.show_message("Underground fungus needs a garden bed at least 2 units below the surface.")
+			return
 		var cost: Dictionary = seed_info["seed"]
 		for k in cost:
 			if m.ant.carried(k) < float(cost[k]):
@@ -240,15 +274,27 @@ static func tend(m: Main, p: Placeable) -> void:
 	if p.growth >= 1.0:
 		var kind: String = info["yield"]
 		var room := int(m.ant.carry_cap(kind) - m.ant.carried(kind))
-		var n := mini(int(info["amount"]), room)
+		var remaining := int(p.stock.get("farm_harvest_left", m.progression.farm_yield(int(info["amount"]))))
+		var n := mini(remaining, room)
 		if n <= 0:
 			m.show_message("You cannot carry any more %s. Store some first." % kind)
 			return
 		m.ant.set_carried(kind, m.ant.carried(kind) + float(n))
+		remaining -= n
+		if remaining > 0:
+			p.stock["farm_harvest_left"] = remaining
+			m.show_message("Harvested %d %s. %d remains in the bed." % [n, kind, remaining])
+			return
+		p.stock.erase("farm_harvest_left")
+		var reward := m.progression.farm_harvested(p.crop)
 		p.crop = ""
 		p.growth = 0.0
+		p.farm_paused = false
 		refresh_visual(p)
-		m.show_message("Harvested %d %s." % [n, kind])
+		var message := "Harvested %d %s." % [n, kind]
+		if reward != "":
+			message += " " + reward + "."
+		m.show_message(message)
 		return
 	if int(m.ant.inventory.get("ash", 0)) > 0 and float(p.stock.get("ash_t", 0.0)) <= 0.0:
 		# A dressing of wood ash: it grows faster for a while. One at a time; more would only sour the soil.

@@ -1,11 +1,14 @@
 class_name Placeable
 extends StaticBody3D
 
+const MeshCollision := preload("res://world_content/structures/static_mesh_collision.gd")
+
 # A crafted item placed in the world (wooden box, water barrel).
 # Its origin is the center of the item's bounding box, like the building pieces.
 
 var type := "box"
 var stock := {}   # what a box or barrel holds: kind -> amount
+const SURFACE_LAMPS := ["lamp", "crystal_lamp", "shell_lamp"]
 
 # The queen can be hurt. If her health reaches zero she dies and the colony loses her.
 signal destroyed(p: Placeable)
@@ -33,9 +36,14 @@ var farm_water := 0.0
 var crop_node: Node3D
 var farm_label: Label3D
 var farm_soil_mat: StandardMaterial3D
+var farm_main: Main
+var farm_ground_position := Vector3.INF
+var farm_underground := false
+var farm_paused := false
 
 # Barrel and box looks (furniture_model.gd): the water or heap inside follows what is stored.
 var look := {}
+var heap_collision: CollisionShape3D
 var shown_fill := -1.0
 var fill_timer := 0.0
 
@@ -62,6 +70,14 @@ var fall_speed := 0.0
 var fall_dist := 0.0
 var support_timer := randf() * 0.3
 var falling := false
+
+func _notification(what: int) -> void:
+	Registry.track_transform(self, "traps", what)
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED or what == NOTIFICATION_TRANSFORM_CHANGED:
+		if type == "campfire":
+			for child in get_children():
+				if child is Campfire:
+					Registry.update_spatial(child, "campfires")
 
 func _ready() -> void:
 	collision_layer = 0 if (type == "trap" or DEFENSE.has(type)) else 5   # layers 1 and 4, same as building pieces. Traps are walked over.
@@ -181,12 +197,21 @@ func _ready() -> void:
 	elif type == "nest_chamber":
 		NestChamber.build_model(self, size)   # brings its own collision: walls and a roof, the doorway open
 		return
-	elif type == "barrel":
-		look = FurnitureModel.build_barrel(self, size)
+	elif type == "barrel" or type == "box":
+		look = FurnitureModel.build_barrel(self, size) if type == "barrel" else FurnitureModel.build_box(self, size)
+		for child in get_children():
+			if child is MeshInstance3D and child != look.get("water") and child != look.get("heap"):
+				MeshCollision.add(self, child.mesh, child.transform)
+		if type == "box":
+			var heap: MeshInstance3D = look["heap"]
+			heap_collision = CollisionShape3D.new()
+			var heap_shape := heap.mesh.create_trimesh_shape()
+			heap_shape.backface_collision = true
+			heap_collision.shape = heap_shape
+			heap_collision.disabled = true
+			add_child(heap_collision)
 		update_fill()
-	elif type == "box":
-		look = FurnitureModel.build_box(self, size)
-		update_fill()
+		return
 	else:
 		var body := MeshInstance3D.new()
 		var bm := BoxMesh.new()
@@ -338,6 +363,11 @@ func _physics_process(delta: float) -> void:
 		falling = true
 		fall_speed = 0.0
 		fall_dist = 0.0
+		if type in SURFACE_LAMPS and global_basis.y.dot(Vector3.UP) < 0.999:
+			var forward := global_basis.z
+			var right := global_basis.x
+			var yaw := atan2(forward.x, forward.z) if Vector2(forward.x, forward.z).length_squared() > 0.001 else atan2(-right.z, right.x)
+			global_basis = Basis(Vector3.UP, yaw)
 	fall_speed += FALL_GRAVITY * delta
 	var step := fall_speed * delta
 	global_position.y -= step
@@ -367,6 +397,13 @@ func update_fill() -> void:
 			share += n / maxf(cap(str(k)), 1.0)
 		fill = clampf(share, 0.0, 1.0)
 		FurnitureModel.set_box_fill(look, fill, best)
+		if heap_collision != null and not is_equal_approx(fill, shown_fill):
+			var heap: MeshInstance3D = look["heap"]
+			var faces := heap.mesh.get_faces()
+			for i in faces.size():
+				faces[i] = heap.transform * faces[i]
+			(heap_collision.shape as ConcavePolygonShape3D).set_faces(faces)
+			heap_collision.disabled = not heap.visible
 	shown_fill = fill
 
 func _process(delta: float) -> void:

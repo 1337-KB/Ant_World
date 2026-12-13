@@ -155,6 +155,9 @@ func _physics_process(delta: float) -> void:
 	var dist := to_ant.length()
 	if dist > ACTIVE_RANGE:
 		return
+	delta = sim_delta(delta)
+	if delta <= 0.0:
+		return   # far from you: it swims on a later physics step (creature.gd sim_delta)
 	time += delta
 	bite_cd -= delta
 	flee_time -= delta
@@ -213,7 +216,7 @@ func hunt(to_ant: Vector3, dist: float) -> Vector3:
 func bite() -> void:
 	bite_cd = BITE_COOLDOWN
 	retreat = 0.45   # a quick snap, then it backs off a moment
-	ant.take_damage(BITE_DAMAGE * damage_mult)
+	ant.take_damage(BITE_DAMAGE * damage_mult, global_position)
 	Effects.water_splash(get_parent(), ant.global_position + Vector3(0, 0.2, 0))
 
 func move_fish(want: Vector3, delta: float) -> void:

@@ -5,10 +5,12 @@ extends Node3D
 # and the colors of the biomes out to the horizon. It is a plain grid of heights taken straight
 # from the world's height formula (no digging, no tunnels, no scenery), built a little at a
 # time so it never stutters, and rebuilt around you as you walk. The detailed ground is drawn
-# over it near you, and the distance fog fades it into the haze.
+# over it near you, and the distance fog fades it into the haze. Simple stand-ins of the trees that
+# grow in each kind of woodland (far_trees.gd) and of the termite mounds stand on it.
 
 const SLICE_MS := 3.0          # time spent building per frame
 const WATER_COLOR := Color(0.18, 0.42, 0.62)
+const FarTrees := preload("res://terrain/far_trees.gd")   # the stand-in trees
 
 # The game uses two of these: a finer one for the middle distance and a coarse one for the horizon.
 # Their settings are given when they are made (see make_far_terrain in main.gd).
@@ -18,21 +20,28 @@ var hole := 24.0               # nothing is drawn this close to the middle (the 
 var rebuild_dist := 32.0       # rebuild the picture when you are this far from its middle
 var sink := 2.5                # drawn this far under the real ground, so the detailed ground always wins
 var tree_skip := 285.0         # real trees are drawn up to about here, so none are added closer
-var tree_chance := 0.55        # share of grid points that get a tree, in wooded biomes
+var tree_chance := 0.55        # share of grid points that get a tree, in the thickest woods (the forest's)
 var draw_mounds := true
 var density_fn: Callable       # (x, z) -> how thick the woods are here (1 normal; terrain.gd stand_density)
-var woodland_fn: Callable      # (x, z, biome) -> the kind of woodland here, for the stand-ins' colour (woodlands.gd)
+var woodland_fn: Callable      # (x, z, biome) -> the kind of woodland here, so its own trees stand in for it (woodlands.gd)
+var field_fn: Callable         # (x, z) -> the angle the field boundaries run at here, for the hedgerows (woodlands.gd)
 var tree_mat: ShaderMaterial
+var coarse := false            # plainer stand-in trees, for the horizon picture
 
 # The stand-in trees fade in by distance from the camera, over the same few units where the real trees
 # fade out (Main.tree_fade_end), so the hand-over has neither a gap nor doubled trees. Being worked out
-# on screen, it stays right however far you have walked since the picture was last rebuilt.
+# on screen, it stays right however far you have walked since the picture was last rebuilt. They are lit
+# like the real trees' leaves: the same regional colour (region_tint.gdshaderinc), autumn included, and
+# sunlight shining through. Their vertex alpha says what each part is: 0 wood, 0.5 evergreen needles or
+# fronds, 1 leaves that can turn.
 const TREE_SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/region_tint.gdshaderinc"
 uniform float handover = 186.0;   // real trees are gone by here
 uniform float band = 14.0;        // over how far the stand-ins fade in
 varying float dist;
+varying vec2 pxz;
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
 	p += dot(p, p + 45.32);
@@ -40,13 +49,18 @@ float hash21(vec2 p) {
 }
 void vertex() {
 	dist = length(MODEL_MATRIX[3].xyz - INV_VIEW_MATRIX[3].xyz);
+	pxz = MODEL_MATRIX[3].xz;
 }
 void fragment() {
 	if (hash21(FRAGCOORD.xy) > smoothstep(handover - band, handover, dist)) {
 		discard;
 	}
-	ALBEDO = COLOR.rgb;
+	if (!FRONT_FACING) {
+		NORMAL = -NORMAL;   // undo the automatic back-face flip: the meshes' normals point outward however they wind
+	}
+	ALBEDO = rt_leaf(COLOR.rgb, pxz, pxz, step(0.75, COLOR.a));
 	ROUGHNESS = 1.0;
+	BACKLIGHT = ALBEDO * 0.35 * step(0.25, COLOR.a);   // sunlight shines through leaves, not through wood
 }
 """
 
@@ -66,12 +80,10 @@ var n := 0                     # grid points per side
 var mesh_node: MeshInstance3D
 var center := Vector2(INF, INF)   # middle of the picture on show
 var job: Dictionary = {}
+var last: Dictionary = {}      # the picture on show's samples, reused where the next picture overlaps it (update)
 var indices := PackedInt32Array()
 var colors_cache := {}
-var trees_node: MultiMeshInstance3D
-var bare_node: MultiMeshInstance3D
-var umbrella_node: MultiMeshInstance3D   # savanna stand-ins: flat-topped acacias
-var bottle_node: MultiMeshInstance3D     # and baobabs
+var tree_nodes := {}           # kind of stand-in tree (far_trees.gd) -> the node that draws all of them
 var mounds_node: MultiMeshInstance3D
 var marks_node: MultiMeshInstance3D
 
@@ -91,26 +103,7 @@ func _ready() -> void:
 	var tsh := Shader.new()
 	tsh.code = TREE_SHADER
 	tree_mat.shader = tsh
-	trees_node = MultiMeshInstance3D.new()
-	trees_node.material_override = tree_mat
-	trees_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	trees_node.extra_cull_margin = 2000.0
-	add_child(trees_node)
-	bare_node = MultiMeshInstance3D.new()
-	bare_node.material_override = tree_mat
-	bare_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	bare_node.extra_cull_margin = 2000.0
-	add_child(bare_node)
-	umbrella_node = MultiMeshInstance3D.new()
-	umbrella_node.material_override = tree_mat
-	umbrella_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	umbrella_node.extra_cull_margin = 2000.0
-	add_child(umbrella_node)
-	bottle_node = MultiMeshInstance3D.new()
-	bottle_node.material_override = tree_mat
-	bottle_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	bottle_node.extra_cull_margin = 2000.0
-	add_child(bottle_node)
+	coarse = step >= 16.0
 	var mound_mat := StandardMaterial3D.new()
 	mound_mat.albedo_color = Color(0.5, 0.35, 0.24)
 	mound_mat.roughness = 1.0
@@ -163,66 +156,11 @@ func lathe(points: Array, segments: int) -> ArrayMesh:
 					st.add_vertex(tri[k * 2])
 	return st.commit()
 
-func tree_mesh() -> ArrayMesh:
-	# Three stacked skirts on a short trunk, about 1 unit wide and 1 unit tall, scaled per tree.
-	return lathe([Vector2(0.05, 0.0), Vector2(0.05, 0.12), Vector2(0.5, 0.12), Vector2(0.14, 0.45), Vector2(0.4, 0.4), Vector2(0.1, 0.72), Vector2(0.28, 0.66), Vector2(0.0, 1.0)], 7)
-
-# Savanna stand-ins. An acacia, in real units (scaled only a little per tree, and turned so no two look the same):
-# a leaning trunk forking into a few limbs, under a broad, flat, uneven canopy of several overlapping layers,
-# about 20 across and 15 tall, the size of the real ones up close.
-func umbrella_tree_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var fork := Vector3(1.0, 7.0, 0.3)
-	add_rod(st, Vector3.ZERO, fork, 0.55, 0.42)
-	var lobes := [Vector3(-3.5, 11.6, 1.5), Vector3(3.8, 12.2, -0.8), Vector3(0.4, 12.6, -3.6), Vector3(1.2, 11.9, 4.0), Vector3(-1.2, 12.9, -0.5)]
-	var sizes := [Vector3(5.2, 1.2, 4.6), Vector3(5.8, 1.3, 5.0), Vector3(4.6, 1.1, 4.2), Vector3(4.4, 1.0, 4.0), Vector3(5.0, 1.3, 5.0)]
-	for i in lobes.size():
-		var c: Vector3 = lobes[i]
-		add_rod(st, fork, Vector3(c.x * 0.7, c.y - 0.8, c.z * 0.7), 0.32, 0.18)
-		var sm := SphereMesh.new()
-		sm.radius = 1.0
-		sm.height = 2.0
-		sm.radial_segments = 10
-		sm.rings = 5
-		st.append_from(sm, 0, Transform3D(Basis.from_scale(sizes[i]), c))
-	return st.commit()
-
-# A tapered rod from a to b, for the stand-ins' trunks and limbs.
-func add_rod(st: SurfaceTool, a: Vector3, b: Vector3, ra: float, rb: float) -> void:
-	var cm := CylinderMesh.new()
-	cm.top_radius = rb
-	cm.bottom_radius = ra
-	cm.height = a.distance_to(b)
-	cm.radial_segments = 6
-	cm.rings = 1
-	var dir := (b - a).normalized()
-	var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
-	st.append_from(cm, 0, Transform3D(Basis(q), (a + b) * 0.5))
-
-# And a baobab: a fat bottle of a trunk with a small, low, spreading crown.
-func bottle_tree_mesh() -> ArrayMesh:
-	return lathe([Vector2(3.6, 0.0), Vector2(4.2, 2.5), Vector2(3.6, 8.0), Vector2(2.3, 13.0), Vector2(5.5, 15.0), Vector2(6.0, 17.0), Vector2(3.5, 18.6), Vector2(0.0, 19.0)], 10)   # about 19 tall, in real units
-
-# The stand-in shape for a tree here: 0 the usual pointed one, 1 a flat-topped acacia, 2 a baobab.
-func tree_shape(biome: int, x: float, z: float) -> int:
-	if biome != 5:
-		return 0
-	if woodland_fn.is_valid():
-		var name := str(woodland_fn.call(x, z, biome))
-		if name == "Baobab stand":
-			return 2
-	return 1
-
-func bare_tree_mesh() -> ArrayMesh:
-	# A thin trunk with a faint, sparse spray of branches, no leaves.
-	return lathe([Vector2(0.045, 0.0), Vector2(0.03, 0.5), Vector2(0.0, 1.0), Vector2(0.0, 0.5), Vector2(0.3, 0.74), Vector2(0.0, 0.62), Vector2(0.2, 0.9), Vector2(0.0, 0.8)], 4)
-
 func mound_mesh() -> ArrayMesh:
 	var pts := []
 	for i in 9:
 		var t := float(i) / 8.0
-		pts.append(Vector2(pow(1.0 - t, 0.7) * (1.0 if i < 8 else 0.0), t))
+		pts.append(Vector2(pow(1.0 - t, Terrain.MOUND_TAPER) * (1.0 if i < 8 else 0.0), t))
 	return lathe(pts, 14)
 
 # Where the real trees hand over to the stand-ins (Main.apply_draw_distance). Stand-ins are made from a
@@ -235,48 +173,15 @@ func set_handover(d: float) -> void:
 		tree_skip = skip
 		center = Vector2(INF, INF)
 
-# How common stand-in trees are in each biome, against the forest (1).
-const BIOME_TREES := [1.0, 0.0, 0.9, 0.6, 0.8, 0.12, 0.25]   # the savanna: scattered trees, open grass between
-
-# Stand-in colours by kind of woodland, so a birch grove, a maple wood or a cherry grove reads from afar.
-const WOODLAND_COLOR := {
-	"Birch grove": Color(0.2, 0.34, 0.12), "Autumn maple wood": Color(0.5, 0.2, 0.06), "Spruce taiga": Color(0.05, 0.18, 0.1),
-	"Ancient grove": Color(0.06, 0.2, 0.08), "Oak woodland": Color(0.1, 0.25, 0.09), "Larch woods": Color(0.36, 0.3, 0.08),
-	"Snow-laden firs": Color(0.42, 0.46, 0.48), "Cherry blossom groves": Color(0.7, 0.45, 0.5), "Cypress bayou": Color(0.08, 0.2, 0.1),
-	"Acacia plain": Color(0.2, 0.26, 0.1), "Baobab stand": Color(0.22, 0.24, 0.1), "Marula scrub": Color(0.18, 0.26, 0.1),
-	"Willow marsh": Color(0.16, 0.3, 0.12), "Mangrove tangle": Color(0.08, 0.22, 0.1), "Pine slopes": Color(0.08, 0.28, 0.14),
-	"Wind-bent ridge": Color(0.1, 0.22, 0.12), "Hedgerow meadow": Color(0.12, 0.26, 0.08),
-}
-
-func tree_color(biome: int, h: int, x: float = 0.0, z: float = 0.0) -> Color:
-	var g := 0.85 + 0.3 * float((h >> 16) & 255) / 255.0
-	if woodland_fn.is_valid() and biome != 3:
-		var name := str(woodland_fn.call(x, z, biome))
-		if WOODLAND_COLOR.has(name):
-			var wc: Color = WOODLAND_COLOR[name]
-			return Look.mute(Color(wc.r * g, wc.g * g, wc.b * g))
-	match biome:
-		4:
-			return Look.mute(Color(0.1 * g, 0.24 * g, 0.11 * g))   # swamp
-		5:
-			return Look.mute(Color(0.2 * g, 0.25 * g, 0.1 * g))    # savanna
-		6:
-			return Look.mute(Color(0.11 * g, 0.27 * g, 0.1 * g))   # plains
-		0:
-			return Look.mute(Color(0.07 * g, 0.26 * g, 0.13 * g))
-		2:
-			return Look.mute(Color(0.08 * g, 0.28 * g, 0.14 * g))
-		3:
-			# Bare winter trees: dark grey-brown. Alpha 0.5 marks them as bare (alpha is otherwise unused here).
-			return Look.mute(Color(0.26 * g, 0.24 * g, 0.24 * g, 0.5))
-	return Color(0, 0, 0, 0)
-
 func color_of(kind: int) -> Color:
 	if not colors_cache.has(kind):
 		colors_cache[kind] = Look.mute(SurfaceMesher.block_color(kind))
 	return colors_cache[kind]
 
-# Called every frame with where you are.
+# Called every frame with where you are. A rebuild runs a slice at a time: the samples (heights, colours, water and
+# stand-in trees), then the mesh rows, then each kind of stand-in tree, and only then is the new picture shown. The grid
+# is snapped to `step`, so where the new picture overlaps the last one its samples are copied over rather than worked
+# out again: walking only costs the strip of new ground along the edge.
 func update(pos: Vector2) -> void:
 	if job.is_empty() and center.distance_to(pos) > rebuild_dist and height_fn.is_valid():
 		var snap_pos := Vector2(roundf(pos.x / step) * step, roundf(pos.y / step) * step)
@@ -284,64 +189,120 @@ func update(pos: Vector2) -> void:
 		var h0 := PackedFloat32Array()
 		var c0 := PackedColorArray()
 		var w0 := PackedByteArray()
+		var d0 := PackedByteArray()   # 1 where the sample was worked out (everything but the middle of the hole)
+		var t0 := PackedByteArray()   # the stand-in tree there: 0 not asked yet, 1 none, 2 one (kept in "tree_at")
 		h0.resize(n * n)
 		c0.resize(n * n)
 		w0.resize(n * n)
-		job = {"center": snap_pos, "row": 0, "h": h0, "col": c0, "water": w0, "trees": []}
+		d0.resize(n * n)
+		t0.resize(n * n)
+		var at := []
+		at.resize(n * n)
+		job = {"center": snap_pos, "row": 0, "mesh_row": 0, "h": h0, "col": c0, "water": w0, "done": d0, "tree": t0,
+			"tree_at": at, "trees": []}
 	if job.is_empty():
 		return
 	var start := Time.get_ticks_usec()
+	if int(job["row"]) < n and not sample_rows(start):
+		return
+	if int(job["mesh_row"]) < n and not mesh_rows(start):
+		return
+	if not build_stand_ins(start):
+		return
+	finish()
+
+# Works out sample rows until the slice runs out. True when every row is done.
+func sample_rows(start: int) -> bool:
 	var cen: Vector2 = job["center"]
 	var hs: PackedFloat32Array = job["h"]
 	var cs: PackedColorArray = job["col"]
 	var ws: PackedByteArray = job["water"]
+	var ds: PackedByteArray = job["done"]
+	var ts: PackedByteArray = job["tree"]
+	var tree_at: Array = job["tree_at"]
+	var trees: Array = job["trees"]
+	var old_h: PackedFloat32Array = last.get("h", PackedFloat32Array())
+	var old_c: PackedColorArray = last.get("col", PackedColorArray())
+	var old_w: PackedByteArray = last.get("water", PackedByteArray())
+	var old_d: PackedByteArray = last.get("done", PackedByteArray())
+	var old_t: PackedByteArray = last.get("tree", PackedByteArray())
+	var old_at: Array = last.get("tree_at", [])
+	var reuse := old_d.size() == n * n
+	var shift := Vector2i.ZERO   # how many grid points the picture moved since the last one
+	if reuse:
+		var was: Vector2 = last["center"]
+		shift = Vector2i(roundi((cen.x - was.x) / step), roundi((cen.y - was.y) / step))
+	var finished := true
 	while int(job["row"]) < n:
 		var r := int(job["row"])
+		var old_r := r + shift.y
 		for c in n:
 			var x := cen.x - radius + float(c) * step
 			var z := cen.y - radius + float(r) * step
 			var i := r * n + c
-			if Vector2(x - cen.x, z - cen.y).length() < hole - 2.0 * step:
+			var dist := Vector2(x - cen.x, z - cen.y).length()
+			if dist < hole - 2.0 * step:
 				continue   # inside the hole nothing is drawn, so do not spend time on it
-			var lake := -1.0e9
-			if lake_fn.is_valid():
-				lake = float(lake_fn.call(x, z))
-			if float(edge_fn.call(x, z)) < river_width:
-				hs[i] = river_level          # the river, and open water beyond the edge of the world
-				cs[i] = WATER_COLOR
-				ws[i] = 1
-			elif lake > -1.0e8:
-				hs[i] = lake - 0.2           # a lake, so far-off lakes show as water instead of dry bowls
-				cs[i] = WATER_COLOR
-				ws[i] = 1
+			var old_col := c + shift.x
+			var oi := old_r * n + old_col if reuse and old_r >= 0 and old_r < n and old_col >= 0 and old_col < n else -1
+			if oi >= 0 and old_d[oi] == 1:
+				hs[i] = old_h[oi]
+				cs[i] = old_c[oi]
+				ws[i] = old_w[oi]
+				ts[i] = old_t[oi]
+				tree_at[i] = old_at[oi]
 			else:
-				hs[i] = float(height_fn.call(x, z)) - sink
-				cs[i] = color_of(int(kind_fn.call(x, z)))
-				ws[i] = 0
-				if biome_fn.is_valid() and Vector2(x - cen.x, z - cen.y).length() > tree_skip and not (glade_fn.is_valid() and float(glade_fn.call(x, z)) > 0.1):
-					var hh := hash(Vector2i(roundi(x / step), roundi(z / step)))
-					var biome := int(biome_fn.call(x, z))
-					var chance := tree_chance * float(BIOME_TREES[clampi(biome, 0, 6)])
-					if density_fn.is_valid():
-						chance *= float(density_fn.call(x, z))   # thickets and thin patches, as the real woods
-					if float(hh & 255) / 255.0 < chance:
-						var tc := tree_color(biome, hh, x, z)
-						if tc.a > 0.0:
-							(job["trees"] as Array).append([x + float((hh >> 8) & 15) - 7.5, hs[i] + sink, z + float((hh >> 12) & 15) - 7.5, 0.8 + 0.6 * float((hh >> 24) & 255) / 255.0, tc, tree_shape(biome, x, z)])
+				var lake := -1.0e9
+				if lake_fn.is_valid():
+					lake = float(lake_fn.call(x, z))
+				if float(edge_fn.call(x, z)) < river_width:
+					hs[i] = river_level          # the river, and open water beyond the edge of the world
+					cs[i] = WATER_COLOR
+					ws[i] = 1
+				elif lake > -1.0e8:
+					hs[i] = lake - 0.2           # a lake, so far-off lakes show as water instead of dry bowls
+					cs[i] = WATER_COLOR
+					ws[i] = 1
+				else:
+					hs[i] = float(height_fn.call(x, z)) - sink
+					cs[i] = color_of(int(kind_fn.call(x, z)))
+					ws[i] = 0
+			ds[i] = 1
+			if ws[i] == 0 and biome_fn.is_valid() and dist > tree_skip:
+				if ts[i] == 0:
+					ts[i] = 1
+					if not (glade_fn.is_valid() and float(glade_fn.call(x, z)) > 0.1):
+						var planted := []
+						plant_stand_in(x, z, hs[i] + sink, planted)
+						if not planted.is_empty():
+							ts[i] = 2
+							tree_at[i] = planted[0]
+				if ts[i] == 2:
+					trees.append(tree_at[i])
 		job["row"] = r + 1
 		if (Time.get_ticks_usec() - start) / 1000.0 > SLICE_MS:
-			job["h"] = hs      # store the work so far; the arrays above are copies
-			job["col"] = cs
-			job["water"] = ws
-			return
-	finish(cen, hs, cs, ws)
+			finished = false
+			break
+	job["h"] = hs      # store the work so far; the arrays above are copies
+	job["col"] = cs
+	job["water"] = ws
+	job["done"] = ds
+	job["tree"] = ts
+	return finished
 
-func finish(cen: Vector2, hs: PackedFloat32Array, cs: PackedColorArray, ws: PackedByteArray) -> void:
-	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	verts.resize(n * n)
-	norms.resize(n * n)
-	for r in n:
+# Works out the mesh's vertex rows (positions and normals) until the slice runs out. True when every row is done.
+func mesh_rows(start: int) -> bool:
+	var cen: Vector2 = job["center"]
+	var hs: PackedFloat32Array = job["h"]
+	var ws: PackedByteArray = job["water"]
+	var verts: PackedVector3Array = job.get("verts", PackedVector3Array())
+	var norms: PackedVector3Array = job.get("norms", PackedVector3Array())
+	if verts.is_empty():
+		verts.resize(n * n)
+		norms.resize(n * n)
+	var finished := true
+	while int(job["mesh_row"]) < n:
+		var r := int(job["mesh_row"])
 		for c in n:
 			var i := r * n + c
 			verts[i] = Vector3(cen.x - radius + float(c) * step, hs[i], cen.y - radius + float(r) * step)
@@ -353,72 +314,130 @@ func finish(cen: Vector2, hs: PackedFloat32Array, cs: PackedColorArray, ws: Pack
 				var hu := hs[i - n] if r > 0 else hs[i]
 				var hd := hs[i + n] if r < n - 1 else hs[i]
 				norms[i] = Vector3(hl - hr, 2.0 * step, hu - hd).normalized()
+		job["mesh_row"] = r + 1
+		if (Time.get_ticks_usec() - start) / 1000.0 > SLICE_MS:
+			finished = false
+			break
+	job["verts"] = verts
+	job["norms"] = norms
+	return finished
+
+# Fills one kind of stand-in tree at a time until the slice runs out. True when every kind is done.
+func build_stand_ins(start: int) -> bool:
+	if not job.has("kinds"):
+		var by_kind := {}
+		for t: Array in job["trees"]:
+			if not by_kind.has(t[5]):
+				by_kind[t[5]] = []
+			(by_kind[t[5]] as Array).append(t)
+		job["by_kind"] = by_kind
+		job["kinds"] = by_kind.keys()
+		job["built"] = {}
+	var kinds: Array = job["kinds"]
+	while not kinds.is_empty():
+		var kind: String = kinds.pop_back()
+		job["built"][kind] = make_stand_ins(job["by_kind"][kind], FarTrees.mesh(kind, coarse))
+		if (Time.get_ticks_usec() - start) / 1000.0 > SLICE_MS:
+			return kinds.is_empty()
+	return true
+
+# Shows the finished picture: the ground, its stand-in trees and the far mounds and dye stones, all at once.
+func finish() -> void:
+	var cen: Vector2 = job["center"]
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_COLOR] = cs
+	arrays[Mesh.ARRAY_VERTEX] = job["verts"]
+	arrays[Mesh.ARRAY_NORMAL] = job["norms"]
+	arrays[Mesh.ARRAY_COLOR] = job["col"]
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	mesh_node.mesh = mesh
 	center = cen
-	build_props(cen, job["trees"])
+	build_props(cen, job["built"])
+	last = {"center": cen, "h": job["h"], "col": job["col"], "water": job["water"], "done": job["done"],
+		"tree": job["tree"], "tree_at": job["tree_at"]}
 	job = {}
 
-# Stand-ins built in real units (the savanna's): scaled evenly, a little, and each turned its own way.
-func make_real_trees(list: Array, mesh: ArrayMesh, k: float) -> MultiMesh:
+# A stand-in tree for the grid point at (x, z), when one grows there: the woods are as thick as their kind of woodland
+# (far_trees.gd), thinner or thicker in patches as the real woods are (density_fn), and the tree is one of the kinds
+# that really grow there. Which woodland a spot is in is only asked where a tree might stand.
+func plant_stand_in(x: float, z: float, ground: float, trees: Array) -> void:
+	var hh := hash(Vector2i(roundi(x / step), roundi(z / step)))
+	var biome := int(biome_fn.call(x, z))
+	var most := FarTrees.most(biome)
+	var chance := tree_chance * most
+	if density_fn.is_valid():
+		chance *= float(density_fn.call(x, z))   # thickets and thin patches, as the real woods
+	var roll := float(hh & 255) / 255.0
+	if roll >= chance:
+		return
+	var stand := FarTrees.stand_of(str(woodland_fn.call(x, z, biome)) if woodland_fn.is_valid() else "", biome)
+	if roll >= chance * float(stand[0]) / most:
+		return
+	var h2 := hash(Vector3i(roundi(x / step), roundi(z / step), 71))
+	var kind := FarTrees.pick(stand, float(h2 & 1023) / 1023.0)
+	var px := x + float((hh >> 8) & 15) - 7.5
+	var pz := z + float((hh >> 12) & 15) - 7.5
+	var field := float(field_fn.call(px, pz)) if kind == "hedge" and field_fn.is_valid() else 0.0
+	trees.append([px, ground, pz, 0.8 + 0.6 * float((hh >> 24) & 255) / 255.0, FarTrees.tint(kind, hh, h2), kind,
+		FarTrees.yaw(kind, h2, field)])
+
+# One kind of stand-in tree, all of them: each a little bigger or smaller and broader or narrower, turned its own way.
+func make_stand_ins(list: Array, mesh: ArrayMesh) -> MultiMesh:
 	var tm := MultiMesh.new()
 	tm.transform_format = MultiMesh.TRANSFORM_3D
 	tm.use_colors = true
 	tm.mesh = mesh
 	tm.instance_count = list.size()
+	var buf := PackedFloat32Array()
+	buf.resize(list.size() * 16)
 	for i in list.size():
 		var t: Array = list[i]
-		var sc: float = lerpf(0.8, 1.15, (float(t[3]) - 0.8) / 0.6) * k
-		var yaw := fposmod(float(t[0]) * 0.37 + float(t[2]) * 0.71, TAU)
+		var sc: float = lerpf(0.8, 1.15, (float(t[3]) - 0.8) / 0.6)
 		var wide := 0.9 + 0.25 * fposmod(float(t[0]) * 1.3 + float(t[2]) * 0.2, 1.0)
-		tm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc * wide, sc, sc * wide)), Vector3(t[0], t[1] - 0.5, t[2])))
-		var c: Color = t[4]
-		c.a = 1.0
-		tm.set_instance_color(i, c)
+		var b := Basis(Vector3.UP, float(t[6])).scaled(Vector3(sc * wide, sc, sc * wide))
+		var col: Color = t[4]
+		var o := i * 16
+		buf[o] = b.x.x
+		buf[o + 1] = b.y.x
+		buf[o + 2] = b.z.x
+		buf[o + 3] = float(t[0])
+		buf[o + 4] = b.x.y
+		buf[o + 5] = b.y.y
+		buf[o + 6] = b.z.y
+		buf[o + 7] = float(t[1]) - 0.5
+		buf[o + 8] = b.x.z
+		buf[o + 9] = b.y.z
+		buf[o + 10] = b.z.z
+		buf[o + 11] = float(t[2])
+		buf[o + 12] = col.r
+		buf[o + 13] = col.g
+		buf[o + 14] = col.b
+		buf[o + 15] = col.a
+	if not list.is_empty():
+		tm.buffer = buf
 	return tm
 
-func make_trees(list: Array, mesh: ArrayMesh) -> MultiMesh:
-	var tm := MultiMesh.new()
-	tm.transform_format = MultiMesh.TRANSFORM_3D
-	tm.use_colors = true
-	tm.mesh = mesh
-	tm.instance_count = list.size()
-	for i in list.size():
-		var t: Array = list[i]
-		var sc: float = t[3]
-		tm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3(7.0 * sc, 40.0 * sc, 7.0 * sc)), Vector3(t[0], t[1], t[2])))
-		var c: Color = t[4]
-		c.a = 1.0
-		tm.set_instance_color(i, c)
-	return tm
+# The node that draws every stand-in of one kind, made the first time that kind is needed.
+func tree_node(kind: String) -> MultiMeshInstance3D:
+	if not tree_nodes.has(kind):
+		var mmi := MultiMeshInstance3D.new()
+		mmi.material_override = tree_mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.extra_cull_margin = 2000.0
+		add_child(mmi)
+		tree_nodes[kind] = mmi
+	return tree_nodes[kind]
 
-# Trees and termite mounds standing on the far ground, so forests and mounds show out to the horizon.
-func build_props(cen: Vector2, trees: Array) -> void:
-	var leafy := []
-	var bare := []
-	var umbrellas := []
-	var bottles := []
-	for t in trees:
-		var tc: Color = t[4]
-		if tc.a < 0.9:
-			bare.append(t)
-		elif int(t[5]) == 1:
-			umbrellas.append(t)
-		elif int(t[5]) == 2:
-			bottles.append(t)
-		else:
-			leafy.append(t)
-	trees_node.multimesh = make_trees(leafy, tree_mesh())
-	bare_node.multimesh = make_trees(bare, bare_tree_mesh())
-	umbrella_node.multimesh = make_real_trees(umbrellas, umbrella_tree_mesh(), 1.0)
-	bottle_node.multimesh = make_real_trees(bottles, bottle_tree_mesh(), 1.0)
+# Trees and termite mounds standing on the far ground, so forests and mounds show out to the horizon. `built` holds the
+# stand-in trees already filled for each kind (build_stand_ins).
+func build_props(cen: Vector2, built: Dictionary) -> void:
+	for kind: String in tree_nodes:
+		if not built.has(kind):
+			(tree_nodes[kind] as MultiMeshInstance3D).multimesh = null
+	for kind: String in built:
+		tree_node(kind).multimesh = built[kind]
 
 	var ms := []
 	if mounds_fn.is_valid() and draw_mounds:

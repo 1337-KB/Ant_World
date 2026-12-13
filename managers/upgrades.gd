@@ -25,7 +25,7 @@ const MEALS_MAX := 3          # meals that can be waiting for her
 const BUILD_TYPES := ["box", "barrel", "garden_bed", "nest_chamber"]   # what counts as building up the colony
 const ACID_KILL_WINDOW := 1500   # ms: a creature that dies this soon after your acid touched it is an acid kill
 const RAFT_GOAL := 20.0       # seconds on a leaf raft that count as riding one down a river
-const BOSS_COUNT := 4
+const BOSS_COUNT := 5
 
 # Values by level (index 0 is where a new ant starts).
 const SPEED_K := [0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15]
@@ -65,7 +65,7 @@ const PATHS := {
 		{"text": "Kill 10 red ants", "stat": "red_kills", "goal": 10},
 		{"text": "Kill 30 creatures with acid in all", "stat": "acid_kills", "goal": 30},
 		{"text": "Beat 2 different bosses", "stat": "boss_kinds", "goal": 2},
-		{"text": "Beat all 4 bosses", "stat": "boss_kinds", "goal": BOSS_COUNT},
+		{"text": "Beat all %d bosses" % BOSS_COUNT, "stat": "boss_kinds", "goal": BOSS_COUNT},
 	],
 	"health": [
 		{"text": "Feed the queen 10 meals in all", "stat": "meals", "goal": 10},

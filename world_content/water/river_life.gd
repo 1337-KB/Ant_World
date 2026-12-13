@@ -52,6 +52,8 @@ static func region(c: Content, job: Dictionary) -> void:
 			wf.global_transform = Transform3D(Basis(Vector3(dir.z, 0, -dir.x), Vector3.UP, dir), Vector3(p.x, float(dp["top"]), p.z))
 
 static func point_content(c: Content, st: Streams, node: Node3D, rng: RandomNumberGenerator, r: int, i: int) -> void:
+	if st.is_tributary(r):
+		return   # main-river boulders and rafts would block these small channels
 	var pts: PackedVector3Array = st.paths[r]
 	if i + 1 >= pts.size():
 		return

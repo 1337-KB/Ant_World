@@ -2,6 +2,7 @@ class_name Content
 extends Node3D
 
 const LogMaker := preload("res://world_content/structures/log_maker.gd")
+const MeshCollision := preload("res://world_content/structures/static_mesh_collision.gd")
 
 # Everything that decorates the ground: trees, boulders, grass, flowers, resources, creatures,
 # and what lives in the caves. It is built one 32 x 32 region at a time as the ground appears.
@@ -28,6 +29,7 @@ var landmark_mat: StandardMaterial3D
 var flora_mats := {}   # species id -> shared material
 var pebble_mat_shared: ShaderMaterial
 var grass_density_noise: FastNoiseLite
+var meadow_flora_noise: FastNoiseLite
 var pickup_sites := []   # each: {pos, kind}
 var lake_sites_made := {}   # regions whose lake-bed shells already have sites
 # ---------- Cave contents ----------
@@ -203,10 +205,19 @@ func obstacles_near(x: float, z: float) -> Array:
 func near_obstacle(x: float, z: float, margin: float = 1.5) -> bool:
 	if terrain.near_mound(x, z, margin) or terrain.cabin_near(x, z, margin) or terrain.farm_near(x, z, margin):
 		return true
-	for o in obstacles_near(x, z):
-		var op: Vector3 = o["pos"]
-		if Vector2(x - op.x, z - op.z).length() < float(o["radius"]) + margin:
-			return true
+	var key := m.stream.region_key(x, z)
+	var candidate := terrain.antlion_candidate(key)
+	if candidate != Vector2.INF and candidate.distance_to(Vector2(x, z)) < Terrain.ANTLION_RADIUS + margin and terrain.antlion_site(key) != Vector2.INF:
+		return true
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var nearby := key + Vector2i(dx, dz)
+			if not m.stream.obstacles_by_region.has(nearby):
+				continue
+			for o in m.stream.obstacles_by_region[nearby]:
+				var op: Vector3 = o["pos"]
+				if Vector2(x - op.x, z - op.z).length() < float(o["radius"]) + margin:
+					return true
 	return false
 
 # A rough, grainy material projected from all sides. uv_scale stretches the grain along an axis.
@@ -349,8 +360,6 @@ func add_cactus(x: float, z: float, rng: RandomNumberGenerator) -> void:
 		CactusMaker.cache.append(v)
 	else:
 		v = CactusMaker.cache[rng.randi() % CactusMaker.cache.size()]
-	var h: float = v["h"]
-	var r: float = v["r"]
 	var body := new_plant_body(x, z, false)   # a cactus is too wet to burn
 	body.rotation.y = rng.randf() * TAU
 	var mi := MeshInstance3D.new()
@@ -364,13 +373,7 @@ func add_cactus(x: float, z: float, rng: RandomNumberGenerator) -> void:
 	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	fade_far(sp)
 	body.add_child(sp)
-	var col := CollisionShape3D.new()
-	var shape := CapsuleShape3D.new()
-	shape.radius = r
-	shape.height = h
-	col.shape = shape
-	col.position = Vector3(0, h * 0.5, 0)
-	body.add_child(col)
+	MeshCollision.add(body, mi.mesh, mi.transform)
 	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": float(v["reach"])})
 
 # Savanna: an acacia with a thin, curving trunk and a wide, layered, flat-topped canopy.
@@ -483,7 +486,7 @@ func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: i
 	col.shape = rock["shape"]
 	body.add_child(col)
 
-	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": r * 1.1})
+	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": r * 1.1, "kind": "rock"})
 
 # Rock, drawn per pixel, the same stone everywhere but weathered by where it lies:
 #   the stone   its own grain of light and dark mineral specks (granite-like in some, fine and even in others),
@@ -534,18 +537,19 @@ float fbm(vec3 p) {
 	return vn(p) * 0.5 + vn(p * 2.03 + 7.1) * 0.3 + vn(p * 4.1 + 3.3) * 0.2;
 }
 // Distance to the nearest of a scatter of points: round patches (lichen) and cracks between cells.
-vec2 cell(vec3 p) {
+vec3 cell(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	float d1 = 9.0;
 	float d2 = 9.0;
+	float id = 0.0;
 	for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
 		vec3 g = vec3(float(x), float(y), float(z));
 		vec3 o = vec3(h31(i + g), h31(i + g + 11.0), h31(i + g + 23.0));
 		float d = length(g + o - f);
-		if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+		if (d < d1) { d2 = d1; d1 = d; id = h31(i + g + 5.0); } else if (d < d2) { d2 = d; }
 	}
-	return vec2(d1, d2 - d1);
+	return vec3(d1, d2 - d1, id);
 }
 
 void vertex() {
@@ -562,29 +566,29 @@ void fragment() {
 	vec3 p = lp;
 	// The stone: the mesh's own shading, the rock's colour, mineral specks and broad mottling.
 	float mott = fbm(p * 0.9);
-	float fine = vn(p * 14.0) * 0.6 + vn(p * 31.0) * 0.4;
-	vec3 stone = COLOR.rgb * tint * (0.82 + 0.3 * mott);
-	// Mineral grains: small round specks, some dark, some pale, scattered through it.
-	vec2 sk = cell(p * 7.0);
-	float sk_id = h31(floor(p * 7.0) + 2.0);
-	float spk = smoothstep(0.32, 0.18, sk.x);
-	stone *= 1.0 + speck * spk * (sk_id < 0.5 ? -0.45 : 0.3) + 0.1 * (fine - 0.5);
-	float grain = fine;
+	float fine = vn(p * 5.0) * 0.7 + vn(p * 12.0) * 0.3;
+	vec3 stone = COLOR.rgb * tint * (0.84 + 0.32 * mott);
+	// Irregular mineral grains fade when they are too small to resolve.
+	float mineral = vn(p * 9.0 + 13.0);
+	float grain_fade = 1.0 - smoothstep(0.12, 0.45, max(length(dFdx(p * 9.0)), length(dFdy(p * 9.0))));
+	float light_grain = smoothstep(0.65, 0.8, mineral);
+	float dark_grain = 1.0 - smoothstep(0.2, 0.35, mineral);
+	stone *= 1.0 + speck * grain_fade * (0.18 * light_grain - 0.2 * dark_grain) + 0.2 * (fine - 0.5);
 	// Layers, at this rock's own tilt, wavering a little.
 	float layer_pos = dot(p, normalize(strata_axis)) * 2.2 + fbm(p * 0.6) * 1.4;
 	float band = sin(layer_pos * 3.1416) * 0.5 + 0.5;
 	float band2 = sin(layer_pos * 7.3) * 0.5 + 0.5;
 	stone *= 1.0 + strata * (0.22 * (band - 0.5) + 0.08 * (band2 - 0.5));
 	stone = mix(stone, stone * vec3(1.06, 0.98, 0.9), strata * smoothstep(0.6, 0.9, band) * 0.5);
-	float groove = strata * smoothstep(0.9, 0.99, band2) * 0.6;
+	float groove = strata * smoothstep(0.92, 0.995, band2) * 0.3;
 	// Cracks, and now and then a pale vein.
-	vec2 c = cell(p * 0.9 + 2.0);
+	vec3 c = cell(p * 0.9 + 2.0);
 	// Only a few cracks, here and there, not a net all over it.
 	float crack = (1.0 - smoothstep(0.0, 0.03, c.y)) * smoothstep(0.62, 0.78, fbm(p * 0.45 + 4.0));
-	vec2 c2 = cell(p * 0.5 + 9.0);
-	float vein = (1.0 - smoothstep(0.0, 0.025, c2.y)) * step(0.7, h31(floor(p * 0.5 + 9.0)));
-	stone = mix(stone, vec3(0.86, 0.84, 0.8) * tint * 1.2, vein * 0.7);
-	stone *= 1.0 - crack * 0.5 - groove * 0.25;
+	vec3 c2 = cell(p * 0.5 + 9.0);
+	float vein = (1.0 - smoothstep(0.0, 0.025, c2.y)) * step(0.7, c2.z);
+	stone = mix(stone, vec3(0.86, 0.84, 0.8) * tint * 1.2, vein * 0.4);
+	stone *= 1.0 - crack * 0.28 - groove * 0.18;
 	// Weathering: bleached on top and on the edges, grimy round the foot.
 	float up = wn.y;
 	stone = mix(stone, stone * 1.15 + vec3(0.03), smoothstep(0.4, 0.95, up) * 0.35);
@@ -592,16 +596,16 @@ void fragment() {
 	float foot = 1.0 - smoothstep(foot_line - 0.1 * size, foot_line + 0.35 * size, wp.y);
 	stone = mix(stone, stone * 0.55 + foot_col * 0.45, foot * mix(0.45, 0.8, wet_foot));
 	vec3 col = stone;
-	float h = mott * 0.35 + fine * 0.15 + grain * 0.08 - crack * 1.0 - groove * 0.6;
+	float h = mott * 0.35 + fine * 0.22 - crack * 0.55 - groove * 0.3;
 	float rough = mix(0.9, 0.55, wet_foot * foot);
 	// Lichen: round crusty patches, growing on the sides and tops, not down in the grime.
-	vec2 lc = cell(p * 1.6 + 31.0);
-	float lpatch = smoothstep(0.42, 0.3, lc.x + (vn(p * 9.0) - 0.5) * 0.18);
-	float which = h31(floor(p * 1.6 + 31.0));
+	vec3 lc = cell(p * 1.6 + 31.0);
+	float lpatch = 1.0 - smoothstep(0.3, 0.42, lc.x + (vn(p * 9.0) - 0.5) * 0.18);
+	float which = lc.z;
 	float lich = lpatch * step(1.0 - lichen, which * 0.9 + 0.05) * (1.0 - foot) * smoothstep(-0.4, 0.2, up);
-	vec3 lcol = mix(lichen_col, lichen_col2, step(0.6, h31(floor(p * 1.6 + 31.0) + 5.0)));
+	vec3 lcol = mix(lichen_col, lichen_col2, step(0.6, h31(vec3(which * 91.0))));
 	lcol *= 0.85 + 0.3 * vn(p * 22.0);
-	col = mix(col, mix(col, lcol, 0.85), lich);
+	col = mix(col, lcol, lich * 0.55);
 	h += lich * 0.12;
 	// Moss: on the tops and the shady side, deep and fuzzy-edged.
 	float shade_side = clamp(-dot(wn, normalize(vec3(sun_dir.x, 0.0, sun_dir.z))) * 0.5 + 0.5, 0.0, 1.0);
@@ -610,7 +614,7 @@ void fragment() {
 	float m = smoothstep(0.6, 0.8, mreach + (mnoise - 0.5) * 0.8);
 	float tufts = fbm(wp * 11.0);
 	vec3 mcol = mix(moss_col * 0.75, moss_col * 1.35, tufts) * (0.88 + 0.25 * mnoise);
-	col = mix(col, mcol, m);
+	col = mix(col, mcol, m * 0.8);
 	h = mix(h, 0.5 + tufts * 0.5, m);
 	rough = mix(rough, 1.0, m);
 	// Desert varnish: dark, faintly glossy, on the faces to the sky and the sun, scoured off low down, chipped.
@@ -627,16 +631,16 @@ void fragment() {
 	// Snow on every face that points up, its edge ragged.
 	if (snow > 0.0) {
 		float s = smoothstep(0.18, 0.42, up + (mott - 0.5) * 0.55 + (fine - 0.5) * 0.2) * snow;
-		col = mix(col, vec3(0.97, 0.98, 1.0) * (0.92 + 0.08 * fine), s);
+		col = mix(col, vec3(0.78, 0.82, 0.86) * (0.9 + 0.1 * fine), s);
 		rough = mix(rough, 0.65, s);
 		h = mix(h, 0.4 + fine * 0.1, s);
 	}
 	ALBEDO = col;
 	ROUGHNESS = rough;
-	SPECULAR = 0.35;
-	AO = 1.0 - crack * 0.5 - foot * 0.2;
+	SPECULAR = 0.25;
+	AO = 1.0 - crack * 0.3 - foot * 0.2;
 	AO_LIGHT_AFFECT = 0.4;
-	float bump = 0.35 * (1.0 - smoothstep(12.0, 45.0, length(VERTEX)));
+	float bump = 0.13 * (1.0 - smoothstep(12.0, 45.0, length(VERTEX)));
 	vec3 dpx = dFdx(VERTEX);
 	vec3 dpy = dFdy(VERTEX);
 	vec3 r1 = cross(dpy, NORMAL);
@@ -811,6 +815,8 @@ func respawn_pickup(i: int) -> void:
 func spawn_pickup(i: int) -> void:
 	var site: Dictionary = pickup_sites[i]
 	var pos: Vector3 = site["pos"]
+	if site["kind"] in ["resin", "sugar"] and terrain.biome_at(pos.x, pos.z) == Main.SWAMP:
+		return   # also blocks cached sites and already scheduled respawns
 	var p := Pickup.new()
 	p.kind = site["kind"]
 	p.amount = randi_range(4, 10)
@@ -1023,9 +1029,10 @@ func region_step(budget_ms: float) -> void:
 	var start := Time.get_ticks_usec()
 	while true:
 		if region_job.is_empty():
-			if m.stream.region_queue.is_empty():
+			var key = m.stream.next_region()
+			if key == null:
 				return
-			region_job = new_region_job(m.stream.region_queue.pop_front())
+			region_job = new_region_job(key)
 		var items: Array = region_job["items"]
 		if items.is_empty():
 			region_job = {}
@@ -1033,6 +1040,11 @@ func region_step(budget_ms: float) -> void:
 		var item: Array = items.pop_front()
 		var t_item := m.perf.mark()
 		run_region_item(region_job, item)
+		var spawns: Array = region_job.get("spawns", [])
+		if not spawns.is_empty():
+			region_job.erase("spawns")
+			for k in range(spawns.size() - 1, -1, -1):
+				items.push_front(["spawn", spawns[k]])
 		m.perf.add("r:" + str(item[0]), t_item)
 		if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 			return
@@ -1074,6 +1086,8 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["woodland"])
 	for part in 6:
 		items.append(["creatures", part])   # one kind of creature per step, so no single step is long
+	items.append(["biome_wildlife"])
+	items.append(["antlion"])
 	items.append(["colony"])
 	items.append(["rival"])
 	items.append(["planted"])
@@ -1085,6 +1099,8 @@ func new_region_job(key: Vector2i) -> Dictionary:
 
 func run_region_item(job: Dictionary, item: Array) -> void:
 	match item[0]:
+		"spawn":
+			(item[1] as Callable).call()   # one creature chosen by an earlier step (spawn_later)
 		"tree":
 			region_tree(job)
 		"boulder":
@@ -1133,6 +1149,10 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			WoodlandLandmarks.region(self, job)   # a landmark of each forest woodland: see woodland_landmarks.gd
 		"creatures":
 			region_creatures(job, int(item[1]))
+		"biome_wildlife":
+			region_biome_wildlife(job)
+		"antlion":
+			region_antlion(job)
 		"pickup":
 			spawn_pickup(int(item[1]))
 		"colony":
@@ -1155,6 +1175,47 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			SavannaLandmarks.region(self, job)   # a weaver tree, a great baobab, dung beetles: see savanna_landmarks.gd
 		"rare":
 			RareFinds.region(self, job)
+
+func region_biome_wildlife(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 53817))
+	if rng.randf() > 0.4:
+		return
+	var origin := Vector2(key) * Main.REGION_SIZE
+	var pos := origin + Vector2(rng.randf_range(4.0, 28.0), rng.randf_range(4.0, 28.0))
+	var biome := terrain.biome_at(pos.x, pos.y)
+	if biome not in [Main.PLAINS, Main.FOREST, Main.HIGHLANDS, Main.SAVANNA] or not inland(pos.x, pos.y):
+		return
+	if biome == Main.SAVANNA and rng.randf() > 0.3:
+		return
+	if biome == Main.HIGHLANDS:
+		for obstacle in obstacles_near(pos.x, pos.y):
+			if obstacle.get("kind", "") != "rock":
+				continue
+			var rock: Vector3 = obstacle["pos"]
+			var direction := Vector2.RIGHT.rotated(rng.randf_range(0.0, TAU))
+			var beside := Vector2(rock.x, rock.z) + direction * (float(obstacle["radius"]) + 2.2)
+			if m.stream.region_key(beside.x, beside.y) == key and terrain.biome_at(beside.x, beside.y) == Main.HIGHLANDS and inland(beside.x, beside.y) and not terrain.near_pool(beside.x, beside.y, 2.0) and not near_obstacle(beside.x, beside.y, 2.0):
+				pos = beside
+				break
+	if terrain.near_pool(pos.x, pos.y, 2.0) or near_obstacle(pos.x, pos.y, 2.0):
+		return
+	var at := Vector3(pos.x, terrain.ground_height(pos.x, pos.y) + 0.5, pos.y)
+	if biome == Main.PLAINS:
+		m.pop.spawn_tundra(Grasshopper.new(), at)
+	elif biome == Main.FOREST:
+		m.pop.spawn_tundra(PillBug.new(), at)
+	elif biome == Main.HIGHLANDS:
+		m.pop.spawn_biome_hunter(BiomeHunter.Kind.PSEUDOSCORPION, at)
+	elif biome == Main.SAVANNA:
+		m.pop.spawn_biome_hunter(BiomeHunter.Kind.MANTIS, at)
+func region_antlion(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var site := terrain.antlion_site(key)
+	if site == Vector2.INF or not inland(site.x, site.y):
+		return
+	m.pop.spawn_antlion(Vector3(site.x, terrain.ground_height(site.x, site.y) + 0.1, site.y))
 
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
@@ -1186,6 +1247,7 @@ const SEED_CLOCK_CHANCE := 0.6
 const SEED_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SAVANNA, Main.PLAINS]
 const FIND_TRIES := 4
 const APHID_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SWAMP, Main.SAVANNA, Main.PLAINS]
+const PLAINS_RESOURCE_DENSITY := 0.35
 
 func region_travel(job: Dictionary) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
@@ -1208,6 +1270,8 @@ func region_travel(job: Dictionary) -> void:
 			continue
 		var kind := "crumb"
 		var roll := rng.randf()
+		if biome == Main.DESERT or (biome == Main.PLAINS and spot_roll(p.x, p.y, 52) >= PLAINS_RESOURCE_DENSITY):
+			continue
 		if APHID_BIOMES.has(biome) and roll < 0.3:
 			kind = "aphid"
 		elif biome != Main.DESERT and biome != Main.TUNDRA and roll < 0.7:
@@ -1244,8 +1308,8 @@ func region_tree(job: Dictionary) -> void:
 		return   # trees line the river but stand back from the water
 	if Vector2(x, z).distance_to(Main.STORAGE_XZ) < 14.0:
 		return
-	if terrain.on_grass_hill(x, z):
-		return   # grass hills: short grass only, no trees or bushes
+	if open_grassland(x, z):
+		return
 	var biome := terrain.biome_at(x, z)
 	if rng.randf() > Main.TREE_CHANCE[biome]:
 		return
@@ -1262,6 +1326,9 @@ func region_tree(job: Dictionary) -> void:
 # A fixed random number 0..1 for a spot, the same every time the land is built.
 func spot_roll(x: float, z: float, salt: int) -> float:
 	return float(hash(Vector3i(roundi(x * 10.0), roundi(z * 10.0), salt)) % 100000) / 100000.0
+
+func open_grassland(x: float, z: float) -> bool:
+	return terrain.on_grass_hill(x, z) and Woodlands.index_at(terrain, x, z, Main.PLAINS) == 0
 
 # Dense stands: extra trees where the woods grow thick (terrain.gd stand_density above 1). Its own dice,
 # after everything else in the square, so nothing else moves. Nothing changes round the spawn.
@@ -1283,7 +1350,7 @@ func region_thicket(job: Dictionary) -> void:
 			continue
 		if terrain.streams != null and terrain.streams.near(x, z, 7.0):
 			continue
-		if terrain.on_grass_hill(x, z) or terrain.glade_at(x, z) > 0.2:
+		if open_grassland(x, z) or terrain.glade_at(x, z) > 0.2:
 			continue
 		var biome := terrain.biome_at(x, z)
 		if rng.randf() > Main.TREE_CHANCE[biome]:
@@ -1297,6 +1364,16 @@ func region_thicket(job: Dictionary) -> void:
 # the water, under a heavy, gloomy canopy. Extra trees on their own dice, after everything else in the
 # square, so nothing outside the swamp moves.
 const SWAMP_EXTRA_TREES := 5.0   # on top of the usual sites: about twice as thick as the forest
+
+## Broad planting density for the atlas, without spawning scenery or generating distant pool/glade cells.
+func map_vegetation_density(x: float, z: float) -> float:
+	var biome := terrain.biome_at(x, z)
+	if biome == Main.PLAINS and open_grassland(x, z):
+		return 0.0
+	var expected := Main.TREES_PER_REGION * float(Main.TREE_CHANCE[biome]) * terrain.stand_density(x, z)
+	if biome == Main.SWAMP:
+		expected += SWAMP_EXTRA_TREES
+	return sqrt(clampf(expected / (Main.TREES_PER_REGION * 1.8 + SWAMP_EXTRA_TREES), 0.0, 1.0))
 
 func region_swamp_trees(job: Dictionary) -> void:
 	var key: Vector2i = job["key"]
@@ -1335,10 +1412,10 @@ func region_sundews(job: Dictionary) -> void:
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector3i(key.x, key.y, 6161))
-	var level := terrain.marsh_level()
 	for t in SUNDEW_TRIES:
 		var x := rect.position.x + rng.randf_range(2.0, Main.REGION_SIZE - 2.0)
 		var z := rect.position.y + rng.randf_range(2.0, Main.REGION_SIZE - 2.0)
+		var level := terrain.marsh_level_at(x, z)
 		var y := terrain.ground_height(x, z)
 		if y < level + 0.15 or y > level + 1.6:
 			continue   # only on the damp banks: not under the water, not up on the dry tussocks
@@ -1677,12 +1754,20 @@ void fragment() {
 const PAVEMENT_CHANCE := 0.35   # per desert region
 const PAVEMENT_STONES := 1300
 
+static func desert_pavement_profile(woodland: String) -> Dictionary:
+	match woodland:
+		"Cactus flats":
+			return {"chance": 0.12, "min_radius": 4.0, "max_radius": 6.0, "stone_scale": 0.85}
+		"Joshua tree desert":
+			return {"chance": 0.8, "min_radius": 8.0, "max_radius": 11.0, "stone_scale": 1.6}
+	return {"chance": PAVEMENT_CHANCE, "min_radius": 4.0, "max_radius": 7.0, "stone_scale": 1.0}
+
 func region_pavement(job: Dictionary) -> void:
-	var rng: RandomNumberGenerator = job["rng"]
 	var key: Vector2i = job["key"]
 	var prng := RandomNumberGenerator.new()
 	prng.seed = hash(Vector3i(key.x, key.y, 3307))   # its own dice, so nothing else in the region changes
-	if prng.randf() > PAVEMENT_CHANCE:
+	var roll := prng.randf()
+	if roll > 0.8:
 		return
 	var rect: Rect2 = m.stream.region_rect(key)
 	# Find the lowest, flattest spot of the region's desert.
@@ -1698,8 +1783,11 @@ func region_pavement(job: Dictionary) -> void:
 			best = p
 	if best == Vector2.INF or not inland(best.x, best.y) or terrain.near_pool(best.x, best.y, 3.0):
 		return
+	var profile := desert_pavement_profile(Woodlands.name_at(terrain, best.x, best.y, Main.DESERT))
+	if roll > float(profile["chance"]):
+		return
 	var buckets: Dictionary = job["pebbles"]
-	var radius := prng.randf_range(4.0, 7.0)
+	var radius := prng.randf_range(float(profile["min_radius"]), float(profile["max_radius"]))
 	var lobe := prng.randf() * TAU
 	for i in PAVEMENT_STONES:
 		var a := prng.randf() * TAU
@@ -1708,9 +1796,11 @@ func region_pavement(job: Dictionary) -> void:
 		var d := sqrt(prng.randf()) * edge
 		var x := best.x + cos(a) * d
 		var z := best.y + sin(a) * d
-		if terrain.dune_hollow(x, z) < 0.25 or near_obstacle(x, z, 0.3):
+		if not rect.has_point(Vector2(x, z)) or terrain.biome_at(x, z) != Main.DESERT \
+				or not inland(x, z) or terrain.near_pool(x, z, 1.3) \
+				or terrain.dune_hollow(x, z) < 0.25 or near_obstacle(x, z, 0.3):
 			continue
-		var size := prng.randf_range(0.22, 0.5) * (1.0 - 0.45 * d / edge)
+		var size := prng.randf_range(0.22, 0.5) * float(profile["stone_scale"]) * (1.0 - 0.45 * d / edge)
 		var squash := Vector3(size, size * prng.randf_range(0.35, 0.55), size * prng.randf_range(0.75, 1.0))
 		var bs := Basis.from_euler(Vector3(prng.randf_range(-0.08, 0.08), prng.randf_range(0.0, TAU), prng.randf_range(-0.08, 0.08))) * Basis().scaled(squash)
 		var pos := Vector3(x, terrain.ground_height(x, z) - size * 0.18, z)
@@ -1761,6 +1851,9 @@ func build_pebbles(job: Dictionary) -> void:
 		m.stream.decor_sets.append({"mm": mm, "pos": b["pos"], "hidden": hidden, "bodies": b["bodies"], "rect": m.stream.region_rect(key)})
 		recheck_dug_decor(m.stream.decor_sets[m.stream.decor_sets.size() - 1])
 
+func forest_log_allowed(x: float, z: float) -> bool:
+	return terrain.biome_at(x, z) == Main.FOREST
+
 # One big solid thing now and then: a fallen log, a hollow stump or a half-buried bottle cap.
 func region_landmark(job: Dictionary) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
@@ -1804,37 +1897,8 @@ func region_landmark(job: Dictionary) -> void:
 	fade_far(mi)
 	body.add_child(mi)
 
-	var col := CollisionShape3D.new()
-	var radius := 1.5
-	match kind:
-		0:
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 0.9
-			cyl.height = 7.0
-			col.shape = cyl
-			col.transform = Transform3D(Basis(Vector3(0, 0, 1), PI / 2.0), Vector3(0, 0.9, 0))
-			radius = 3.8
-		1:
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 1.05
-			cyl.height = 1.7
-			col.shape = cyl
-			col.position = Vector3(0, 0.85, 0)
-			radius = 1.5
-		2:
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 1.5
-			cyl.height = 0.55
-			col.shape = cyl
-			col.position = Vector3(0, 0.275, 0)
-			radius = 1.8
-		3:
-			var sph := SphereShape3D.new()
-			sph.radius = 1.1
-			col.shape = sph
-			col.position = Vector3(0, 1.3, 0)
-			radius = 1.4
-	body.add_child(col)
+	MeshCollision.add(body, mi.mesh, mi.transform)
+	var radius: float = [3.8, 1.5, 1.8, 1.4][kind]
 	add_obstacle({"pos": Vector3(x, gy, z), "radius": radius})
 
 # Flowers, mushrooms, cacti and moss. Each patch is one kind, picked from the biome's list (see flora.gd).
@@ -1843,6 +1907,15 @@ func region_landmark(job: Dictionary) -> void:
 const FLORA_DENSITY := 0.7
 const GLADE_DENSITY := 0.4     # plants kept in each cluster
 const GLADE_PATCH_KEEP := 0.6  # and the share of clusters kept
+
+func meadow_flora_keep(x: float, z: float) -> bool:
+	if meadow_flora_noise == null:
+		meadow_flora_noise = FastNoiseLite.new()
+		meadow_flora_noise.seed = 9237
+		meadow_flora_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		meadow_flora_noise.frequency = 0.055
+	var density := smoothstep(-0.35, 0.35, meadow_flora_noise.get_noise_2d(x, z))
+	return spot_roll(x, z, 9261) < lerpf(0.18, 1.0, density)
 
 func region_flora(job: Dictionary, count: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
@@ -1858,8 +1931,8 @@ func region_flora(job: Dictionary, count: int) -> void:
 			continue
 		if Vector2(cx - m.storage_pos.x, cz - m.storage_pos.z).length() < Main.STORAGE_RADIUS + 3.0:
 			continue
-		if terrain.on_grass_hill(cx, cz):
-			continue   # grass hills: no flowers or other plants
+		if open_grassland(cx, cz):
+			continue
 		var biome := terrain.biome_at(cx, cz)
 		# Each woodland has its own undergrowth: thick under spruce and redwood, open in birch woods (woodlands.gd).
 		if rng.randf() > Woodlands.undergrowth(terrain, cx, cz, biome) / 1.6:
@@ -1873,21 +1946,35 @@ func region_flora(job: Dictionary, count: int) -> void:
 		var info: Array = Flora.PATCH[species]
 		var n := maxi(1, roundi(float(rng.randi_range(int(info[0]), int(info[1]))) * FLORA_DENSITY))
 		var spread := float(info[2])
+		var keep := true
+		if species in GLADE_FLOWERS or species in GLADE_MUSHROOMS:
+			if terrain.glade_at(cx, cz) > 0.25:
+				keep = meadow_flora_keep(cx, cz)
+		var patch_buckets: Dictionary = buckets if keep else {}
 		for i in n:
 			var x := cx + rng.randf_range(-spread, spread)
 			var z := cz + rng.randf_range(-spread, spread)
-			add_flora_instance(buckets, species, x, z, rng)
+			add_flora_instance(patch_buckets, species, x, z, rng)
 
 # Plants one flora instance if the spot allows it.
 func add_flora_instance(buckets: Dictionary, species: int, x: float, z: float, rng: RandomNumberGenerator, need_dry: bool = true) -> void:
-	if not inland(x, z) or terrain.near_pool(x, z) or near_obstacle(x, z, 0.8) or terrain.on_grass_hill(x, z):
+	if not inland(x, z) or terrain.near_pool(x, z) or near_obstacle(x, z, 0.8) or open_grassland(x, z):
 		return
 	var k := terrain.surface_kind(x, z)
 	if k == Blocks.MOUND or k == Blocks.DEAD_MOUND or k == Blocks.STONE or k == Blocks.AIR:
 		return
-	var base := Vector3(x, terrain.ground_height(x, z) - 0.08, z)
 	var sc := rng.randf_range(0.75, 1.3)
 	var tilt := Vector3(rng.randf_range(-0.07, 0.07), rng.randf_range(0.0, TAU), rng.randf_range(-0.07, 0.07))
+	if terrain.biome_at(x, z) == Main.DESERT:
+		if species == 1:
+			species = Flora.DESERT_POPPY
+		if species == Flora.DESERT_MARIGOLD or species == Flora.DESERT_POPPY:
+			var chance := lerpf(0.1, 0.75, terrain.dune_hollow(x, z))
+			if terrain.near_pool(x, z, 1.8):
+				chance = maxf(chance, 0.9)
+			if spot_roll(x, z, 37) >= chance:
+				return
+	var base := Vector3(x, terrain.ground_height(x, z) - 0.08, z)
 	var bs := Basis.from_euler(tilt) * Basis.from_scale(Vector3.ONE * sc)
 	var key := m.stream.region_key(x, z)
 	if not buckets.has(key):
@@ -1995,8 +2082,10 @@ func region_glade(job: Dictionary, tries: int) -> void:
 		var info: Array = Flora.PATCH[species]
 		var n := maxi(1, roundi(float(rng.randi_range(int(info[0]), int(info[1]))) * GLADE_DENSITY))
 		var spread := float(info[2])
+		var keep := meadow_flora_keep(sp.x, sp.y)
+		var patch_buckets: Dictionary = buckets if keep else {}
 		for i in n:
-			add_flora_instance(job["flora"], species, sp.x + rng.randf_range(-spread, spread), sp.y + rng.randf_range(-spread, spread), rng)
+			add_flora_instance(patch_buckets, species, sp.x + rng.randf_range(-spread, spread), sp.y + rng.randf_range(-spread, spread), rng)
 
 const SOLID_BARREL := 7    # flora kinds that are solid (see the list of names in flora.gd)
 const SOLID_SAGUARO := 8
@@ -2115,18 +2204,56 @@ func region_lake(job: Dictionary) -> void:
 			1: LakeLife.seagrass(node, pos, rng)                  # tape grass
 			_: LakeLife.sea_cabbage(node, pos, rng)               # milfoil
 
-	# The bed itself: stones, sunken branches and logs, leaf litter, mussels and snails, stonewort (lake_bed.gd).
-	LakeBed.build(node, Vector3(cx, 0.0, cz), func() -> Vector2: return lake_spot(rect, rng),
+	# The bed itself: stones, sunken branches and logs, leaf litter, mussels and snails, stonewort (lake_bed.gd). It is
+	# the slow part of a lake (tens of milliseconds), so it is made a few tries per step, and everything after it waits
+	# its turn in later steps; spawn_later keeps them in order, so the region's dice are rolled just as before.
+	var bed := LakeBed.start(Vector3(cx, 0.0, cz), func() -> Vector2: return lake_spot(rect, rng),
 		func(x: float, z: float) -> float: return terrain.ground_height(x, z),
 		func(x: float, z: float) -> float: return terrain.pool_dist(lake, x, z) / r,
-		level, rng, Main.LAKE_BED_TRIES, lt["bed"])
+		level, rng, lt["bed"], forest_log_allowed)
+	var lj := {"job": job, "key": rkey, "node": node, "lake": lake, "rect": rect, "rng": rng, "level": level, "r": r,
+		"lt": lt, "mid_d": mid_d}
+	var left := Main.LAKE_BED_TRIES
+	while left > 0:
+		spawn_later(job, lake_bed_part.bind(lj, bed, mini(left, LAKE_BED_TRIES_PER_STEP)))
+		left -= LAKE_BED_TRIES_PER_STEP
+	spawn_later(job, lake_bed_finish.bind(lj, bed))
+	spawn_later(job, lake_extras.bind(lj))
+	spawn_later(job, lake_lilies.bind(lj))
+	spawn_later(job, lake_fish.bind(lj))
 
-	# What only some kinds of lake have: reed beds, drowned trees, duckweed, ice, palms, shore rocks.
-	LakeExtras.region(self, job, lake, rect, rng)
+const LAKE_BED_TRIES_PER_STEP := 6
 
-	# Lily pads: small clusters, so there is usually one to swim to.
+# A lake's later steps do nothing if its region was unloaded in the meantime.
+func lake_here(lj: Dictionary) -> bool:
+	var node: Node = lj["node"]
+	return is_instance_valid(node) and m.stream.region_nodes.get(lj["key"]) == node
+
+func lake_bed_part(lj: Dictionary, bed: Dictionary, tries: int) -> void:
+	if lake_here(lj):
+		LakeBed.part(bed, tries)
+
+func lake_bed_finish(lj: Dictionary, bed: Dictionary) -> void:
+	if lake_here(lj):
+		LakeBed.finish(bed, lj["node"])
+
+# What only some kinds of lake have: reed beds, drowned trees, duckweed, ice, palms, shore rocks.
+func lake_extras(lj: Dictionary) -> void:
+	if lake_here(lj):
+		LakeExtras.region(self, lj["job"], lj["lake"], lj["rect"], lj["rng"])
+
+# Lily pads: small clusters, so there is usually one to swim to.
+func lake_lilies(lj: Dictionary) -> void:
+	if not lake_here(lj):
+		return
+	var lake: Dictionary = lj["lake"]
+	var rect: Rect2 = lj["rect"]
+	var rng: RandomNumberGenerator = lj["rng"]
+	var level: float = lj["level"]
+	var r: float = lj["r"]
+	var node: Node3D = lj["node"]
 	var placed: Array[Vector2] = []
-	var clusters := roundi((1.0 + (1.0 if rng.randf() < 0.45 else 0.0)) * float(lt["lilies"]))
+	var clusters := roundi((1.0 + (1.0 if rng.randf() < 0.45 else 0.0)) * float(lj["lt"]["lilies"]))
 	for c_i in clusters:
 		for t in 12:
 			var sp := lake_spot(rect, rng)
@@ -2158,18 +2285,27 @@ func region_lake(job: Dictionary) -> void:
 				placed.append(pp)
 			break
 
-	# Fish: only where the water is deep, a few aggressive among many passive.
-	if mid_d < 0.72:
-		for i in int(Main.FISH_PER_REGION + rng.randf()):
-			var sp := lake_spot(rect, rng)
-			if terrain.pool_dist(lake, sp.x, sp.y) / r > 0.7:
-				continue
-			var gh := terrain.ground_height(sp.x, sp.y)
-			if level - gh < 2.5:
-				continue
-			var y := rng.randf_range(gh + 0.8, level - 0.9)
-			var fish_mix: Array = lt["fish"]
-			m.pop.spawn_fish(Vector3(sp.x, y, sp.y), lake, rng.randf() < float(fish_mix[0]), LakeTypes.weighted(fish_mix[1], rng.randf()))
+# Fish: only where the water is deep, a few aggressive among many passive. Each one is made in a step of its own.
+func lake_fish(lj: Dictionary) -> void:
+	if not lake_here(lj) or float(lj["mid_d"]) >= 0.72:
+		return
+	var lake: Dictionary = lj["lake"]
+	var rect: Rect2 = lj["rect"]
+	var rng: RandomNumberGenerator = lj["rng"]
+	var level: float = lj["level"]
+	var r: float = lj["r"]
+	for i in int(Main.FISH_PER_REGION + rng.randf()):
+		var sp := lake_spot(rect, rng)
+		if terrain.pool_dist(lake, sp.x, sp.y) / r > 0.7:
+			continue
+		var gh := terrain.ground_height(sp.x, sp.y)
+		if level - gh < 2.5:
+			continue
+		var y := rng.randf_range(gh + 0.8, level - 0.9)
+		var fish_mix: Array = lj["lt"]["fish"]
+		var aggressive := rng.randf() < float(fish_mix[0])
+		var species := LakeTypes.weighted(fish_mix[1], rng.randf())
+		spawn_later(lj["job"], func() -> void: m.pop.spawn_fish(Vector3(sp.x, y, sp.y), lake, aggressive, species))
 
 # A random point inside a region.
 func lake_spot(rect: Rect2, rng: RandomNumberGenerator) -> Vector2:
@@ -2195,10 +2331,14 @@ func region_pickups(job: Dictionary) -> void:
 			continue
 		if terrain.near_pool(x, z) or near_obstacle(x, z, 2.0):
 			continue
-		var options: Array = Main.BIOME_RESOURCES[terrain.biome_at(x, z)]
+		var biome := terrain.biome_at(x, z)
+		var options: Array = Main.BIOME_RESOURCES[biome]
+		var kind: String = options[rng.randi() % options.size()]
+		if biome == Main.PLAINS and spot_roll(x, z, 53) >= PLAINS_RESOURCE_DENSITY:
+			continue
 		pickup_sites.append({
 			"pos": Vector3(x, terrain.ground_height(x, z) + 0.3, z),
-			"kind": options[rng.randi() % options.size()],
+			"kind": kind,
 		})
 		region_sites[rkey].append(pickup_sites.size() - 1)
 		job["items"].append(["pickup", pickup_sites.size() - 1])
@@ -2225,6 +2365,13 @@ func boss_allowed(key: Vector2i) -> bool:
 # numbers are used in the same order as before.
 const SWAMP_EXTRA_FIREFLIES := 2
 
+# Creatures take a few milliseconds each to make, so a region's are made one per step, straight after the step that
+# chose them (region_step). Where they go and every roll of the region's dice are still decided in that step.
+func spawn_later(job: Dictionary, spawn: Callable) -> void:
+	if not job.has("spawns"):
+		job["spawns"] = []
+	(job["spawns"] as Array).append(spawn)
+
 func region_creatures(job: Dictionary, part: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	var rkey: Vector2i = job["key"]
@@ -2232,7 +2379,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 		for i in int(Main.FIREFLIES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 3.0)
 			if inland(sp.x, sp.y) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
-				m.pop.spawn_firefly(Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + 3.0, sp.y))
+				var fp := Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + 3.0, sp.y)
+				spawn_later(job, func() -> void: m.pop.spawn_firefly(fp))
 		# The swamp gets more: clouds of them over the still water at night. Their own dice.
 		var mid := region_spot(job, Main.REGION_SIZE * 0.5 - 0.01)
 		if terrain.biome_weights(mid.x, mid.y)[3] > 0.5:
@@ -2242,7 +2390,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				var fx := mid.x + frng.randf_range(-14.0, 14.0)
 				var fz := mid.y + frng.randf_range(-14.0, 14.0)
 				if inland(fx, fz):
-					m.pop.spawn_firefly(Vector3(fx, terrain.air_floor(fx, fz) + frng.randf_range(1.5, 4.0), fz))
+					var fp := Vector3(fx, terrain.air_floor(fx, fz) + frng.randf_range(1.5, 4.0), fz)
+					spawn_later(job, func() -> void: m.pop.spawn_firefly(fp))
 	if part == 1:
 		for i in int(Main.SPIDERS_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
@@ -2252,7 +2401,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				continue
 			if terrain.biome_at(sp.x, sp.y) == Main.SWAMP:
 				continue   # no spiders in the swamp
-			m.pop.spawn_spider(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+			var p := Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y)
+			spawn_later(job, func() -> void: m.pop.spawn_spider(p))
 	if part == 2:
 		for i in int(Main.BEETLES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
@@ -2260,7 +2410,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				continue
 			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
 				continue
-			m.pop.spawn_beetle(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+			var p := Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y)
+			spawn_later(job, func() -> void: m.pop.spawn_beetle(p))
 	if part == 3:
 		for i in int(Main.CENTIPEDES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
@@ -2268,7 +2419,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				continue
 			if sp.distance_to(Main.STORAGE_XZ) < 14.0 or terrain.near_pool(sp.x, sp.y, 2.0) or near_obstacle(sp.x, sp.y, 2.0):
 				continue
-			m.pop.spawn_centipede(Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y))
+			var p := Vector3(sp.x, terrain.ground_height(sp.x, sp.y) + 0.5, sp.y)
+			spawn_later(job, func() -> void: m.pop.spawn_centipede(p))
 	if part == 4:
 		for i in int(Main.DRAGONFLIES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
@@ -2276,7 +2428,8 @@ func region_creatures(job: Dictionary, part: int) -> void:
 				continue
 			if sp.distance_to(Main.STORAGE_XZ) < 30.0:
 				continue   # none right over the start
-			m.pop.spawn_dragonfly(Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + randf_range(7.0, 12.0), sp.y))
+			var p := Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + randf_range(7.0, 12.0), sp.y)
+			spawn_later(job, func() -> void: m.pop.spawn_dragonfly(p))
 	if part != 5:
 		return
 	# Now and then a region holds a boss: one big, tough creature of the same kinds.

@@ -13,7 +13,15 @@ var res_panel: PanelContainer
 var res_rows := {}   # kind -> {"carry": Label, "stored": Label, "parts": [the row's 4 controls]}
 var res_all := false        # false: the panel shows only the resource you used last. [R] or its button shows them all
 var res_latest := ""        # the resource whose carried or stored amount changed last
-var res_seen := {}          # kind -> "carried/stored" text last frame, to notice changes
+var res_seen := {}          # kind -> Vector3i(carried, capacity, stored)
+const TEXT_INTERVAL := 0.1
+const STORAGE_INTERVAL := 0.2
+var text_timer := 0.0
+var storage_timer := 0.0
+var stored_snapshot := {}
+var container_count := -1
+var shown_resource := ""
+var shown_all := false
 var res_toggle: Button
 var soil_bar: ProgressBar
 var water_bar: ProgressBar
@@ -21,6 +29,13 @@ var energy_bar: ProgressBar
 var health_bar: ProgressBar
 var acid_bar: ProgressBar
 var eat_bar: ProgressBar
+var excavation_panel: PanelContainer
+var excavation_bar: ProgressBar
+var excavation_label: Label
+var chamber_sound: AudioStreamPlayer
+var excavation_progress := -1.0
+var excavation_ready_time := 0.0
+var excavation_is_chamber := true
 var flash_rect: ColorRect
 var water_tint: ColorRect
 var last_health := 100.0
@@ -39,10 +54,37 @@ func setup(main: Main) -> void:
 func show_spot(text: String) -> void:
 	spot_text = text
 	spot_time = 6.0
+	text_timer = 0.0
 
 func show_message(text: String) -> void:
 	message = text
 	message_time = 2.0
+	text_timer = 0.0
+
+func show_excavation_progress(fraction: float, chamber: bool) -> void:
+	excavation_progress = clampf(fraction, 0.0, 1.0)
+	excavation_ready_time = 0.0
+	excavation_is_chamber = chamber
+
+func finish_excavation(success: bool, chamber: bool) -> void:
+	excavation_is_chamber = chamber
+	excavation_progress = 1.0 if success else -1.0
+	excavation_ready_time = (1.5 if chamber else 0.25) if success else 0.0
+	if success and chamber and chamber_sound != null:
+		chamber_sound.play()
+
+func update_excavation_progress(delta: float) -> void:
+	if excavation_ready_time > 0.0:
+		excavation_ready_time = maxf(0.0, excavation_ready_time - delta)
+		if excavation_ready_time <= 0.0:
+			excavation_progress = -1.0
+	excavation_panel.visible = excavation_progress >= 0.0 and hud.visible
+	excavation_bar.value = maxf(excavation_progress, 0.0)
+	if excavation_is_chamber:
+		excavation_label.text = "Chamber ready!" if excavation_ready_time > 0.0 else "Carving chamber..."
+	else:
+		excavation_label.text = "Tunnel carved!" if excavation_ready_time > 0.0 else "Carving tunnel..."
+	(excavation_bar.get_child(0) as Label).text = "%d%%" % roundi(excavation_bar.value * 100.0)
 
 # The red flash when you are hurt, and the blue tint when the camera is under water.
 func update_flash(delta: float) -> void:
@@ -67,21 +109,35 @@ func update_flash(delta: float) -> void:
 
 # The hint text, resource panel and bars.
 func update_hud(delta: float) -> void:
+	var had_message := message_time > 0.0
+	var had_spot := spot_time > 0.0
 	message_time -= delta
 	spot_time -= delta
+	update_resources(delta)
+	update_bars()
+	hud.visible = not (m.crafting.is_open or m.storage_ui.is_open)
+	res_panel.visible = hud.visible
+	update_excavation_progress(delta)
+	text_timer -= delta
+	if had_message != (message_time > 0.0) or had_spot != (spot_time > 0.0):
+		text_timer = 0.0
+	if text_timer <= 0.0:
+		text_timer += TEXT_INTERVAL
+		if text_timer <= 0.0:
+			text_timer = TEXT_INTERVAL
+		update_text()
+
+func update_resources(delta: float) -> void:
 	var inv := m.ant.inventory
 	var cap := int(m.ant.carry_cap("sugar"))
-	var hours := fposmod(6.0 + m.atmos.day_time * 24.0, 24.0)
-	var text := "[%s ant]   Day %d   %02d:%02d   %s\n" % [Ant.ROLE_NAMES[m.ant.role], m.atmos.day_count, int(hours), int((hours - floorf(hours)) * 60.0), biome_label()]
-	text = text.rstrip("\n") + "\n"
+	var carried := {}
+	var carry_changed := false
 	for k in res_rows:
 		var have := 0
 		if k == "soil":
 			have = int(m.ant.soil)
 		elif k == "water":
 			have = int(m.ant.water)
-		elif k == "rock":
-			have = m.ant.rocks
 		else:
 			have = int(inv[k])
 		var limit := int(m.ant.carry_cap(k)) if k != "sugar" else cap
@@ -89,20 +145,41 @@ func update_hud(delta: float) -> void:
 			limit = int(m.ant.soil_cap())
 		elif k == "water":
 			limit = int(m.ant.water_cap())
-		res_rows[k]["carry"].text = "%d/%d" % [have, limit]
-		res_rows[k]["stored"].text = "-" if k == "rock" else str(m.building.stored(k))
-		var now := "%s %s" % [res_rows[k]["carry"].text, res_rows[k]["stored"].text]
-		if res_seen.has(k) and res_seen[k] != now:
-			res_latest = k
-		res_seen[k] = now
+		carried[k] = Vector2i(have, limit)
+		if not res_seen.has(k) or res_seen[k].x != have or res_seen[k].y != limit:
+			carry_changed = true
+	storage_timer -= delta
+	if storage_timer <= 0.0 or carry_changed or container_count != Registry.count("containers"):
+		stored_snapshot = m.building.stored_totals()
+		container_count = Registry.count("containers")
+		storage_timer = STORAGE_INTERVAL + minf(storage_timer, 0.0)
+		if storage_timer <= 0.0:
+			storage_timer = STORAGE_INTERVAL
+	for k in res_rows:
+		var amounts: Vector2i = carried[k]
+		var stored := int(stored_snapshot.get(k, 0.0))
+		var now := Vector3i(amounts.x, amounts.y, stored)
+		if res_seen.get(k) != now:
+			res_rows[k]["carry"].text = "%d/%d" % [amounts.x, amounts.y]
+			res_rows[k]["stored"].text = str(stored)
+			if res_seen.has(k):
+				res_latest = k
+			res_seen[k] = now
 	# Folded, only the last resource you used shows (sugar before you have used anything).
 	var show_one := res_latest if res_latest != "" else "sugar"
-	for k in res_rows:
-		for c: Control in res_rows[k]["parts"]:
-			c.visible = res_all or k == show_one
-	res_toggle.text = "Hide  [R]" if res_all else "All resources  [R]"
-	res_panel.offset_bottom = res_panel.offset_top   # the panel fits its rows, so it shrinks again when folded
+	if shown_resource != show_one or shown_all != res_all:
+		shown_resource = show_one
+		shown_all = res_all
+		for k in res_rows:
+			for c: Control in res_rows[k]["parts"]:
+				c.visible = res_all or k == show_one
+		res_toggle.text = "Hide  [R]" if res_all else "All resources  [R]"
+		res_panel.offset_bottom = res_panel.offset_top
 
+func update_text() -> void:
+	var hours := fposmod(6.0 + m.atmos.day_time * 24.0, 24.0)
+	var text := "[%s ant]   Day %d   %02d:%02d   %s\n" % [Ant.ROLE_NAMES[m.ant.role], m.atmos.day_count, int(hours), int((hours - floorf(hours)) * 60.0), biome_label()]
+	text = text.rstrip("\n") + "\n"
 	if m.building.build_mode:
 		text += "\nBUILD MODE\n"
 		for i in Main.PIECE_ORDER.size():
@@ -133,14 +210,14 @@ func update_hud(delta: float) -> void:
 			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number or Alt ring centre] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
 		else:
 			if m.show_help:
-				text += "[Hold click] dig   [Hold X + click] fill   [Hold right click] smooth   [E] open box or barrel, tend garden bed   [,] choose seed\n"
+				text += "[Hold click] dig   [Hold X + click] fill   [Right click] smooth   [Hold X + right click] level floor or wall   [E] open box or barrel, tend garden bed   [,] choose seed\n"
 				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat (3 sugar)   [Q] feed queen\n"
-				text += "[Hold Alt] hotbar ring   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] tunnel shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
-				text += "   [Y] soil to rock   [V] throw rock"
+				text += "[Hold Alt] wheel: hotbar and paint tabs   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] dig shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
+				text += "   [Shift+%s] switch ammo   [Y] craft ammo   [V] throw ammo" % Settings.pretty(Settings.bound.get(KEY_V, KEY_V))
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+P] paint   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Shift+'] test weather   [F1] hide help"
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Shift+'] test weather   [F1] hide help"
 			elif help_line_on:
-				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Shift+P] paint   [Shift+T] plant"
+				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Hold Alt] paint tab   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
 			if m.upgrades != null:
 				text += "\n" + m.upgrades.hud_line()
@@ -175,10 +252,11 @@ func update_hud(delta: float) -> void:
 		text += "\n" + message
 	if spot_time > 0.0:
 		text += "\n" + spot_text
-	hud.text = m.settings.relabel(text) if m.settings != null else text
-	hud.visible = not (m.crafting.is_open or m.storage_ui.is_open)
-	res_panel.visible = hud.visible
+	var relabeled: String = m.settings.relabel(text) if m.settings != null else text
+	if hud.text != relabeled:
+		hud.text = relabeled
 
+func update_bars() -> void:
 	soil_bar.max_value = m.ant.soil_cap()
 	water_bar.max_value = m.ant.water_cap()
 	health_bar.max_value = m.ant.max_health
@@ -226,6 +304,8 @@ func setup_map() -> void:
 	m.world_map.half = float(Main.HALF)
 	m.world_map.river_width = float(Main.RIVER_WIDTH)
 	m.world_map.biome_fn = m.terrain.biome_at
+	m.world_map.biome_weights_fn = m.terrain.biome_weights
+	m.world_map.vegetation_fn = m.content.map_vegetation_density
 	m.world_map.edge_fn = edge_at_xz
 	m.world_map.start_pos = Main.STORAGE_XZ
 	m.world_map.visible = false
@@ -242,6 +322,9 @@ func add_rivers_to_map() -> void:
 			for i in range(0, pts.size(), 4):
 				line.append(Vector2(pts[i].x, pts[i].y))
 				wl.append((m.terrain.streams.widths[r] as PackedFloat32Array)[i])
+			if (pts.size() - 1) % 4 != 0:
+				line.append(Vector2(pts[-1].x, pts[-1].y))
+				wl.append((m.terrain.streams.widths[r] as PackedFloat32Array)[-1])
 			m.world_map.river_lines.append(line)
 			m.world_map.river_widths.append(wl)
 
@@ -418,7 +501,6 @@ func setup_hud() -> void:
 		["ash", "Ash", Pickup.KINDS["ash"]["color"]],
 		["soil", "Soil", Color(0.55, 0.36, 0.18)],
 		["water", "Water", Color(0.25, 0.55, 0.9)],
-		["rock", "Rocks", Color(0.55, 0.55, 0.58)],
 	]
 	for r in rows:
 		var swatch := ColorRect.new()
@@ -488,6 +570,7 @@ func setup_hud() -> void:
 	eat_bar.offset_bottom = 128.0
 	eat_root.add_child(eat_bar)
 	eat_bar.visible = false
+	setup_excavation_progress(eat_root)
 	flash_rect = ColorRect.new()
 	flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	flash_rect.color = Color(0.8, 0.05, 0.05, 0.0)
@@ -500,6 +583,64 @@ func setup_hud() -> void:
 	water_tint.visible = false
 	layer.add_child(water_tint)
 	m.add_child(layer)
+
+func setup_excavation_progress(parent: Control) -> void:
+	excavation_panel = PanelContainer.new()
+	excavation_panel.set_anchors_preset(Control.PRESET_CENTER)
+	excavation_panel.offset_left = -150.0
+	excavation_panel.offset_right = 150.0
+	excavation_panel.offset_top = 150.0
+	excavation_panel.offset_bottom = 228.0
+	excavation_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	excavation_panel.visible = false
+	var leaf := StyleBoxFlat.new()
+	leaf.bg_color = Color(0.14, 0.19, 0.08, 0.95)
+	leaf.border_color = Crafting.Art.OLIVE
+	leaf.set_border_width_all(2)
+	leaf.corner_radius_top_left = 22
+	leaf.corner_radius_bottom_right = 22
+	leaf.corner_radius_top_right = 4
+	leaf.corner_radius_bottom_left = 4
+	leaf.content_margin_left = 18
+	leaf.content_margin_right = 18
+	leaf.content_margin_top = 6
+	leaf.content_margin_bottom = 10
+	excavation_panel.add_theme_stylebox_override("panel", leaf)
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	excavation_panel.add_child(box)
+	excavation_label = Label.new()
+	excavation_label.text = "Carving chamber..."
+	excavation_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	excavation_label.add_theme_font_override("font", Crafting.Art.font(Crafting.CAVEAT, 700))
+	excavation_label.add_theme_font_size_override("font_size", 26)
+	excavation_label.add_theme_color_override("font_color", Color(0.95, 0.9, 0.75))
+	excavation_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(excavation_label)
+	excavation_bar = make_bar(box, Color(0.56, 0.73, 0.3), 1.0)
+	excavation_bar.custom_minimum_size = Vector2(260, 16)
+	excavation_bar.step = 0.001
+	excavation_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var track: StyleBoxFlat = excavation_bar.get_theme_stylebox("background")
+	track.border_color = Crafting.Art.OLIVE
+	(excavation_bar.get_child(0) as Label).add_theme_font_size_override("font_size", 12)
+	parent.add_child(excavation_panel)
+	chamber_sound = AudioStreamPlayer.new()
+	chamber_sound.volume_db = -22.0
+	var samples := PackedByteArray()
+	var rate := 22050
+	samples.resize(int(rate * 0.35) * 2)
+	for i in samples.size() / 2:
+		var t := float(i) / rate
+		var envelope := minf(t / 0.012, 1.0) * exp(-t * 13.0)
+		var note := (sin(TAU * 660.0 * t) + 0.4 * sin(TAU * 990.0 * t)) * envelope * 0.5
+		samples.encode_s16(i * 2, int(note * 32767.0))
+	var sound := AudioStreamWAV.new()
+	sound.format = AudioStreamWAV.FORMAT_16_BITS
+	sound.mix_rate = rate
+	sound.data = samples
+	chamber_sound.stream = sound
+	parent.add_child(chamber_sound)
 
 func make_bar(parent: Control, color: Color, max_v: float) -> ProgressBar:
 	var bar := ProgressBar.new()

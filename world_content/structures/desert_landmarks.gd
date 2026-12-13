@@ -8,7 +8,7 @@ extends RefCounted
 #                   stash something left in there long ago.
 #   Rusty tin can   an old food tin lying on its side, its lid torn open and bent back, rusting through, a
 #                   scrap of faded label still on it. Sand has drifted in at the open end, so you can walk
-#                   straight in; at the back is a crust of dried-up syrup (sugar).
+#                   straight in; wind-blown sand and rust cover its floor.
 # Both are solid inside and out (their own meshes as collision), so the ant walks on and inside them, and they
 # count as a roof for the rain and the sandstorm (atmosphere.gd casts rays up).
 # The skull's shape is a distance field meshed once (build_skull), saved as bird_skull.res so the game only
@@ -154,7 +154,7 @@ static func place_skull(c: Content, x: float, z: float, yaw: float, rng: RandomN
 	c.add_obstacle({"pos": body.global_transform * (Vector3(0, 0, -11.0) * SKULL_SCALE), "radius": 3.0 * SKULL_SCALE})
 	c.add_obstacle({"pos": body.global_transform * (Vector3(7.0, 0, -5.0) * SKULL_SCALE), "radius": 3.5 * SKULL_SCALE})
 	# The stash, on the braincase floor.
-	stash(c, body, Vector3(-1.2, 2.1, 5.2) * SKULL_SCALE, "sugar", rng.randi_range(8, 12))
+	stash(c, body, Vector3(-1.2, 2.1, 5.2) * SKULL_SCALE, "silk", rng.randi_range(8, 12))
 	stash(c, body, Vector3(1.3, 2.1, 6.3) * SKULL_SCALE, "ochre", rng.randi_range(3, 5))
 	if rng.randf() < 0.5:
 		stash(c, body, Vector3(0.2, 2.1, 7.4) * SKULL_SCALE, "crystal", rng.randi_range(1, 3))
@@ -444,8 +444,7 @@ static func place_can(c: Content, x: float, z: float, yaw: float, rng: RandomNum
 	c.add_obstacle({"pos": Vector3(x, gy, z), "radius": (CAN_R + 1.0) * CAN_SCALE})
 	c.add_obstacle({"pos": body.global_transform * Vector3(0, 0, CAN_L * 0.35 * CAN_SCALE), "radius": CAN_R * CAN_SCALE})
 	c.add_obstacle({"pos": body.global_transform * Vector3(0, 0, -CAN_L * 0.35 * CAN_SCALE), "radius": CAN_R * CAN_SCALE})
-	# The dried syrup at the closed end.
-	stash(c, body, Vector3(rng.randf_range(-1.5, 1.5), CAN_R * 0.3 + 0.6, CAN_L * 0.5 - 2.5) * CAN_SCALE, "sugar", rng.randi_range(10, 16))
+	stash(c, body, Vector3(rng.randf_range(-1.5, 1.5), CAN_R * 0.3 + 0.6, CAN_L * 0.5 - 2.5) * CAN_SCALE, "pebble", rng.randi_range(10, 16))
 
 static func load_can() -> void:
 	if can_mesh != null:
@@ -464,7 +463,7 @@ static func tin_material() -> ShaderMaterial:
 	return tin_mat
 
 # The can lies along Z, its axis at y = CAN_R (so its side touches y = 0), the open end at -Z.
-# COLOR: r = 1 on the outside of the body (where the label was), g = sand, b = 0 tin / 1 syrup crust.
+# COLOR: r = 1 on the outside of the body (where the label was), g = sand.
 # UV: (distance along, distance round).
 static func build_can() -> ArrayMesh:
 	var P := Parts.new()
@@ -586,9 +585,8 @@ static func build_can() -> ArrayMesh:
 				y -= 1.4 * pow(absf(u), 3.0) * (0.4 + 0.6 * t)
 			else:
 				y -= 0.15 * pow(absf(u), 4.0)   # meeting the wall
-			var syrup := 1.0 if zz > CAN_L * 0.5 - 4.5 and absf(x) < 2.6 + 1.2 * sin(zz * 1.3) else 0.0
 			P.v.append(Vector3(x, y, zz))
-			P.c.append(Color(0.0, 1.0, syrup, 1.0))
+			P.c.append(Color(0.0, 1.0, 0.0, 1.0))
 			P.uv.append(Vector2(zz, x))
 	for i in szn:
 		for j in sx:
@@ -650,7 +648,7 @@ const TIN_SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
 // Old tinplate rusting through. COLOR.r: the outside of the body (the label was here), COLOR.g: drifted sand,
-// COLOR.b: the dried syrup crust. UV: (along, round).
+// UV: (along, round).
 uniform float model_scale = 1.0;
 varying vec3 lp;
 
@@ -678,7 +676,6 @@ void vertex() {
 void fragment() {
 	float outside = COLOR.r;
 	float sandy = COLOR.g;
-	float syrup = COLOR.b;
 	vec2 uv = UV;
 	// Tinplate: a dull silver with fine brushed streaks.
 	vec3 tin = vec3(0.72, 0.71, 0.68) * (0.95 + 0.05 * vn(vec3(uv.x * 0.6, uv.y * 60.0, 0.0))) * (0.9 + 0.12 * vn(lp * 0.4));
@@ -706,17 +703,12 @@ void fragment() {
 	// Sand: the drift at the mouth and the floor inside, rippled.
 	vec3 sand = vec3(0.8, 0.66, 0.45) * (0.85 + 0.2 * vn(lp * 5.0)) * (0.92 + 0.1 * sin(lp.z * 3.0 + vn(lp) * 3.0));
 	col = mix(col, sand, sandy);
-	// The syrup crust: dark amber, glossy, cracked.
-	vec3 crust = vec3(0.45, 0.22, 0.06) * (0.8 + 0.3 * vn(lp * 4.0));
-	float ck = smoothstep(0.03, 0.01, abs(vn(lp * 2.5) - 0.5));
-	crust *= 1.0 - ck * 0.5;
-	col = mix(col, crust, syrup);
 	float shade = FRONT_FACING ? 1.0 : 0.6;
 	ALBEDO = pow(col * shade, vec3(2.2));
 	float metal = (1.0 - rust) * (1.0 - lab) * (1.0 - sandy);
 	METALLIC = metal * 0.55;
-	ROUGHNESS = mix(mix(0.9, 0.42, metal), 0.25, syrup);
-	SPECULAR = mix(0.4, 0.7, syrup);
+	ROUGHNESS = mix(0.9, 0.42, metal);
+	SPECULAR = 0.4;
 	float h = rust * (0.4 + 0.6 * vn(lp * 9.0)) + sandy * vn(lp * 4.0) * 0.4;
 	float bump = 0.2 * (1.0 - smoothstep(10.0, 40.0, length(VERTEX)));
 	vec3 dpx = dFdx(VERTEX);

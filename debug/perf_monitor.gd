@@ -86,6 +86,8 @@ func update(delta: float) -> void:
 		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000]
 	s += "graphics: %s   dust: %s\n" % [Graphics.NAMES[m.gfx.quality], "ON" if m.gfx.motes != null else "not created"]
 	var st := m.stream
+	s += "movement: %s   fall recoveries %d\n" % [
+		"ready" if st.movement_wait_reason.is_empty() else "waiting for " + st.movement_wait_reason, st.fall_recoveries]
 	s += "\nwaiting: columns %d (+%d building) deep %d regions %d meshes %d (+%d)\n" % [
 		st.data_wanted.size(), st.gen_inflight.size(), st.deep_wanted.size(), st.region_queue.size(), st.remesh_queue.size(), st.mesh_inflight.size()]
 	s += "region job items left %d\n" % [int(m.content.region_job.get("items", []).size())]

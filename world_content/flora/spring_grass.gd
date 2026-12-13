@@ -47,10 +47,9 @@ varying vec2 gxz;
 
 void vertex() {
 	t = clamp(VERTEX.y / blade_len, 0.0, 1.0);
-	// A little sway in the wind, more toward the tip.
 	vec3 o = MODEL_MATRIX[3].xyz;
 	gxz = o.xz;
-	float a = bend * arc + sin(TIME * 1.7 + o.x * 0.3 + o.z * 0.2) * 0.04 * (1.0 - bend * 0.7);
+	float a = bend * arc;   // only the drop's weight bends it: there is no wind in the grass
 	float phi = a * t;
 	if (abs(a) > 0.0005) {
 		float r = blade_len / a;

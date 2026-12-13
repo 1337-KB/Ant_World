@@ -69,6 +69,9 @@ func add_blob(mat: StandardMaterial3D, size: Vector3, pos: Vector3) -> void:
 	add_child(mi)
 
 func _physics_process(delta: float) -> void:
+	delta = sim_delta(delta)
+	if delta <= 0.0:
+		return   # far from you: it moves on a later physics step (creature.gd sim_delta)
 	if shelter_step(delta):
 		return   # settling down into the grass at dawn, or rising out of it at dusk
 	if not active:
@@ -156,10 +159,15 @@ func move(step: Vector3) -> void:
 		p.y = maxf(p.y, float(ground_at.call(p.x, p.z)) + 1.2)
 	global_position = p
 
+func animate_visuals(delta: float) -> void:
+	animate(delta)
+
 func animate(delta: float) -> void:
-	model.animate(delta)
+	var elapsed := animation_delta(delta)
+	if elapsed > 0.0:
+		model.animate(elapsed)
+		model.flap(time)
 	flash = maxf(0.0, flash - delta * 3.0)
 	var pulse := 0.5 + 0.5 * sin(time * 3.0 + phase)
 	glow_mat.emission_energy_multiplier = 1.0 + 2.0 * pulse + 3.0 * flash
 	light.light_energy = 0.4 + 0.9 * pulse + flash
-	model.flap(time)

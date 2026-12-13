@@ -45,11 +45,13 @@ func head() -> Vector3:
 func _physics_process(delta: float) -> void:
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
 		return
-	model.animate(delta, 0.0, 0.0, true, false)
+	var elapsed := animation_delta(delta)
+	if elapsed > 0.0:
+		model.animate(elapsed, 0.0, 0.0, true, false)
 	bite_cd -= delta
 	if ant != null and ant.global_position.distance_to(head()) < BITE_REACH and bite_cd <= 0.0:
 		bite_cd = BITE_INTERVAL
-		ant.take_damage(BITE)
+		ant.take_damage(BITE, global_position)
 	lay_timer -= delta
 	if lay_timer <= 0.0:
 		lay_timer = randf_range(18.0, 26.0)

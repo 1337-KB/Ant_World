@@ -23,7 +23,6 @@ render_mode cull_disabled;
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float fade_start = 40.0;
 uniform float fade_end = 65.0;
-uniform vec2 wind_dir = vec2(0.8, 0.6);
 varying float tip;
 varying vec4 tint;
 varying vec2 gxz;
@@ -40,9 +39,7 @@ void vertex() {
 	vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), to + vec3(0.0001, 0.0, 0.0)));   // the card turns to face you, staying upright
 	float fade = 1.0 - smoothstep(fade_start, fade_end, dist);
 	tip = 1.0 - UV.y;
-	float gust = sin(dot(origin.xz, wind_dir) * 0.09 - TIME * 0.9) * 0.5 + 0.5;
-	float bend = (0.1 + 0.22 * gust) * sin(TIME * 1.6 + origin.x * 0.6 + origin.z * 0.45) * tip * tip * sy;
-	vec3 world = origin + right * VERTEX.x * sx * fade + vec3(0.0, 1.0, 0.0) * VERTEX.y * sy * fade + vec3(wind_dir.x, 0.0, wind_dir.y) * bend * fade;
+	vec3 world = origin + right * VERTEX.x * sx * fade + vec3(0.0, 1.0, 0.0) * VERTEX.y * sy * fade;   // still: no wind in the grass
 	POSITION = PROJECTION_MATRIX * VIEW_MATRIX * vec4(world, 1.0);
 	tint = COLOR;
 }

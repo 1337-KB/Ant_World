@@ -3,9 +3,9 @@ extends Control
 ## Your health, acid, water and soil as thin arcs hugging the crosshair (like a stamina wheel),
 ## in place of bars in the corner. Your eyes never have to leave the action.
 ##   left arc            health (red), fills from the bottom up. Dots above it: shell plates you wear.
-##   right arc           acid (green), fills from the bottom up
-##   small arc, low left   water (blue)
-##   small arc, low right  soil (brown)
+##   right arc           water (blue), fills from the bottom up
+##   small arc, upper left   acid (green)
+##   small arc, upper right  soil (brown)
 ##   outer arc, top        warmth (frost blue), in the tundra's cold (cold.gd). Pulses white when you freeze.
 ##   arc across the top    fullness (amber), fills left to right. Shows once you are getting hungry
 ##                         or just ate; pulses when you are hungry, and turns red-orange when you starve.
@@ -28,6 +28,11 @@ const SHOW_AFTER_CHANGE := 3.0       # seconds an arc stays after its value chan
 const FADE := 3.5                    # how fast arcs fade in and out (per second)
 const LOW := 0.3                     # below this share of health the arc pulses
 const IDLE := 0.3                    # how visible an arc stays when it has nothing to tell you (0 hides it)
+const HIT_MARK_TIME := 0.2
+const DEFEAT_MARK_TIME := 0.45
+const DAMAGE_MARK_TIME := 1.2
+const DAMAGE_MARK_LIMIT := 6
+const DODGE_COLOR := Color("78e2df")
 
 var ant: Ant
 var main: Main     # the ant is made after the HUD, so it is picked up from here once it exists
@@ -36,11 +41,20 @@ var last := {}       # name -> value last frame, to notice changes
 var since := {}      # name -> seconds since it last changed
 var shown := {}      # name -> current opacity
 var clock := 0.0
+var hit_mark := 0.0
+var defeat_mark := 0.0
+var damage_marks: Array = []
+var bite_warning := 0
+var bite_remaining := 0.0
+var bite_kind := ""
 var seed_kind := ""      # the seeds in your hand while planting, shown in the middle of the arcs
 var seed_shown := 0.0    # how visible the seed picture is (fades in when you take your seeds out)
 var seed_since := 99.0   # seconds since you last changed seeds, so the name shows briefly
 var last_crop := -1      # the garden bed seed picked with [,] (farm.gd), to notice when it changes
 var crop_since := 99.0   # seconds since it changed: its picture shows for a moment
+const AMMO_SHOW := 1.6
+var ammo_since := AMMO_SHOW
+var last_ammo := -1
 const CROP_SHOW := 2.5
 
 func _ready() -> void:
@@ -55,7 +69,73 @@ func _process(delta: float) -> void:
 		ant = main.ant
 	if ant == null:
 		return
+	if not ant.attack_landed.is_connected(show_hit):
+		ant.attack_landed.connect(show_hit)
+	if not ant.damage_from.is_connected(show_damage):
+		ant.damage_from.connect(show_damage)
+	if not ant.died.is_connected(clear_damage):
+		ant.died.connect(clear_damage)
 	clock += delta
+	update_ammo(delta)
+	hit_mark = maxf(0.0, hit_mark - delta)
+	defeat_mark = maxf(0.0, defeat_mark - delta)
+	for i in range(damage_marks.size() - 1, -1, -1):
+		damage_marks[i]["time"] -= delta
+		if damage_marks[i]["time"] <= 0.0:
+			damage_marks.remove_at(i)
+	bite_warning = 0
+	bite_remaining = 0.0
+	bite_kind = ""
+	var next_bite := INF
+	for node in Registry.of("creatures"):
+		var creature := node as Creature
+		if creature == null or creature.ant != ant or not creature.active or not creature.can_process():
+			continue
+		var remaining := INF
+		var duration := 0.0
+		var cue := 0.0
+		var kind := ""
+		if creature is Centipede:
+			var centipede := creature as Centipede
+			if not centipede.dead and centipede.state == Centipede.State.BITE_WINDUP and centipede.global_position.distance_to(ant.global_position) <= Centipede.BITE_RANGE * centipede.size * 1.5:
+				remaining = centipede.bite_windup
+				duration = Centipede.BITE_WINDUP_TIME
+				cue = Centipede.BITE_DODGE_CUE
+				kind = "CENTIPEDE"
+		elif creature is Spider:
+			var spider := creature as Spider
+			if not spider.dead and spider.state == Spider.State.BITE_WINDUP and spider.global_position.distance_to(ant.global_position) <= Spider.BITE_RANGE * spider.size * 1.5:
+				remaining = spider.bite_windup
+				duration = Spider.BITE_WINDUP_TIME
+				cue = Spider.BITE_DODGE_CUE
+				kind = "SPIDER"
+		elif creature is BiomeHunter:
+			var hunter := creature as BiomeHunter
+			if not hunter.dead and hunter.state == BiomeHunter.State.WINDUP and hunter.global_position.distance_to(ant.global_position) <= BiomeHunter.ATTACK_RANGE * 1.5:
+				remaining = hunter.windup
+				duration = BiomeHunter.WINDUP_TIME
+				cue = BiomeHunter.DODGE_CUE
+				kind = "MANTIS" if hunter.kind == BiomeHunter.Kind.MANTIS else "PINCER"
+		elif creature is Antlion:
+			var antlion := creature as Antlion
+			if antlion.dying < 0.0 and antlion.state == Antlion.State.WINDUP and antlion.global_position.distance_to(ant.global_position) <= Antlion.ATTACK_RANGE * 1.5:
+				remaining = antlion.windup
+				duration = Antlion.WINDUP_TIME
+				cue = Antlion.DODGE_CUE
+				kind = "ANTLION"
+		elif creature.has_method("dodge_countdown"):
+			# Creatures that time their own blows (the Orchid Empress): [seconds left, whole warning, cue, name].
+			var countdown: Array = creature.call("dodge_countdown")
+			if not countdown.is_empty():
+				remaining = countdown[0]
+				duration = countdown[1]
+				cue = countdown[2]
+				kind = countdown[3]
+		if remaining < next_bite:
+			next_bite = remaining
+			bite_remaining = clampf(remaining / duration, 0.0, 1.0)
+			bite_warning = 2 if remaining <= cue else 1
+			bite_kind = kind
 	vals["health"] = clampf(ant.health / maxf(ant.max_health, 1.0), 0.0, 1.0)
 	vals["acid"] = clampf(ant.acid / maxf(ant.acid_max, 1.0), 0.0, 1.0)
 	vals["water"] = clampf(ant.water / maxf(ant.water_cap(), 1.0), 0.0, 1.0)
@@ -100,6 +180,58 @@ func _process(delta: float) -> void:
 	seed_since += delta
 	seed_shown = move_toward(seed_shown, 1.0 if kind != "" else 0.0, FADE * 2.0 * delta)
 	queue_redraw()
+
+func show_hit(defeated: bool) -> void:
+	if defeated:
+		defeat_mark = DEFEAT_MARK_TIME
+	else:
+		hit_mark = HIT_MARK_TIME
+	queue_redraw()
+
+func show_damage(direction: Vector3) -> void:
+	for mark in damage_marks:
+		if (mark["direction"] as Vector3).dot(direction) > 0.94:
+			mark["direction"] = direction
+			mark["time"] = DAMAGE_MARK_TIME
+			queue_redraw()
+			return
+	if damage_marks.size() >= DAMAGE_MARK_LIMIT:
+		damage_marks.pop_front()
+	damage_marks.append({"direction": direction, "time": DAMAGE_MARK_TIME})
+	queue_redraw()
+
+func clear_damage() -> void:
+	damage_marks.clear()
+	queue_redraw()
+
+func dodge_protection() -> float:
+	return clampf(ant.invuln / Ant.EVADE_TIME, 0.0, 1.0) if ant != null else 0.0
+
+func update_ammo(delta: float) -> void:
+	if last_ammo != -1 and last_ammo != ant.selected_ammo:
+		ammo_since = 0.0
+	else:
+		ammo_since += delta
+	last_ammo = ant.selected_ammo
+
+func ammo_opacity() -> float:
+	return clampf((AMMO_SHOW - ammo_since) / 0.45, 0.0, 1.0)
+
+func damage_screen_direction(direction: Vector3) -> Vector2:
+	if ant == null or not is_instance_valid(ant.camera):
+		return Vector2.ZERO
+	var up := ant.global_transform.basis.y.normalized()
+	var camera_basis := ant.camera.global_transform.basis.orthonormalized()
+	var forward := -camera_basis.z
+	forward -= up * forward.dot(up)
+	if forward.length_squared() < 0.0001:
+		forward = camera_basis.y - up * camera_basis.y.dot(up)
+	if forward.length_squared() < 0.0001:
+		return Vector2.ZERO
+	forward = forward.normalized()
+	var right := forward.cross(up).normalized()
+	var result := Vector2(direction.dot(right), -direction.dot(forward))
+	return result.normalized() if result.length_squared() > 0.0001 else Vector2.ZERO
 
 # While planting: a picture of the plant your seeds grow into, in the middle of the arcs, with how
 # many you have. Its name shows underneath for a moment after you change seeds.
@@ -154,21 +286,82 @@ func _draw() -> void:
 	var w := maxf(6.0, r * 0.15)
 	var r2 := r * 1.34
 	var w2 := w * 0.85
-	draw_seed(c, r)
+	if ammo_opacity() > 0.01:
+		draw_ammo(c, r)
+	else:
+		draw_seed(c, r)
+	if bite_warning > 0:
+		var font := get_theme_default_font()
+		var attack := " STRIKE" if bite_kind in ["PINCER", "MANTIS"] else " BITE"
+		var text := bite_kind + attack
+		if bite_warning == 2:
+			var left := Settings.pretty(Settings.bound.get(KEY_A, KEY_A))
+			var right := Settings.pretty(Settings.bound.get(KEY_D, KEY_D))
+			var back := Settings.pretty(Settings.bound.get(KEY_S, KEY_S))
+			var dash := Settings.pretty(Settings.bound.get(Ant.DASH_KEY, Ant.DASH_KEY))
+			text = "%s/%s/%s + %s TO DODGE!" % [left, right, back, dash]
+		var font_size := 24
+		var text_width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var pos := c + Vector2(-text_width * 0.5, r * 1.8 + 32.0)
+		var colour := Color("ff5948") if bite_warning == 2 else Color("ffd25c")
+		draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 5, Color.BLACK)
+		draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, colour)
+		var bar := Rect2(c.x - 90.0, pos.y + 9.0, 180.0, 8.0)
+		draw_rect(bar.grow(2.0), Color.BLACK)
+		draw_rect(bar, Color(0.18, 0.14, 0.12, 0.95))
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * bite_remaining, bar.size.y)), colour)
+	var dodge := dodge_protection()
+	if dodge > 0.0:
+		var radius := r * 0.68
+		var span := deg_to_rad(20.0 + 40.0 * dodge)
+		var colour := Color(DODGE_COLOR, 0.6 + 0.35 * dodge)
+		for angle in [0.0, PI]:
+			draw_arc(c, radius, angle - span, angle + span, 24, Color(0.0, 0.0, 0.0, 0.75), 5.0, true)
+			draw_arc(c, radius, angle - span, angle + span, 24, colour, 2.5, true)
 	# The crosshair itself: a small dot with a dark rim, exactly at the middle of the arcs.
 	draw_circle(c, 3.5, Color(0, 0, 0, 0.6))
 	draw_circle(c, 2.2, Color(1, 1, 1, 0.95))
+	if main != null and main.dig != null and main.dig.chamber_feedback != "":
+		var box := Rect2(c - Vector2(17, 17), Vector2(34, 34))
+		draw_rect(box, Color(0, 0, 0, 0.9), false, 5.0, true)
+		draw_rect(box, Color(1.0, 0.18, 0.14), false, 2.5, true)
+		var font := get_theme_default_font()
+		var at := Vector2(0, c.y + r * 1.34 + 30.0)
+		draw_string_outline(font, at, main.dig.chamber_feedback, HORIZONTAL_ALIGNMENT_CENTER, size.x, 16, 4, Color.BLACK)
+		draw_string(font, at, main.dig.chamber_feedback, HORIZONTAL_ALIGNMENT_CENTER, size.x, 16, Color(1.0, 0.7, 0.66))
+	if hit_mark > 0.0 or defeat_mark > 0.0:
+		var defeated := defeat_mark > 0.0
+		var alpha := defeat_mark / DEFEAT_MARK_TIME if defeated else hit_mark / HIT_MARK_TIME
+		var colour := Color(1.0, 0.4, 0.2, alpha) if defeated else Color(1.0, 0.96, 0.8, alpha)
+		for x in [-1.0, 1.0]:
+			for y in [-1.0, 1.0]:
+				var direction := Vector2(x, y).normalized()
+				var start := c + direction * 8.0
+				var end := c + direction * (20.0 if defeated else 16.0)
+				draw_line(start, end, Color(0.0, 0.0, 0.0, alpha * 0.8), 5.0, true)
+				draw_line(start, end, colour, 2.5, true)
+	for mark in damage_marks:
+		var direction := damage_screen_direction(mark["direction"])
+		if direction == Vector2.ZERO:
+			continue
+		var side := Vector2(-direction.y, direction.x)
+		var center := c + direction * r * 1.65
+		var alpha := clampf(float(mark["time"]) / DAMAGE_MARK_TIME * 2.0, 0.0, 1.0)
+		var points := PackedVector2Array([center + direction * 11.0, center - direction * 6.0 + side * 8.0, center - direction * 6.0 - side * 8.0])
+		draw_colored_polygon(points, Color(0.18, 0.0, 0.0, alpha * 0.85))
+		var inner := PackedVector2Array([center + direction * 7.0, center - direction * 4.0 + side * 5.0, center - direction * 4.0 - side * 5.0])
+		draw_colored_polygon(inner, Color(1.0, 0.23, 0.16, alpha))
 	var pulse := 1.0
 	var h: float = vals.get("health", 1.0)
 	if h < LOW:
 		pulse = 0.65 + 0.35 * sin(clock * 7.0)
 	# Health: the left arc, from its bottom end (PI - SPAN/2) up toward the top.
 	arc(c, r, w, PI - SPAN * 0.5, -1.0, SPAN, h, HEALTH, float(shown["health"]), pulse)
-	# Acid: the right arc, from bottom-right up.
-	arc(c, r, w, SPAN * 0.5, 1.0, SPAN, float(vals.get("acid", 1.0)), ACID, float(shown["acid"]), 1.0)
-	# Water and soil: small arcs underneath, filling outward from the middle.
-	arc(c, r2, w2, PI * 0.5 + 0.06, -1.0, SMALL_SPAN, float(vals.get("water", 0.0)), WATER, float(shown["water"]), 1.0)
-	arc(c, r2, w2, PI * 0.5 - 0.06, 1.0, SMALL_SPAN, float(vals.get("soil", 0.0)), SOIL, float(shown["soil"]), 1.0)
+	# Water: the right arc, from bottom-right up.
+	arc(c, r, w, SPAN * 0.5, 1.0, SPAN, float(vals.get("water", 0.0)), WATER, float(shown["water"]), 1.0)
+	# Acid and soil sit above the ant, filling from the sides toward the top.
+	arc(c, r2, w2, -PI + 0.17, -1.0, SMALL_SPAN, float(vals.get("acid", 1.0)), ACID, float(shown["acid"]), 1.0, ant.selected_ammo == Ant.Ammo.ACID_BOMB)
+	arc(c, r2, w2, -0.17, 1.0, SMALL_SPAN, float(vals.get("soil", 0.0)), SOIL, float(shown["soil"]), 1.0, ant.selected_ammo == Ant.Ammo.ROCK)
 	# Fullness: across the top, filling left to right. Hungry, it pulses; empty, it turns red-orange.
 	var food := float(vals.get("food", 1.0))
 	var fpulse := 1.0
@@ -206,17 +399,43 @@ func _draw() -> void:
 			draw_circle(p, rad + 1.0, Color(0, 0, 0, 0.5 * hs))
 			draw_circle(p, rad, Color(SHELL, hs * lerpf(0.4, 1.0, life)))
 
+func draw_ammo(c: Vector2, r: float) -> void:
+	var alpha := ammo_opacity()
+	if alpha <= 0.01 or main == null or main.crafting == null:
+		return
+	var bomb := ant.selected_ammo == Ant.Ammo.ACID_BOMB
+	var color := ACID if bomb else SHELL
+	var pic := main.crafting.icons.ammo_icon(ant.selected_ammo)
+	draw_circle(c, r * 0.48, Color(0, 0, 0, 0.32 * alpha))
+	if pic != null:
+		var s := r * (1.0 + 0.12 * clampf(1.0 - ammo_since / 0.18, 0.0, 1.0))
+		draw_texture_rect(pic, Rect2(c - Vector2.ONE * s * 0.5, Vector2.ONE * s), false, Color(1, 1, 1, alpha))
+	var font := get_theme_default_font()
+	var count := "%d/%d" % [ant.acid_bombs, ant.acid_bomb_cap()] if bomb else "%d/%d" % [ant.rocks, ant.rock_cap()]
+	var label := ("Acid bombs  " if bomb else "Rocks  ") + count
+	var width := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+	var at := c + Vector2(-width * 0.5, r * 1.34 + 26.0)
+	draw_string_outline(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 4, Color(0, 0, 0, alpha * 0.8))
+	draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(color, alpha))
+
 # One arc: a dark outline and track over its whole span, then the coloured share filled from its start,
 # with rounded ends. Angles are in screen terms (0 = right, PI/2 = down). dir +1 fills toward smaller angles.
-func arc(c: Vector2, r: float, w: float, start: float, dir: float, span: float, share: float, col: Color, alpha: float, pulse: float) -> void:
+func arc(c: Vector2, r: float, w: float, start: float, dir: float, span: float, share: float, col: Color, alpha: float, pulse: float, selected: bool = false) -> void:
+	if selected:
+		alpha = maxf(alpha, 0.65)
 	if alpha <= 0.01:
 		return
 	var a0 := start
 	var a1 := start - dir * span
 	var lo := minf(a0, a1)
 	var hi := maxf(a0, a1)
-	cap_arc(c, r, lo, hi, w + 4.0, Color(0, 0, 0, 0.55 * alpha))
-	cap_arc(c, r, lo, hi, w, Color(col.darkened(0.65), 0.75 * alpha))
+	if selected:
+		cap_arc(c + Vector2(0, 1.0), r, lo, hi, w + 1.6, Color(0, 0, 0, 0.35))
+		cap_arc(c, r, lo, hi, w + 1.2, Color(col.darkened(0.4), 0.85))
+		cap_arc(c + Vector2(-0.2, -0.5), r, lo, hi, w + 0.6, Color(col.lightened(0.08), 0.5))
+	else:
+		cap_arc(c, r, lo, hi, w + 1.0, Color(0, 0, 0, 0.55 * alpha))
+	cap_arc(c, r, lo, hi, w, Color(col.darkened(0.65), 0.95 if selected else 0.75 * alpha))
 	if share <= 0.002:
 		return
 	var f1 := start - dir * span * share

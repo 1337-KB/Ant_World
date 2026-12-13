@@ -28,9 +28,28 @@ static func material() -> StandardMaterial3D:
 # middle of the lake a point is (0 middle, 0.8 the shore); level is the water surface.
 # weights: how common each thing is in this kind of lake (lake_types.gd "bed"): cobbles, boulders, branches,
 # leaf litter, shells, stonewort.
-static func build(parent: Node, origin: Vector3, spot: Callable, ground: Callable, share: Callable, level: float, rng: RandomNumberGenerator, tries: int, weights: Array = [1.0, 0.3, 0.7, 1.1, 0.6, 1.4]) -> void:
-	var b := Flora.Builder.new()
-	var made_log := false
+static func build(parent: Node, origin: Vector3, spot: Callable, ground: Callable, share: Callable, level: float, rng: RandomNumberGenerator, tries: int, weights: Array = [1.0, 0.3, 0.7, 1.1, 0.6, 1.4], log_allowed: Callable = Callable()) -> void:
+	var bed := start(origin, spot, ground, share, level, rng, weights, log_allowed)
+	part(bed, tries)
+	finish(bed, parent)
+
+# The same in pieces, so a lake can make its bed a few tries per step (content.gd region_lake): start() once,
+# part() as often as wanted (the dice are rolled in the same order as one build()), then finish().
+static func start(origin: Vector3, spot: Callable, ground: Callable, share: Callable, level: float, rng: RandomNumberGenerator, weights: Array = [1.0, 0.3, 0.7, 1.1, 0.6, 1.4], log_allowed: Callable = Callable()) -> Dictionary:
+	return {"b": Flora.Builder.new(), "made_log": false, "origin": origin, "spot": spot, "ground": ground, "share": share,
+		"level": level, "rng": rng, "weights": weights, "log_allowed": log_allowed}
+
+static func part(bed: Dictionary, tries: int) -> void:
+	var b: Flora.Builder = bed["b"]
+	var origin: Vector3 = bed["origin"]
+	var spot: Callable = bed["spot"]
+	var ground: Callable = bed["ground"]
+	var share: Callable = bed["share"]
+	var level: float = bed["level"]
+	var rng: RandomNumberGenerator = bed["rng"]
+	var weights: Array = bed["weights"]
+	var log_allowed: Callable = bed["log_allowed"]
+	var made_log: bool = bed["made_log"]
 	for t in tries:
 		var sp: Vector2 = spot.call()
 		var f: float = share.call(sp.x, sp.y)
@@ -50,7 +69,7 @@ static func build(parent: Node, origin: Vector3, spot: Callable, ground: Callabl
 			0: cobbles(b, at, gnd, rng)
 			1: boulder(b, at, rng)
 			2:
-				if not made_log and depth > 1.5 and rng.randf() < 0.12:
+				if not made_log and depth > 1.5 and rng.randf() < 0.12 and (not log_allowed.is_valid() or log_allowed.call(sp.x, sp.y)):
 					sunken_log(b, at, gnd, rng)
 					made_log = true
 				else:
@@ -58,6 +77,10 @@ static func build(parent: Node, origin: Vector3, spot: Callable, ground: Callabl
 			3: leaf_litter(b, at, gnd, rng, shallow)
 			4: shells(b, at, gnd, rng)
 			_: stonewort(b, at, gnd, rng)
+	bed["made_log"] = made_log
+
+static func finish(bed: Dictionary, parent: Node) -> void:
+	var b: Flora.Builder = bed["b"]
 	if b.verts.is_empty():
 		return
 	var mi := MeshInstance3D.new()
@@ -65,7 +88,7 @@ static func build(parent: Node, origin: Vector3, spot: Callable, ground: Callabl
 	mi.material_override = material()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
-	mi.global_position = origin
+	mi.global_position = bed["origin"]
 
 static func h(x: float) -> float:
 	return FloraModels.hash1(x)

@@ -43,13 +43,14 @@ void fragment() {
 	float thick = max(0.0, (-v.z) - (-VERTEX.z));
 	float deep = 1.0 - exp(-thick * murk);
 
-	// Ripples from two drifting noise layers, laid out in world space, so they run across the
-	// whole pool with no seams and no grid. Far away the water calms, so it doesn't shimmer.
-	float calm = 1.0 - smoothstep(25.0, 140.0, length(VERTEX));
+	// Broad swells and smaller cross-ripples fade with distance to keep the surface from sparkling.
+	float calm = 1.0 - smoothstep(18.0, 100.0, length(VERTEX));
 	vec2 p = wpos.xz;
-	vec2 na = texture(wave_a, p * 0.045 + vec2(TIME * 0.012, TIME * 0.008)).rg * 2.0 - 1.0;
-	vec2 nb = texture(wave_b, p * 0.11 + vec2(-TIME * 0.018, TIME * 0.015)).rg * 2.0 - 1.0;
-	vec2 slope = (na * 0.6 + nb * 0.4) * (0.3 * calm + 0.04);
+	vec2 na = texture(wave_a, p * 0.038 + vec2(TIME * 0.008, TIME * 0.005)).rg * 2.0 - 1.0;
+	vec2 q = vec2(p.x * 0.085 + p.y * 0.018, p.y * 0.085 - p.x * 0.018);
+	vec2 nb = texture(wave_b, q + vec2(-TIME * 0.012, TIME * 0.009)).rg * 2.0 - 1.0;
+	nb = vec2(nb.x * 0.978 - nb.y * 0.207, nb.x * 0.207 + nb.y * 0.978);
+	vec2 slope = (na * 0.7 + nb * 0.3) * (0.25 * calm + 0.03);
 	vec3 n_world = normalize(vec3(slope.x, 1.0, slope.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	if (!FRONT_FACING) {
@@ -62,7 +63,7 @@ void fragment() {
 	// Only the last sliver fades, so the waterline stays a clean line instead of a milky haze over the sand.
 	float shore = smoothstep(0.0, 0.12, thick);
 	ALPHA = clamp(mix(0.25, 0.93, deep) + fres * 0.2, 0.0, 0.95) * shore;
-	ROUGHNESS = 0.12;
+	ROUGHNESS = 0.18;
 	SPECULAR = 0.5;
 }
 """
@@ -79,12 +80,12 @@ func make_wave_tex(noise_seed: int, freq: float) -> NoiseTexture2D:
 	t.height = 256
 	t.seamless = true
 	t.as_normal_map = true
-	t.bump_strength = 6.0
+	t.bump_strength = 4.0
 	t.noise = n
 	return t
 
 # ---------- Water surfaces ----------
-# Water is not a solid shape. Each body is a flat surface at its water line, drawn only
+# Water is not a solid shape. Each body follows its water line (locally sloping near swamp outlets), drawn only
 # over ground that is actually open air with ground underneath. So it follows the real
 # shape of the pool or cavity, and if you dig out the floor, the water drains away there.
 
@@ -128,6 +129,15 @@ func marsh_owns(p: Dictionary, c: Vector2i) -> bool:
 	var x0 := roundi(float(p["x"]) - half)
 	var z0 := roundi(float(p["z"]) - half)
 	return c.x >= x0 and c.x < x0 + Terrain.MARSH_SQ and c.y >= z0 and c.y < z0 + Terrain.MARSH_SQ
+
+func body_level_at(p: Dictionary, x: float, z: float) -> float:
+	var level := float(p.get("level_now", p["level0"]))
+	if p.get("kind", "") == "marsh":
+		return m.terrain.marsh_level_at(x, z) - (float(p["level0"]) - level)
+	return level
+
+func marsh_channel(x: float, z: float) -> bool:
+	return m.terrain.streams != null and m.terrain.streams.near(x, z, 2.2)
 
 # Open air at the water line, with ground below to hold the water.
 func is_water_cell(x: int, z: int, level: float, support: int) -> bool:
@@ -229,6 +239,7 @@ func _rebuild_water(p: Dictionary) -> void:
 	p["drawn_fill"] = fill   # what the surface shows, so refilling knows when it has risen enough to redraw
 	var floor_y: float = p["floor"]
 	var level := floor_y + (float(p["level0"]) - floor_y) * fill
+	p["level_now"] = level
 	if fill < 0.03 or level - floor_y < 0.5:
 		body.mesh = null
 		p["cells"] = {}
@@ -260,7 +271,7 @@ func _rebuild_water(p: Dictionary) -> void:
 			if seen.has(c):
 				continue
 			seen[c] = true
-			if is_water_cell(c.x, c.y, level, support):
+			if not marsh_channel(c.x, c.y) and is_water_cell(c.x, c.y, body_level_at(p, c.x, c.y), support):
 				queue.append(c)
 	else:
 		for dx in range(-1, 2):
@@ -288,7 +299,9 @@ func _rebuild_water(p: Dictionary) -> void:
 				continue   # this water belongs to the next piece of the river
 			if is_marsh and (not marsh_owns(p, n) or m.terrain.near_pool(float(n.x), float(n.y), 1.2)):
 				continue   # pools and lakes have their own water
-			if is_water_cell(n.x, n.y, level, support):
+			if is_marsh and marsh_channel(n.x, n.y):
+				continue   # the flowing river ribbon owns the channel
+			if is_water_cell(n.x, n.y, body_level_at(p, n.x, n.y), support):
 				queue.append(n)
 
 	if not is_instance_valid(body) or p.get("mesh") != body:
@@ -301,7 +314,6 @@ func _rebuild_water(p: Dictionary) -> void:
 
 	# Find the ground under every wet cell, so the water can be drawn as a solid body.
 	var floors := {}
-	var y0 := floori(level)
 	var fi := 0
 	for c in queue:
 		fi += 1
@@ -309,6 +321,8 @@ func _rebuild_water(p: Dictionary) -> void:
 			slice = await _yield_if_late(slice)
 			p["slice"] = slice
 		var fl := floor_y
+		var cell_level := body_level_at(p, c.x, c.y)
+		var y0 := floori(cell_level)
 		for k in range(0, support + 2):
 			var dd := world.get_density(c.x, y0 - k, c.y)
 			if dd > 0.0:
@@ -316,7 +330,7 @@ func _rebuild_water(p: Dictionary) -> void:
 				var t := dd / (dd - d_up) if dd != d_up else 0.0
 				fl = float(y0 - k) + clampf(t, 0.0, 1.0)
 				break
-		floors[c] = minf(fl, level - 0.2)
+		floors[c] = minf(fl, cell_level - 0.2)
 	p["cells"] = floors
 	p["level_now"] = level
 
@@ -343,9 +357,10 @@ func _rebuild_water(p: Dictionary) -> void:
 				var nb2: Vector2i = c + d
 				if surface.has(nb2):
 					continue
-				if is_marsh and not marsh_owns(p, nb2):
+				if is_marsh and (not marsh_owns(p, nb2) or marsh_channel(nb2.x, nb2.y)):
 					continue   # swamp water stays in its own square, so neighbours never draw the same spot twice
-				if world.sample_density(Vector3(nb2.x, level, nb2.y)) <= 0.0 and world.sample_density(Vector3(nb2.x, level - 1.5, nb2.y)) > 0.0:
+				var local_level := body_level_at(p, nb2.x, nb2.y)
+				if world.sample_density(Vector3(nb2.x, local_level, nb2.y)) <= 0.0 and world.sample_density(Vector3(nb2.x, local_level - 1.5, nb2.y)) > 0.0:
 					surface[nb2] = true
 					next.append(nb2)
 		if next.is_empty():
@@ -362,7 +377,7 @@ func _rebuild_water(p: Dictionary) -> void:
 		for dx in range(-1, 2):
 			for dz in range(-1, 2):
 				var nb3 := Vector2i(c.x + dx, c.y + dz)
-				if is_marsh and not marsh_owns(p, nb3):
+				if is_marsh and (not marsh_owns(p, nb3) or marsh_channel(nb3.x, nb3.y)):
 					continue
 				if not surface.has(nb3):
 					ring[nb3] = true
@@ -378,10 +393,10 @@ func _rebuild_water(p: Dictionary) -> void:
 			slice = await _yield_if_late(slice)
 			p["slice"] = slice
 		var b0 := verts.size()
-		verts.append(Vector3(c.x - 0.5, level, c.y - 0.5))
-		verts.append(Vector3(c.x + 0.5, level, c.y - 0.5))
-		verts.append(Vector3(c.x + 0.5, level, c.y + 0.5))
-		verts.append(Vector3(c.x - 0.5, level, c.y + 0.5))
+		for offset: Vector2 in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]:
+			var x: float = c.x + offset.x
+			var z: float = c.y + offset.y
+			verts.append(Vector3(x, body_level_at(p, x, z), z))
 		for k in 4:
 			norms.append(Vector3.UP)
 		idx.append_array([b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3])
@@ -434,7 +449,7 @@ func water_surface_at(pos: Vector3) -> float:
 		var cells: Dictionary = p.get("cells", {})
 		if cells.is_empty() or not cells.has(cell):
 			continue
-		var level := float(p["level_now"])
+		var level := body_level_at(p, pos.x, pos.z)
 		if pos.y < level and pos.y > float(cells[cell]) - 1.0:
 			return level
 	var lv := long_river_level(pos)
@@ -469,7 +484,7 @@ func camera_underwater() -> bool:
 		var cells: Dictionary = p.get("cells", {})
 		if cells.is_empty() or not cells.has(cell):
 			continue
-		if pos.y < float(p["level_now"]) and pos.y > float(cells[cell]):
+		if pos.y < body_level_at(p, pos.x, pos.z) and pos.y > float(cells[cell]):
 			return true
 	return pos.y < long_river_level(pos)
 
@@ -549,7 +564,7 @@ func near_water_cell(p: Dictionary, a: Vector3) -> bool:
 	var cells: Dictionary = p.get("cells", {})
 	if cells.is_empty():
 		return false
-	var level := float(p["level_now"])
+	var level := body_level_at(p, a.x, a.z)
 	if a.y > level + 2.5 or a.y < level - 6.0:
 		return false
 	var cx := roundi(a.x)

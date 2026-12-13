@@ -98,10 +98,11 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		cs.shape = pair[0]
 		cs.transform = pair[1]
 		body.add_child(cs)
-	var tcs := CollisionShape3D.new()
-	tcs.shape = v["trunk_shape"]
-	tcs.position = v["trunk_pos"]
-	body.add_child(tcs)
+	if v["shapes"].is_empty():
+		var tcs := CollisionShape3D.new()
+		tcs.shape = v["trunk_shape"]
+		tcs.position = v["trunk_pos"]
+		body.add_child(tcs)
 	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4))})
 	return body
 
@@ -162,7 +163,9 @@ static func spruce(rng: RandomNumberGenerator) -> Dictionary:
 	var shapes: Array = []
 	lb.card_kind = "needle"
 	var bark := Color(0.26, 0.17, 0.11)
+	OakTree.start_shapes(shapes, wb, 0.3)
 	rod(wb, Vector3.ZERO, Vector3(0, H, 0), r * 1.2, r * 0.12, bark, 8)
+	OakTree.end_shapes()
 	var base := Color(0.07, 0.22, 0.12).lerp(Color(0.11, 0.3, 0.16), rng.randf())
 	var widest := rng.randf_range(7.0, 9.0)
 	var y0 := H * 0.16

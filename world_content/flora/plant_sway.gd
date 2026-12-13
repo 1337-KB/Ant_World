@@ -3,9 +3,9 @@ extends RefCounted
 
 # Wind for everything that grows that is not grass: wildflowers, bushes, ferns, tree canopies and
 # the layered needles of pines and spruces. One shared shader bends each plant more the higher up a
-# vertex is, so the base stays planted and the tip or the leaf mass moves. The same rolling gusts
-# that ripple the grass (see GRASS_SHADER in main.gd) pass through, so a whole meadow, bush and
-# canopy move together. Flowers and bushes also lean away from you as you walk past.
+# vertex is, so the base stays planted and the tip or the leaf mass moves. A slow gust rolls across
+# the land so neighbouring plants move together. (The grass itself stands still: it has no wind.)
+# Flowers and bushes also lean away from you as you walk past.
 # Mushrooms, cacti, logs and trunks are rigid and keep plain materials.
 
 const SHADER_CODE := """
@@ -99,9 +99,9 @@ static func get_shader() -> Shader:
 
 # How tall each swaying wildflower kind is, so the bend can be spread over its height.
 # Kinds not listed here use 1.6.
-const FLORA_HEIGHT := {0: 1.4, 1: 1.45, 2: 2.4, 3: 1.1, 4: 2.1, 5: 2.6, 6: 2.8, 9: 1.4, 11: 0.3, 18: 1.0, 19: 0.6, 20: 2.0, 21: 2.0, 22: 1.7, 26: 1.7, 27: 2.6}
+const FLORA_HEIGHT := {0: 1.4, 1: 1.45, 2: 2.4, 3: 1.1, 4: 2.1, 5: 2.6, 6: 2.8, 9: 1.4, 11: 0.3, 18: 1.0, 19: 0.6, 20: 2.0, 21: 2.0, 22: 1.7, 26: 1.7, 27: 2.6, 29: 1.2}
 # Flora kinds that move. The rest (cacti, mushrooms, moss, litter, twigs, acorns) are rigid.
-const FLORA_SWAYS := [0, 1, 2, 3, 4, 5, 6, 9, 11, 18, 19, 20, 21, 22, 26, 27]
+const FLORA_SWAYS := [0, 1, 2, 3, 4, 5, 6, 9, 11, 18, 19, 20, 21, 22, 26, 27, 29]
 # Bushes and shrubs rustle gently; flowers and reeds bend further.
 const BUSHES := [20, 21, 27]
 

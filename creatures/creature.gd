@@ -43,6 +43,17 @@ func room_at(p: Vector3) -> bool:
 	var d := body_depth(p)
 	return d < IN_EARTH or d <= body_depth(global_position) - 0.01
 
+# A clear destination may be on the other side of a thin wall or floor.
+func room_along(p: Vector3) -> bool:
+	if not earth_at.is_valid():
+		return true
+	var from := global_position
+	var steps := maxi(1, ceili(from.distance_to(p) / 0.25))
+	for i in range(1, steps + 1):
+		if not room_at(from.lerp(p, float(i) / steps)):
+			return false
+	return true
+
 var max_health := 30.0
 var health := 30.0
 var nocturnal := false      # true for creatures that only come out at night
@@ -64,6 +75,7 @@ var kind_species := 0        # which species of its kind (creature_kinds.gd); 0 
 var species_name := ""       # its name, shown when you target it
 var damage_mult := 1.0       # how much harder it hits than the normal creature
 var is_minion := false      # a helper summoned by a boss: no loot, never respawns
+var respawns := true
 var boss_loot := 40         # how many units of its loot a boss drops
 var intro_done := false     # the camera has already swung to this boss when you first came near
 var ring: MeshInstance3D      # glowing cracks on the ground warning of a boss move you can dodge
@@ -73,6 +85,89 @@ var ridden := false
 var ride_dir := Vector3.ZERO     # flat direction the rider wants to go
 var ride_speed := 0.0
 var ride_climb := 0.0            # flyers only: up (+) or down (-) speed
+
+const VISUAL_NEAR := 32.0
+const VISUAL_FAR := 80.0
+const VISUAL_MID_INTERVAL := 1.0 / 30.0
+const VISUAL_FAR_INTERVAL := 1.0 / 15.0
+var visual_elapsed := 0.0
+var visual_wait := 0.0
+var visual_interval := 0.0
+
+# Only model poses use this clock. Movement, combat, lights and death keep their own full-rate updates.
+func animation_delta(delta: float) -> float:
+	var camera := get_viewport().get_camera_3d()
+	var interval := 0.0
+	if camera != null and not is_boss and not ridden:
+		var radius := maxf(8.0 * maxf(size, 1.0), hit_radius + hit_offset.length())
+		if uses_trail:
+			radius = maxf(radius, 24.0 * size)
+		var distance := camera.global_position.distance_to(global_position)
+		var near_player := is_instance_valid(ant) and ant.global_position.distance_squared_to(global_position) <= pow(VISUAL_NEAR + radius, 2.0)
+		if distance > VISUAL_NEAR + radius and not near_player:
+			for plane: Plane in camera.get_frustum():
+				if plane.distance_to(global_position) > radius:
+					visual_elapsed = 0.0
+					visual_wait = 0.0
+					visual_interval = 0.0
+					return 0.0
+			interval = VISUAL_MID_INTERVAL if distance <= VISUAL_FAR + radius else VISUAL_FAR_INTERVAL
+	if interval < visual_interval:
+		visual_wait = 0.0
+	visual_elapsed += delta
+	visual_wait -= delta
+	if interval > 0.0 and visual_wait > 0.000001:
+		return 0.0
+	var elapsed := visual_elapsed
+	visual_elapsed = 0.0
+	if interval != visual_interval or interval <= 0.0:
+		visual_wait = interval
+	else:
+		visual_wait += interval
+		if visual_wait < 0.0:
+			visual_wait = interval
+	visual_interval = interval
+	return elapsed
+
+func animate_visuals(delta: float) -> void:
+	var elapsed := animation_delta(delta)
+	if elapsed > 0.0 and has_method("animate"):
+		call("animate", elapsed)
+
+# Thinking and moving (_physics_process) get distance tiers too. Within SIM_NEAR of you, where every creature notices,
+# chases and bites, a creature runs every physics step; past it, every second step while it is on screen and every
+# fourth while it is out of view, each creature on its own beat so the work spreads evenly over the steps. The skipped
+# time is handed on, so its speeds and timers stay true. Bosses, mounts, and creatures you hurt lately run every step.
+const SIM_NEAR := 32.0
+var sim_elapsed := 0.0
+var sim_every := 1
+var sim_steps := randi() % 12   # its own beat
+var sim_skip := false    # true when the last physics step was skipped, for subclasses that check what happened in it
+
+# The time to move this creature by in this physics step, or 0 when it waits for a later step.
+func sim_delta(delta: float) -> float:
+	sim_elapsed += delta
+	sim_steps += 1
+	sim_skip = sim_every > 1 and sim_steps % sim_every != 0
+	if sim_skip:
+		return 0.0
+	var step := sim_elapsed
+	sim_elapsed = 0.0
+	sim_every = sim_tier()
+	return step
+
+func sim_tier() -> int:
+	if is_boss or ridden or dying >= 0.0 or since_hurt < ALERT_TIME or not is_instance_valid(ant):
+		return 1
+	var radius := maxf(2.0 * maxf(size, 1.0), hit_radius + hit_offset.length())
+	if ant.global_position.distance_to(global_position) - radius <= SIM_NEAR:
+		return 1
+	var camera := get_viewport().get_camera_3d()
+	if camera != null:
+		for plane: Plane in camera.get_frustum():
+			if plane.distance_to(global_position) > radius:
+				return 4   # out of view
+	return 2
 
 func make_boss(title: String, scale_to: float, health_mult: float, damage: float, hue_shift: float = 0.0) -> void:
 	is_boss = true
@@ -93,8 +188,11 @@ func hit_center() -> Vector3:
 	return global_position + global_transform.basis * hit_offset
 
 func _ready() -> void:
-	Registry.add(self, "creatures")
+	Registry.add(self, "creatures", 8.0 * size)
 	health = max_health
+
+func _notification(what: int) -> void:
+	Registry.track_transform(self, "creatures", what)
 
 # Grows (or shrinks) the creature to a new size, with its body, hit zone and health bar.
 func resize(to: float) -> void:
@@ -106,6 +204,7 @@ func resize(to: float) -> void:
 	hit_radius *= k
 	hit_offset *= k
 	bar_height *= k
+	Registry.update_spatial(self, "creatures", 8.0 * size)
 
 ## Out or hidden. With `smooth` (the day turning, atmosphere.gd) it does not just vanish: going
 ## in, it walks home to its den and sinks into it; coming out, it climbs out of the den.
@@ -187,8 +286,7 @@ func shelter_step(delta: float) -> bool:
 			var k2 := clampf(shelter_t / DEN_RISE_TIME, 0.0, 1.0)
 			global_position = global_position.move_toward(d, sink_depth() / DEN_RISE_TIME * delta * 1.2)
 			set_fade(1.0 - k2)
-			if has_method("animate"):
-				call("animate", delta)
+			animate_visuals(delta)
 			if k2 >= 1.0:
 				shelter = 0
 				set_fade(0.0)
@@ -202,8 +300,7 @@ func go_home(d: Vector3, delta: float) -> void:
 		call("stick_to_ground", delta)
 	if uses_trail:
 		update_trail()   # a centipede's body follows its head
-	if has_method("animate"):
-		call("animate", delta)
+	animate_visuals(delta)
 
 ## Fades the whole body (0 solid, 1 gone), for going into and out of the den.
 func set_fade(a: float) -> void:
@@ -398,7 +495,7 @@ func hurt_motion(delta: float) -> void:
 		knock = Vector3.ZERO
 		return
 	var step := knock * delta
-	if not bool(call("blocked", knock.normalized(), step.length() + 0.4, true)) and room_at(global_position + step):
+	if not bool(call("blocked", knock.normalized(), step.length() + 0.4, true)) and room_along(global_position + step):
 		global_position += step
 	knock *= exp(-7.0 * delta)
 
@@ -812,7 +909,7 @@ func push_apart(delta: float) -> void:
 		sep_timer = 0.2
 		neighbours.clear()
 		sep_vec = Vector3.ZERO
-		for c in Registry.of("creatures"):
+		for c in Registry.nearby("creatures", global_position, 8.0 * size):
 			var o := c as Creature
 			if o == self or not o.solid:
 				continue
@@ -838,7 +935,7 @@ func push_apart(delta: float) -> void:
 		var dir := off / d if d > 0.01 else Vector3(randf() - 0.5, 0, randf() - 0.5).normalized()
 		var share := 1.0 if oc is TermiteQueen else 0.5
 		var to := global_position + dir * (need - d) * share
-		if room_at(to):   # never shoved into the earth (a crowded tunnel pushed them into its walls)
+		if room_along(to):   # never shoved through earth in a crowded tunnel
 			global_position = to
 
 # Eases the surface normal toward a new one without the error Godot's slerp throws when the two are almost the same
@@ -958,7 +1055,7 @@ func scorched() -> void:
 func nearest_fire() -> Node3D:
 	var best: Node3D = null
 	var best_d := FIRE_FEAR + body_radius * size
-	for f in Registry.of("fires"):
+	for f in Registry.nearby("fires", global_position, FIRE_FEAR + body_radius * size):
 		if not is_instance_valid(f):
 			continue
 		var fire := f as Fire
@@ -969,7 +1066,7 @@ func nearest_fire() -> Node3D:
 			best_d = d
 			best = fire
 	# A lit campfire keeps everything well away (campfire.gd).
-	for c in Registry.of("campfires"):
+	for c in Registry.nearby("campfires", global_position, Campfire.FEAR + body_radius * size):
 		if not is_instance_valid(c):
 			continue
 		var cf := c as Campfire
@@ -1211,10 +1308,11 @@ func ease_stop(delta: float) -> void:
 		cur_speed = 0.0
 		return
 	cur_speed = move_toward(cur_speed, 0.0, maxf(cur_speed, 4.0) * 4.0 * delta)
-	if call("blocked", last_dir, cur_speed * delta + 0.5, true):
+	var to := global_position + last_dir * cur_speed * delta
+	if call("blocked", last_dir, cur_speed * delta + 0.5, true) or not room_along(to):
 		cur_speed = 0.0
 		return
-	global_position += last_dir * cur_speed * delta
+	global_position = to
 	if cur_speed > 0.8:
 		set("moving", true)   # legs keep going while it glides to a stop
 

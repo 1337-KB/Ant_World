@@ -62,7 +62,9 @@ func _physics_process(delta: float) -> void:
 		return
 	time += delta
 	# She breathes slowly, her abdomen ripples and her antennae and little legs fidget.
-	model.animate(delta, 0.0)
+	var elapsed := animation_delta(delta)
+	if elapsed > 0.0:
+		model.animate(elapsed, 0.0)
 	timer -= delta
 	if timer <= 0.0:
 		timer = SPAWN_INTERVAL * randf_range(0.8, 1.2)

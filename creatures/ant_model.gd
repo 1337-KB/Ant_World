@@ -1,72 +1,76 @@
 class_name AntModel
 extends Node3D
 
-# An ant's body, built in code and modelled on carpenter ants (Camponotus). Three castes:
+# An ant's body, modelled on carpenter ants (Camponotus). Three castes:
 #   WORKER   (minor worker) the player's normal ant: a modest head, long slender legs and antennae
-#   SOLDIER  (major worker) a huge, broad, squarish head with heavy toothed jaws, shorter and thicker
-#            legs and antennae, a slightly bigger body
+#   SOLDIER  (major worker) a huge, broad head cut in behind like a heart, with heavy toothed jaws, shorter
+#            and thicker legs and antennae, a slightly bigger body
 #   QUEEN    a big, tall mesosoma that once held flight muscles (with the scars where her wings broke
 #            off), three small ocelli on top of the head, larger eyes, and a swollen gaster whose plates
 #            are pushed apart so the pale skin between them shows
 #
 # Anatomy, front to back (the ant faces -Z, the ground is at y = GROUND):
-#   head      heart-shaped from above, with compound eyes, a clypeus, curved mandibles and two elbowed
-#             antennae (a long scape, then 11 bead-like funiculus segments)
+#   head      ovoid, with compound eyes, a keeled clypeus, frontal ridges, toothed triangular jaws, palps and
+#             two elbowed antennae (a long scape, then 11 bead-like funiculus segments)
 #   mesosoma  the "chest". All six legs attach under it.
-#   petiole   the thin upright scale that forms the waist
-#   gaster    the rear. Four overlapping plates with pale amber edges and a few golden hairs.
+#   petiole   the thick upright scale that forms the waist
+#   gaster    the rear. Four overlapping plates with pale amber edges, golden hairs, the acidopore at the tip.
 # Each leg is coxa, trochanter, femur, tibia (with a spur) and a five-part tarsus ending in claws.
 #
-# Every part is a smooth mesh lofted from cross-sections (see loft()). The legs are placed every frame
-# by inverse kinematics: each foot has a spot on the ground, and the femur and tibia bend to reach it,
-# with the knee pushed up and out like a real ant's. The feet step in a tripod gait.
+# The body (head, jaws, mesosoma, petiole and gaster, and where its hairs stand) is sculpted from photographs in
+# models/ant/ant_design.gd and baked, one scene per caste; build() loads it. The legs and antennae, which move every
+# frame, are smooth meshes lofted from cross-sections here (see loft()). The legs are placed every frame by inverse
+# kinematics: each foot has a spot on the ground, and the femur and tibia bend to reach it, with the knee pushed up and
+# out like a real ant's. The feet step in a tripod gait.
 #
 # Set `caste` before adding the model to the scene, or call set_caste() later to rebuild it.
-# ant.gd uses body_mat and thorax_mat (it recolours them for classes and armour), set_caste() and
-# animate(). placeable.gd uses a QUEEN model for the colony's queen.
+# ant.gd uses body_mat and thorax_mat (it recolours them for classes and armour; colours given to the shell go through
+# tint()), set_caste(), animate() and sway(). placeable.gd uses a QUEEN model for the colony's queen.
 
 enum { WORKER, SOLDIER, QUEEN }
 
 const GROUND := -0.4          # where the feet rest, in model space (the ant's collision sphere touches here)
-const BASE_COLOR := Color(0.3, 0.158, 0.075)    # dark brown, multiplied by each part's vertex colour
+const BASE_COLOR := Color(0.3, 0.158, 0.075)    # dark brown: the body's colour (see tint())
+# Vertex colours are stored as tints of the body colour divided by TINT_ROOM, since they cannot go above 1: that leaves
+# room for parts lighter than the body (the legs, joints, the gaster plates' pale edges). The materials make up for it.
+const TINT_ROOM := 2.0
 const STRIDE := 0.36          # how far a foot travels in one step
 const DUTY := 0.56            # share of a step a foot spends on the ground
 const STEP_HEIGHT := 0.1
 const STEP_RATE := 30.0       # gait speed in radians per second at full walking speed
 const REACH := 0.8            # rest pose: hip to ankle distance as a share of femur + tibia (lower = higher knees)
 const QUEEN_LENGTH := 2.8     # a queen model's length from jaw tips to gaster tip, in model units
+const SCENES := {
+	WORKER: "res://creatures/models/ant/ant_worker.scn",
+	SOLDIER: "res://creatures/models/ant/ant_soldier.scn",
+	QUEEN: "res://creatures/models/ant/ant_queen.scn",
+}
 
-# Colour multipliers for parts of the body (vertex colours).
-const C_HEAD := Color(0.82, 0.8, 0.8)
-const C_MESO := Color(1.0, 1.0, 1.0)
-const C_GASTER := Color(1.08, 1.0, 0.92)
-const C_MARGIN := Color(2.1, 1.65, 1.15)    # the thin, see-through back edge of each gaster plate
-const C_MEMBRANE := Color(2.6, 2.2, 1.65)   # a queen's stretched pale skin between gaster plates
-const C_LEG := Color(1.3, 1.12, 1.0)
-const C_JOINT := Color(1.75, 1.4, 1.15)
-const C_TARSUS := Color(1.45, 1.22, 1.05)
-const C_JAW := Color(1.15, 0.85, 0.7)
-const C_JAW_EDGE := Color(0.45, 0.32, 0.28)
-const C_ANTENNA := Color(1.35, 1.15, 1.0)
-const C_SCAR := Color(0.6, 0.45, 0.4)
+# Tints of the body colour for the legs and antennae built here (the sculpted body has its own: ant_design.gd).
+const C_LEG := Color(1.18, 1.04, 0.95)
+const C_JOINT := Color(1.5, 1.24, 1.06)
+const C_TARSUS := Color(1.3, 1.12, 1.0)
+const C_CLAW := Color(0.45, 0.32, 0.28)
+const C_ANTENNA := Color(1.24, 1.08, 0.97)
 
-# The shape of each caste. Lengths are in model units, the rest are multipliers on the worker.
+# The shape of each caste. Lengths are in model units, the rest are multipliers on the worker. (The sculpt's own
+# details, like the head's width, are in ant_design.gd.)
 const CASTES := {
 	WORKER: {
-		"head_len": 0.49, "head_w": 1.25, "head_h": 1.25, "head_box": 2.5, "eye": 1.12, "ocelli": false,
-		"jaw_len": 0.21, "jaw_w": 1.12, "teeth": 0, "scape": 0.45, "funiculus": 1.0, "antenna_thick": 1.12,
+		"head_len": 0.49, "eye": 1.12, "ocelli": false,
+		"jaw_len": 0.25, "jaw_w": 1.2, "scape": 0.45, "funiculus": 1.0, "antenna_thick": 1.12,
 		"leg_len": 1.0, "leg_thick": 1.0, "meso_len": 1.0, "meso_h": 1.0, "meso_w": 1.0, "wing_scars": false,
 		"gaster_len": 1.0, "gaster_w": 1.0, "membranes": false, "hairs": 70,
 	},
 	SOLDIER: {
-		"head_len": 0.6, "head_w": 2.1, "head_h": 1.85, "head_box": 2.45, "eye": 1.05, "ocelli": false,
-		"jaw_len": 0.36, "jaw_w": 1.7, "teeth": 5, "scape": 0.4, "funiculus": 0.85, "antenna_thick": 1.25,
+		"head_len": 0.6, "eye": 1.05, "ocelli": false,
+		"jaw_len": 0.36, "jaw_w": 1.7, "scape": 0.4, "funiculus": 0.85, "antenna_thick": 1.25,
 		"leg_len": 0.92, "leg_thick": 1.3, "meso_len": 1.06, "meso_h": 1.08, "meso_w": 1.15, "wing_scars": false,
 		"gaster_len": 1.08, "gaster_w": 1.12, "membranes": false, "hairs": 80,
 	},
 	QUEEN: {
-		"head_len": 0.6, "head_w": 1.5, "head_h": 1.42, "head_box": 2.5, "eye": 1.45, "ocelli": true,
-		"jaw_len": 0.22, "jaw_w": 1.15, "teeth": 4, "scape": 0.48, "funiculus": 1.0, "antenna_thick": 1.15,
+		"head_len": 0.6, "eye": 1.45, "ocelli": true,
+		"jaw_len": 0.22, "jaw_w": 1.15, "scape": 0.48, "funiculus": 1.0, "antenna_thick": 1.15,
 		"leg_len": 1.08, "leg_thick": 1.25, "meso_len": 1.3, "meso_h": 1.5, "meso_w": 1.35, "wing_scars": true,
 		"gaster_len": 1.65, "gaster_w": 1.5, "membranes": true, "hairs": 160,
 	},
@@ -75,23 +79,34 @@ const CASTES := {
 @export var caste := WORKER
 var P: Dictionary                    # the shape of the current caste (from CASTES)
 
-var body_mat: StandardMaterial3D     # gaster, legs, antennae, jaws
+var body_mat: StandardMaterial3D     # gaster, petiole, legs, antennae, jaws
 var head_mat: StandardMaterial3D     # the head capsule: like body_mat, but a little translucent
 var thorax_mat: StandardMaterial3D   # the mesosoma, so armour can tint it alone
 var sleeve_mat: StandardMaterial3D   # the femur and tibia of each leg, which armour covers like sleeves
-var eye_mat: StandardMaterial3D
+var eye_mat: StandardMaterial3D      # the compound eyes and a queen's ocelli
 var hair_mat: StandardMaterial3D
+static var hair_meshes := {}         # the hairs of each caste's head, body and gaster, shared by every ant of that caste
 
 var parts: Node3D                    # everything built for the current caste (cleared on rebuild)
+var torso: Node3D                    # the head, mesosoma, gaster and the legs' roots: what sway() moves over the feet
+var hub := Vector3.ZERO              # the middle of the hips, which the body sways around
 var head_pivot: Node3D
 var gaster_pivot: Node3D
 var body_root: Node3D
-var mandibles: Array = []            # Node3D pivots
+var mandibles: Array = []            # the jaws, each on its hinge: closed at rest
 var antennae: Array = []             # {side, root, scape, segs: Array[MeshInstance3D], lens: Array[float]}
 var legs: Array = []                 # see build_leg()
+var socket := Vector3.ZERO           # where the right antenna comes out of the head, from head_pivot (set by the bake)
 var walk_phase := 0.0
 var head_z0 := 0.0
 var dig_pulse := 0.0               # set to 1 when the ant bites into the ground (digging.gd); runs down to 0
+var dig_duration := 0.25
+var dig_cycles := 1
+
+func start_dig(duration: float = 0.25, cycles: int = 1) -> void:
+	dig_duration = duration
+	dig_cycles = cycles
+	dig_pulse = 1.0
 var time := 0.0
 
 # Where the main sections sit along the body (set by layout()).
@@ -114,17 +129,20 @@ func build() -> void:
 	legs.clear()
 	parts = Node3D.new()
 	add_child(parts)
+	torso = Node3D.new()
+	parts.add_child(torso)
 	BugParts.begin("ant%d" % caste)   # every ant of a caste shares its meshes
 	body_root = Node3D.new()
-	parts.add_child(body_root)
+	torso.add_child(body_root)
 	layout()
-	build_mesosoma()
-	build_petiole()
-	build_head()
-	build_gaster()
+	build_body()
+	build_antennae()
 	# Legs: 0 right-front, 1 left-front, 2 right-mid, 3 left-mid, 4 right-hind, 5 left-hind.
 	for i in 6:
 		build_leg(i)
+	hub = Vector3.ZERO
+	for leg: Dictionary in legs:
+		hub += (leg["hip"] as Vector3) / float(legs.size())
 	BugParts.end()
 	animate(0.0, 0.0, 0.0, true, false)
 
@@ -159,6 +177,16 @@ static func scale_keys(k: Array, s: float) -> Array:
 	for i in range(1, out.size(), 2):
 		out[i] = float(out[i]) * s
 	return out
+
+# The albedo that shows as `c` on the shell, making up for the vertex colours being stored at 1 / TINT_ROOM. Any colour
+# given to body_mat, head_mat, thorax_mat or sleeve_mat goes through this.
+static func tint(c: Color) -> Color:
+	var l := c.srgb_to_linear()
+	return Color(l.r * TINT_ROOM, l.g * TINT_ROOM, l.b * TINT_ROOM, c.a).linear_to_srgb()
+
+# A tint of the body colour as a vertex colour.
+static func vertex(c: Color) -> Color:
+	return Color(c.r / TINT_ROOM, c.g / TINT_ROOM, c.b / TINT_ROOM)
 
 # ---------- Materials ----------
 
@@ -208,7 +236,7 @@ func make_materials() -> void:
 	sheen.frequency = 0.03
 	sheen.fractal_octaves = 4
 	var rough_ramp := Gradient.new()
-	rough_ramp.set_color(0, Color(0.55, 0.55, 0.55))
+	rough_ramp.set_color(0, Color(0.72, 0.72, 0.72))
 	rough_ramp.set_color(1, Color(1.0, 1.0, 1.0))
 	var rough_tex := NoiseTexture2D.new()
 	rough_tex.noise = sheen
@@ -218,17 +246,17 @@ func make_materials() -> void:
 	rough_tex.height = 256
 
 	body_mat = StandardMaterial3D.new()
-	body_mat.albedo_color = BASE_COLOR
+	body_mat.albedo_color = tint(BASE_COLOR)
 	body_mat.albedo_texture = mottle_tex
 	body_mat.vertex_color_use_as_albedo = true
-	body_mat.roughness = 0.82
+	body_mat.roughness = 0.9
 	body_mat.roughness_texture = rough_tex
-	body_mat.metallic_specular = 0.35
+	body_mat.metallic_specular = 0.25
 	body_mat.metallic = 0.0
 	# A thin waxy layer on top of the shell: the small, sharp highlight real ants have.
 	body_mat.clearcoat_enabled = true
-	body_mat.clearcoat = 0.45
-	body_mat.clearcoat_roughness = 0.18
+	body_mat.clearcoat = 0.22
+	body_mat.clearcoat_roughness = 0.35
 	body_mat.normal_enabled = true
 	body_mat.normal_texture = pit_tex
 	body_mat.normal_scale = 0.55
@@ -257,17 +285,18 @@ func make_materials() -> void:
 	facet_tex.seamless = true
 	facet_tex.as_normal_map = true
 	facet_tex.bump_strength = 6.0
+	# Grey-black and finely faceted, with a soft sheen rather than a glassy one.
 	eye_mat = StandardMaterial3D.new()
-	eye_mat.albedo_color = Color(0.05, 0.04, 0.035)
-	eye_mat.roughness = 0.2
+	eye_mat.albedo_color = Color(0.075, 0.07, 0.065)
+	eye_mat.roughness = 0.34
 	eye_mat.clearcoat_enabled = true
-	eye_mat.clearcoat = 1.0
-	eye_mat.clearcoat_roughness = 0.08
+	eye_mat.clearcoat = 0.55
+	eye_mat.clearcoat_roughness = 0.2
 	eye_mat.normal_enabled = true
 	eye_mat.normal_texture = facet_tex
-	eye_mat.normal_scale = 0.5
+	eye_mat.normal_scale = 0.8
 	eye_mat.uv1_triplanar = true
-	eye_mat.uv1_scale = Vector3(14, 14, 14)
+	eye_mat.uv1_scale = Vector3(22, 22, 22)
 	eye_mat.rim_enabled = true
 	eye_mat.rim = 0.2
 
@@ -385,7 +414,7 @@ func add_mesh(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3 = Vector3.
 
 # A straight limb segment of length `length` pointing down -Z from its origin.
 # radius_keys: [t, r, ...] along the length. beads > 0 adds that many joint swellings (tarsus, antenna).
-static func limb(length: float, radius_keys: Array, col: Color, joint_col: Color, beads: int = 0, rings: int = 14, around: int = 10, flat: float = 1.0, pinch: float = 0.35) -> ArrayMesh:
+static func limb(length: float, radius_keys: Array, col: Color, joint_col: Color, beads: int = 0, rings: int = 14, around: int = 10, flat: float = 1.0, pinch: float = 0.35, joint_start: bool = false) -> ArrayMesh:
 	var rs: Array = []
 	for i in rings + 1:
 		var t := float(i) / float(rings)
@@ -399,189 +428,91 @@ static func limb(length: float, radius_keys: Array, col: Color, joint_col: Color
 		# The two ends round off.
 		var cap := sqrt(clampf(minf(t, 1.0 - t) * 14.0, 0.0, 1.0))
 		r *= lerpf(pinch, 1.0, cap)
-		if t > 0.9:
+		if joint_start and t < 0.1:
+			c = c.lerp(joint_col, 1.0 - t * 10.0)
+		elif t > 0.9:
 			c = c.lerp(joint_col, (t - 0.9) * 10.0)
 		rs.append({"c": Vector3(0, 0, -length * t), "rx": r, "ry": r * flat, "col": c})
 	return loft(rs, around)
 
-# ---------- Body parts ----------
+# ---------- The body ----------
 
-func build_mesosoma() -> void:
-	var top: Array
-	var bottom: Array
-	var width: Array
-	var sutures: Array
-	if caste == QUEEN:
-		# Tall and domed: a pronotal collar, the big scutum, a scutellum bump behind it, then the propodeum.
-		top = [0.0, -0.01, 0.07, 0.06, 0.16, 0.11, 0.24, 0.135, 0.42, 0.16, 0.58, 0.15, 0.66, 0.138, 0.72, 0.135, 0.8, 0.11, 0.9, 0.06, 1.0, 0.0]
-		bottom = [0.0, -0.035, 0.12, -0.07, 0.35, -0.095, 0.6, -0.095, 0.82, -0.07, 1.0, -0.025]
-		width = [0.0, 0.03, 0.1, 0.075, 0.25, 0.1, 0.45, 0.104, 0.65, 0.095, 0.82, 0.08, 0.94, 0.055, 1.0, 0.02]
-		sutures = [0.17, 0.62, 0.77]
-	else:
-		# One continuous convex curve in profile (typical of Camponotus), widest at the pronotum.
-		top = [0.0, -0.01, 0.07, 0.07, 0.22, 0.145, 0.42, 0.165, 0.62, 0.14, 0.78, 0.1, 0.9, 0.06, 1.0, 0.0]
-		bottom = [0.0, -0.04, 0.1, -0.08, 0.3, -0.115, 0.55, -0.12, 0.8, -0.095, 1.0, -0.03]
-		width = [0.0, 0.03, 0.08, 0.085, 0.22, 0.13, 0.4, 0.112, 0.58, 0.088, 0.8, 0.082, 0.94, 0.06, 1.0, 0.02]
-		sutures = [0.33, 0.72]
-	var mh: float = P["meso_h"]
-	var mw: float = P["meso_w"]
-	var rs: Array = []
-	var steps := 50
-	for i in steps + 1:
-		var t := float(i) / float(steps)
-		var d := curve(top, t) * mh
-		var v := curve(bottom, t) * mh
-		var col := C_MESO
-		# The sutures between the plates show as faint grooves.
-		var groove := 0.0
-		for s in sutures:
-			groove = maxf(groove, exp(-pow((t - float(s)) / 0.02, 2.0)))
-		d -= groove * 0.01
-		col = col.lerp(Color(0.6, 0.55, 0.55), groove * 0.6)
-		var end_round := sqrt(clampf(minf(t, 1.0 - t) * 12.0, 0.0, 1.0))
-		rs.append({"c": Vector3(0, (d + v) * 0.5, lerpf(meso_z0, meso_z1, t)), "rx": curve(width, t) * mw * end_round, "ry": (d - v) * 0.5 * end_round, "col": col})
-	add_mesh(body_root, loft(rs, 30, 2.3), thorax_mat)
-
-	if P["wing_scars"]:
-		# A dealate queen tears her wings off after mating. Four small stubs remain on the mesosoma.
-		for side in [-1.0, 1.0]:
-			for t: float in [0.45, 0.66]:
-				var w := curve(width, t) * mw
-				var d := curve(top, t) * mh
-				var v := curve(bottom, t) * mh
-				var c := (d + v) * 0.5
-				var ry := (d - v) * 0.5
-				var pos := Vector3(side * w * 0.82, c + ry * 0.55, lerpf(meso_z0, meso_z1, t))
-				var stub: Array = []
-				for k in 7:
-					var u := float(k) / 6.0
-					var r := sqrt(sin(PI * u))
-					stub.append({"c": Vector3(0, 0, -0.05 * u), "rx": 0.03 * r, "ry": 0.016 * r, "col": C_SCAR})
-				var m := add_mesh(body_root, loft(stub, 10), thorax_mat, pos)
-				m.rotation = Vector3(0.2, side * 1.9, side * 0.5)
-
-func build_petiole() -> void:
-	# The waist: a thin upright scale on a short stalk. Taller and thinner front-to-back in queens.
-	var hs := 1.25 if caste == QUEEN else (1.1 if caste == SOLDIER else 1.0)
-	var top := [0.0, 0.0, 0.3, 0.07, 0.5, 0.135 * hs, 0.7, 0.07, 1.0, 0.01]
-	var bottom := [0.0, -0.04, 0.5, -0.055, 1.0, -0.035]
-	var width := [0.0, 0.025, 0.5, 0.06 * hs, 1.0, 0.03]
-	var rs: Array = []
-	for i in 17:
-		var t := float(i) / 16.0
-		var d := curve(top, t)
-		var v := curve(bottom, t)
-		rs.append({"c": Vector3(0, (d + v) * 0.5, lerpf(petiole_z0, petiole_z1, t)), "rx": curve(width, t), "ry": (d - v) * 0.5, "col": C_MESO})
-	add_mesh(body_root, loft(rs, 18), body_mat)
-	# The neck between head and mesosoma.
-	var neck := limb(0.09, [0.0, 0.045, 1.0, 0.05], C_JOINT * 0.7, C_JOINT * 0.7, 0, 6, 10)
-	add_mesh(body_root, neck, body_mat, Vector3(0, -0.02, meso_z0 + 0.03))
-
-# Head shape along t (0 at the neck, 1 at the front edge of the clypeus).
-func head_z(t: float) -> float:
-	return neck_z - 0.01 - float(P["head_len"]) * t
-
-func head_y(t: float) -> float:
-	return 0.025 - 0.06 * t
-
-const HEAD_WIDTH := [0.0, 0.018, 0.05, 0.107, 0.16, 0.147, 0.4, 0.154, 0.65, 0.141, 0.85, 0.112, 0.96, 0.071, 1.0, 0.018]
-const HEAD_HEIGHT := [0.0, 0.018, 0.05, 0.071, 0.18, 0.105, 0.45, 0.112, 0.75, 0.089, 0.92, 0.062, 1.0, 0.018]
-
-func head_w(t: float) -> float:
-	var w := curve(HEAD_WIDTH, t) * float(P["head_w"])
-	if caste == SOLDIER:
-		# A major's head is broad all the way back: squarish, not tapering behind the eyes.
-		w = maxf(w, curve(HEAD_WIDTH, 0.4) * float(P["head_w"]) * sqrt(smoothstep(0.0, 0.22, t)) * (1.0 - smoothstep(0.55, 1.0, t) * 0.3))
-	return w
-
-func head_h(t: float) -> float:
-	return curve(HEAD_HEIGHT, t) * float(P["head_h"])
-
-func build_head() -> void:
-	var pivot_pos := Vector3(0, 0.0, neck_z)
+# The sculpted body, baked for this caste (models/ant/ant_design.gd): the head with its eyes and palps on head_pivot and
+# the jaws on their hinges in front of it, the mesosoma and petiole on body_root, the gaster on gaster_pivot, and the
+# hairs on each. The bake puts every part where these pivots are.
+func build_body() -> void:
+	var body: Node3D = (load(SCENES[caste]) as PackedScene).instantiate()
 	head_pivot = Node3D.new()
-	head_pivot.position = pivot_pos
-	head_z0 = pivot_pos.z
-	parts.add_child(head_pivot)
-	var rs: Array = []
-	var steps := 44
-	for i in steps + 1:
-		var t := float(i) / float(steps)
-		var col := C_HEAD
-		if t > 0.85:
-			col = col.lerp(C_HEAD * 1.25, (t - 0.85) / 0.15)   # the clypeus at the front is a little lighter
-		rs.append({"c": Vector3(0, head_y(t), head_z(t)) - pivot_pos, "rx": head_w(t), "ry": head_h(t), "col": col})
-	add_mesh(head_pivot, loft(rs, 32, float(P["head_box"])), head_mat)
+	head_pivot.position = Vector3(0, 0, neck_z)
+	head_z0 = neck_z
+	torso.add_child(head_pivot)
+	gaster_pivot = Node3D.new()
+	gaster_pivot.position = Vector3(0, -0.005, gaster_z0 + 0.005)
+	torso.add_child(gaster_pivot)
+	var head := adopt(body, "head", head_pivot, head_mat)
+	for side in ["R", "L"]:
+		var jaw: MeshInstance3D = head.get_node("mandible_" + side)
+		dress(jaw, body_mat)
+		mandibles.append(jaw)
+	adopt(body, "mesosoma", body_root, thorax_mat)
+	adopt(body, "petiole", body_root, body_mat)
+	adopt(body, "gaster", gaster_pivot, body_mat)
+	socket = body.get_meta("socket")
+	var hairs: Dictionary = body.get_meta("hairs")
+	add_hairs(head_pivot, hairs, "head")
+	add_hairs(body_root, hairs, "body")
+	add_hairs(gaster_pivot, hairs, "gaster")
+	body.free()
 
-	# The clypeus: a raised plate above the jaws.
-	var clyp: Array = []
-	for i in 9:
-		var t := float(i) / 8.0
-		var r := sin(PI * t)
-		var ht := lerpf(0.7, 0.985, t)
-		clyp.append({"c": Vector3(0, head_y(ht) + head_h(ht) * 0.35, head_z(ht)) - pivot_pos, "rx": head_w(0.8) * 0.55 * sqrt(r), "ry": 0.03 * float(P["head_h"]) * sqrt(r), "col": C_HEAD * 1.15})
-	add_mesh(head_pivot, loft(clyp, 16), head_mat)
+# Moves one baked part, and what hangs from it, onto a pivot of this model.
+func adopt(body: Node, part: String, pivot: Node3D, mat: Material) -> MeshInstance3D:
+	var mi: MeshInstance3D = body.get_node(part)
+	for node: Node in [mi] + mi.find_children("*", "", true, false):
+		node.owner = null
+	body.remove_child(mi)
+	mi.position = Vector3.ZERO
+	pivot.add_child(mi)
+	dress(mi, mat)
+	return mi
 
-	# Compound eyes: glossy, finely faceted, set on the sides of the head.
-	var et := 0.42 if caste != SOLDIER else 0.48
-	var es: float = P["eye"]
-	for side in [-1.0, 1.0]:
-		var eye: Array = []
-		for i in 11:
-			var t := float(i) / 10.0
-			var r := sqrt(sin(PI * t))
-			eye.append({"c": Vector3(0, 0, lerpf(0.06, -0.06, t) * es), "rx": 0.034 * r * es, "ry": 0.046 * r * es, "col": Color.WHITE})
-		var inset := 0.93 if caste == SOLDIER else 0.9
-		var e := add_mesh(head_pivot, loft(eye, 16), eye_mat, Vector3(side * head_w(et) * inset, head_y(et) + head_h(et) * 0.3, head_z(et)) - pivot_pos)
-		e.rotation = Vector3(0.0, side * 0.12, side * -0.25)
+# Gives a baked part its materials: the shell's, and eye_mat on the eyes and ocelli. A part that is all shell takes its
+# material as an override, which is where red_ant.gd looks for it.
+func dress(mi: MeshInstance3D, mat: Material) -> void:
+	var mesh := mi.mesh
+	if mesh.get_surface_count() == 1 and mesh.surface_get_name(0) == "cuticle":
+		mi.material_override = mat
+		return
+	for s in mesh.get_surface_count():
+		mi.set_surface_override_material(s, mat if mesh.surface_get_name(s) == "cuticle" else eye_mat)
 
-	# Ocelli (queens): three tiny glassy domes in a triangle on top of the head.
-	if P["ocelli"]:
-		for o: Vector3 in [Vector3(0, 0, 0.3), Vector3(-0.04, 0, 0.22), Vector3(0.04, 0, 0.22)]:
-			var ot: float = o.z
-			var dome: Array = []
-			for i in 7:
-				var u := float(i) / 6.0
-				var r := sqrt(sin(PI * u))
-				dome.append({"c": Vector3(0, 0, lerpf(0.012, -0.012, u)), "rx": 0.014 * r, "ry": 0.012 * r, "col": Color.WHITE})
-			add_mesh(head_pivot, loft(dome, 10), eye_mat, Vector3(o.x * float(P["head_w"]), head_y(ot) + head_h(ot) * 0.97, head_z(ot)) - pivot_pos)
+# The hairs standing on one part, where the bake placed them.
+func add_hairs(pivot: Node3D, hairs: Dictionary, part: String) -> void:
+	var key := "%d:%s" % [caste, part]
+	var mm: MultiMesh = hair_meshes.get(key)
+	if mm == null:
+		var places: Array = hairs[part]
+		mm = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = hair_mesh()
+		mm.instance_count = places.size()
+		for i in places.size():
+			mm.set_instance_transform(i, places[i])
+		hair_meshes[key] = mm
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = hair_mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pivot.add_child(mmi)
 
-	# Mandibles: curved triangular blades with a dark inner edge, closed in front of the head.
-	var jl: float = P["jaw_len"]
-	var jw: float = P["jaw_w"]
-	for side in [-1.0, 1.0]:
-		var jp := Node3D.new()
-		var jt := 0.86
-		jp.position = Vector3(side * head_w(jt) * 0.62, head_y(jt) - head_h(jt) * 0.45, head_z(jt)) - pivot_pos
-		jp.rotation = Vector3(-0.12, side * 0.28, 0.0)
-		head_pivot.add_child(jp)
-		var jr: Array = []
-		var curl := 0.075 * jw
-		for i in 15:
-			var t := float(i) / 14.0
-			var w := lerpf(0.06, 0.01, pow(t, 0.8)) * jw
-			var col := C_JAW.lerp(C_JAW_EDGE, smoothstep(0.55, 1.0, t))
-			jr.append({"c": Vector3(-side * curl * pow(t, 1.7), 0.0, -jl * t), "rx": w, "ry": lerpf(0.024, 0.01, t) * jw, "col": col})
-		add_mesh(jp, loft(jr, 12, 2.6), body_mat)
-		# Teeth along the inner (chewing) edge.
-		var teeth: int = P["teeth"]
-		for k in teeth:
-			var t := lerpf(0.45, 0.95, float(k) / float(maxi(teeth - 1, 1)))
-			var w := lerpf(0.06, 0.01, pow(t, 0.8)) * jw
-			var base := Vector3(-side * curl * pow(t, 1.7) - side * w * 0.8, 0.0, -jl * t)
-			var tooth := add_mesh(jp, limb(0.025 * jw, [0.0, 0.009 * jw, 1.0, 0.001], C_JAW_EDGE, C_JAW_EDGE, 0, 4, 6), body_mat)
-			place(tooth, base, base + Vector3(-side * 0.9, 0.0, -0.45).normalized() * 0.025 * jw)
-		mandibles.append(jp)
-
-	# Antennae: a long scape from a socket by the frontal ridges, an elbow, then 11 funiculus segments.
-	var at := 0.7
+# Antennae: from each socket a long scape, an elbow, then 11 funiculus segments.
+func build_antennae() -> void:
 	var thick: float = P["antenna_thick"]
 	for side in [-1.0, 1.0]:
 		var root := Node3D.new()
-		root.position = Vector3(side * head_w(at) * 0.4, head_y(at) + head_h(at) * 0.55, head_z(at)) - pivot_pos
+		root.position = Vector3(socket.x * side, socket.y, socket.z)
 		head_pivot.add_child(root)
 		var scape_len: float = P["scape"]
-		var scape := add_mesh(root, limb(scape_len, scale_keys([0.0, 0.013, 0.5, 0.011, 0.9, 0.015, 1.0, 0.016], thick), C_ANTENNA, C_JOINT, 0, 14, 10, 1.0, 0.6), body_mat)
+		var scape := add_mesh(root, limb(scape_len, scale_keys([0.0, 0.013, 0.5, 0.011, 0.9, 0.015, 1.0, 0.016], thick), vertex(C_ANTENNA), vertex(C_JOINT), 0, 14, 10, 1.0, 0.6), body_mat)
 		var segs: Array = []
 		var lens: Array = []
 		var fs: float = P["funiculus"]
@@ -591,75 +522,9 @@ func build_head() -> void:
 				l = 0.06   # the last segment is longer and pointed
 			l *= fs
 			var tip := [0.0, 0.0105, 1.0, 0.0105] if k < 10 else [0.0, 0.0105, 0.6, 0.01, 1.0, 0.004]
-			segs.append(add_mesh(root, limb(l * 1.06, scale_keys(tip, thick), C_ANTENNA, C_JOINT, 1, 8, 8, 1.0, 0.8), body_mat))
+			segs.append(add_mesh(root, limb(l * 1.06, scale_keys(tip, thick), vertex(C_ANTENNA), vertex(C_JOINT), 1, 8, 8, 1.0, 0.8), body_mat))
 			lens.append(l)
 		antennae.append({"side": side, "root": root, "scape": scape, "scape_len": scape_len, "segs": segs, "lens": lens})
-
-func build_gaster() -> void:
-	var pivot_pos := Vector3(0, -0.005, gaster_z0 + 0.005)
-	gaster_pivot = Node3D.new()
-	gaster_pivot.position = pivot_pos
-	parts.add_child(gaster_pivot)
-	var gw: float = P["gaster_w"]
-	var width := scale_keys([0.0, 0.03 / gw, 0.05, 0.1, 0.18, 0.19, 0.4, 0.228, 0.62, 0.218, 0.8, 0.175, 0.93, 0.105, 1.0, 0.0], gw)
-	var plates := [0.0, 0.3, 0.5, 0.67, 0.82, 1.01]   # four visible plates, then the tip
-	var membranes: bool = P["membranes"]
-	var z0 := gaster_z0
-	var z1 := gaster_z1
-	var lift := 0.02 * gw
-	var rs: Array = []
-	var steps := 130
-	for i in steps + 1:
-		var t := float(i) / float(steps)
-		# Which plate this ring is on, and how far along it.
-		var p := 0
-		while p < plates.size() - 2 and t >= float(plates[p + 1]):
-			p += 1
-		var f := (t - float(plates[p])) / (float(plates[p + 1]) - float(plates[p]))
-		# Each plate flares slightly toward its back edge and overlaps the next one.
-		var flare := 1.0 + 0.04 * smoothstep(0.0, 1.0, f) if p > 0 else 1.0
-		var col := C_GASTER
-		if membranes and p > 0 and f < 0.16:
-			# A swollen queen: the plates are pushed apart and the pale skin between them shows.
-			col = C_MEMBRANE
-			flare *= 0.965
-		elif p > 0 and f > 0.86:
-			col = C_GASTER.lerp(C_MARGIN, smoothstep(0.86, 0.97, f))
-		elif p > 1 and f < 0.08:
-			col = C_GASTER * 0.55   # in the shadow of the plate in front
-		var w := curve(width, t) * flare
-		var y := lift + 0.03 * gw * sin(PI * t) - 0.07 * t * t
-		rs.append({"c": Vector3(0, y, lerpf(z0, z1, t)) - pivot_pos, "rx": w, "ry": w * 0.86, "col": col})
-	add_mesh(gaster_pivot, loft(rs, 36), body_mat)
-
-	# Sparse golden hairs (setae) standing up off the gaster, leaning back.
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 1773 + caste
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = hair_mesh()
-	var count: int = P["hairs"]
-	mm.instance_count = count
-	for h in count:
-		var t := rng.randf_range(0.12, 0.96)
-		var ang := rng.randf_range(-0.2, PI + 0.2)   # the upper half and sides
-		var rx := curve(width, t)
-		var ry := rx * 0.86
-		var y := lift + 0.03 * gw * sin(PI * t) - 0.07 * t * t
-		var pos := Vector3(cos(ang) * rx, y + sin(ang) * ry, lerpf(z0, z1, t)) - pivot_pos
-		var nrm := Vector3(cos(ang) / rx, sin(ang) / ry, 0.0).normalized()
-		var dir := (nrm + Vector3(0, 0, 0.9)).normalized()
-		var length := rng.randf_range(0.012, 0.028)
-		var xb := dir.cross(Vector3.FORWARD).normalized()
-		if xb.length() < 0.1:
-			xb = Vector3.RIGHT
-		var zb := xb.cross(dir).normalized()
-		mm.set_instance_transform(h, Transform3D(Basis(xb, dir * length, zb), pos))
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = hair_mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	gaster_pivot.add_child(mmi)
 
 # A single hair: a thin three-sided spike of length 1 along +Y.
 static func hair_mesh() -> ArrayMesh:
@@ -701,21 +566,25 @@ func build_leg(i: int) -> void:
 	var reach_angle: float = [0.72, -0.1, -0.68][row]
 	var out := Vector3(cos(reach_angle) * side, 0.0, -sin(reach_angle)).normalized()
 
-	var coxa := add_mesh(parts, limb(coxa_len, scale_keys([0.0, 0.042, 0.5, 0.04, 1.0, 0.03], lk), C_LEG, C_JOINT, 0, 10, 12, 1.0, 0.55), body_mat)
+	var leg_col := vertex(C_LEG)
+	var joint_col := vertex(C_JOINT)
+	var coxa := add_mesh(torso, limb(coxa_len, scale_keys([0.0, 0.042, 0.5, 0.04, 1.0, 0.03], lk), leg_col, joint_col, 0, 10, 12, 1.0, 0.55), body_mat)
 	place(coxa, base, base + coxa_dir * coxa_len)
 	var troch_start: Vector3 = base + coxa_dir * coxa_len
 	var hip: Vector3 = troch_start + coxa_dir * 0.035 * lk
-	var troch := add_mesh(parts, limb(0.035 * lk, scale_keys([0.0, 0.026, 1.0, 0.024], lk), C_JOINT, C_JOINT, 0, 4, 8), body_mat)
+	var troch := add_mesh(torso, limb(0.035 * lk, scale_keys([0.0, 0.026, 1.0, 0.024], lk), joint_col, joint_col, 0, 4, 8), body_mat)
 	place(troch, troch_start, hip)
 
-	var femur := add_mesh(parts, limb(lf, scale_keys([0.0, 0.03, 0.25, 0.04, 0.6, 0.037, 1.0, 0.027], lk), C_LEG, C_JOINT, 0, 14, 10, 0.85, 0.6), sleeve_mat)
-	var tibia := add_mesh(parts, limb(lt, scale_keys([0.0, 0.025, 0.5, 0.023, 1.0, 0.025], lk), C_LEG, C_JOINT, 0, 12, 10, 1.0, 0.6), sleeve_mat)
-	var tarsus := add_mesh(parts, limb(ltar, scale_keys([0.0, 0.017, 0.4, 0.015, 1.0, 0.011], lk), C_TARSUS, C_JOINT, 5, 25, 8, 1.0, 0.7), body_mat)
+	# The femur is thickest along its middle and a little flattened, slimming to the knee; the tibia starts slim at the
+	# knee and widens a little to its end.
+	var femur := add_mesh(parts, limb(lf, scale_keys([0.0, 0.03, 0.2, 0.039, 0.55, 0.037, 0.9, 0.028, 1.0, 0.026], lk), leg_col, joint_col, 0, 14, 10, 0.82, 0.6), sleeve_mat)
+	var tibia := add_mesh(parts, limb(lt, scale_keys([0.0, 0.021, 0.15, 0.022, 0.85, 0.027, 1.0, 0.025], lk), leg_col, joint_col, 0, 12, 10, 1.0, 0.8, true), sleeve_mat)
+	var tarsus := add_mesh(parts, limb(ltar, scale_keys([0.0, 0.023, 0.4, 0.015, 1.0, 0.011], lk), vertex(C_TARSUS), joint_col, 5, 25, 8, 1.0, 0.7, true), body_mat)
 	# A small spur at the end of the tibia, and the two claws at the end of the tarsus.
-	var spur := add_mesh(tibia, limb(0.05, [0.0, 0.007, 1.0, 0.001], C_JOINT, C_JOINT, 0, 4, 6), body_mat, Vector3(0, -0.012, -lt + 0.01))
+	var spur := add_mesh(tibia, limb(0.05, [0.0, 0.007, 1.0, 0.001], joint_col, joint_col, 0, 4, 6), body_mat, Vector3(0, -0.012, -lt + 0.01))
 	spur.rotation = Vector3(-0.5, 0, 0)
 	for s2 in [-1.0, 1.0]:
-		var claw := add_mesh(tarsus, limb(0.035, [0.0, 0.006, 1.0, 0.001], C_JAW_EDGE, C_JAW_EDGE, 0, 4, 6), body_mat, Vector3(0, 0, -ltar + 0.005))
+		var claw := add_mesh(tarsus, limb(0.035, [0.0, 0.006, 1.0, 0.001], vertex(C_CLAW), vertex(C_CLAW), 0, 4, 6), body_mat, Vector3(0, 0, -ltar + 0.005))
 		claw.rotation = Vector3(0.5, s2 * 0.45, 0)
 
 	# The resting foot spot: as far out along `out` as gives a nicely bent leg.
@@ -748,9 +617,10 @@ static func place(node: Node3D, a: Vector3, b: Vector3) -> void:
 	var up := Vector3.UP if absf(d.normalized().dot(Vector3.UP)) < 0.95 else Vector3.FORWARD
 	node.transform = Transform3D(Basis.looking_at(d, up), a)
 
-# Bends one leg so its foot lands on `foot`: two-bone inverse kinematics for femur and tibia.
+# Bends one leg so its foot lands on `foot`: two-bone inverse kinematics for femur and tibia. The hip goes where the
+# torso has taken it (sway()).
 func solve_leg(leg: Dictionary, foot: Vector3) -> void:
-	var hip: Vector3 = leg["hip"]
+	var hip: Vector3 = torso.transform * (leg["hip"] as Vector3)
 	var lf: float = leg["lf"]
 	var lt: float = leg["lt"]
 	var ltar: float = leg["ltar"]
@@ -774,6 +644,13 @@ func solve_leg(leg: Dictionary, foot: Vector3) -> void:
 
 # ---------- Animation ----------
 
+# Sways the body over the legs, whose feet stay where they stand: turned by `turn` (pitch, yaw, roll) around the middle
+# of its hips, then shifted by `offset`, in model space. The legs bend to keep their feet planted. (ant.gd: the skid at
+# the end of a dash.)
+func sway(offset: Vector3, turn: Vector3) -> void:
+	var b := Basis.from_euler(turn)
+	torso.transform = Transform3D(b, hub + offset - b * hub)
+
 # speed: signed share of walking speed (negative walks backward, above 1 is a sprint).
 # turn: turning speed in radians per second (positive turns left). grounded: feet on a surface.
 func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: bool) -> void:
@@ -784,12 +661,13 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		drive = 0.8
 	walk_phase += delta * STEP_RATE * drive * dir
 	var stride := STRIDE * clampf(drive, 0.0, 1.0)
-	# Digging: one bite runs over about a quarter of a second (dig_pulse counts down from 1).
+	# Chamber bites cycle smoothly without restarting the overall excavation animation.
 	var dig_k := 1.0
 	if dig_pulse > 0.0:
-		dig_pulse = maxf(0.0, dig_pulse - delta * 4.0)
-		dig_k = 1.0 - dig_pulse
-	var lunge := sin(dig_k * PI) if dig_k < 1.0 else 0.0
+		dig_pulse = maxf(0.0, dig_pulse - delta / dig_duration)
+		if dig_pulse > 0.000001:
+			dig_k = fposmod((1.0 - dig_pulse) * dig_cycles, 1.0)
+	var lunge := pow(sin(dig_k * PI), 2.0) if dig_k < 1.0 else 0.0
 
 	for leg: Dictionary in legs:
 		var rest: Vector3 = leg["rest"]
@@ -815,6 +693,8 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		if lunge > 0.0 and rest.z < -0.15:
 			# The front legs rake the soil: reach forward and down, then pull back as the bite ends.
 			foot += Vector3(0.0, 0.05 * lunge, -0.14 * sin(dig_k * TAU) - 0.05 * lunge)
+		if not grounded or swimming:
+			foot = torso.transform * foot   # nothing to stand on: the legs go where the body goes
 		# Ease toward the target so changes of state never snap.
 		var cur: Vector3 = leg["foot"]
 		cur = cur.lerp(foot, clampf(delta * 30.0, 0.0, 1.0)) if delta > 0.0 else foot
@@ -874,6 +754,6 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		body_root.rotation.x = 0.0
 	for m: Node3D in mandibles:
 		var s := 1.0 if m.position.x > 0.0 else -1.0
-		m.rotation.y = s * (0.28 + chew + bite)
+		m.rotation.y = -s * (chew + bite)   # closed at rest; each swings out on its hinge to open
 
 # Soldiers have a bigger, broader head and heavier jaws.

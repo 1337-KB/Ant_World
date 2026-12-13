@@ -43,6 +43,10 @@ static func material() -> StandardMaterial3D:
 		glob_mat = m
 	return glob_mat
 
+# It finishes its flight even where its region has gone to sleep (you walked off), instead of hanging in the air.
+func _init() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
+
 func _ready() -> void:
 	seed = randf() * 10.0
 	blob = Node3D.new()

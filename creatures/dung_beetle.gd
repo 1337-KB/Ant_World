@@ -9,7 +9,7 @@ extends Crawler
 # It pays you no attention. The ball is solid: you can climb on it, but get in front of it while it rolls and you
 # are flattened and shoved aside. Hurt the beetle and it lets go and scuttles off, then comes back to its ball.
 # Killing one drops fiber (the ball is mostly chewed grass).
-# The beetle's body is the ground beetle's model (beetle_model.gd) made into a scarab: broader, rounder and black.
+# Its own dark, broad-bodied scarab sculpt has a shovel-like head, clubbed antennae and digging legs.
 
 enum Job { SHAPE, ROLL, BEARINGS, BURY, BACK }
 
@@ -71,16 +71,8 @@ func build_model() -> void:
 	body_root = Node3D.new()
 	add_child(body_root)
 	model = BeetleModel.new()
+	model.scarab = true
 	body_root.add_child(model)
-	# A scarab: broader and rounder, all black with a faint sheen; legs black and spiny.
-	model.metal_mat.albedo_color = Color(0.07, 0.065, 0.06)
-	model.metal_mat.metallic = 0.1
-	model.metal_mat.roughness = 0.55
-	model.metal_mat.clearcoat = 0.15
-	model.dark_mat.albedo_color = Color(0.05, 0.045, 0.04)
-	model.leg_mat.albedo_color = Color(0.12, 0.1, 0.09)
-	model.shell.scale = Vector3(1.3, 1.25, 0.82)
-	model.scale = Vector3(1.0, 1.0, 0.92)
 	# The ball: a rough sphere of packed dung and chewed grass. Solid, so it cannot be walked through.
 	if ball_mesh == null:
 		ball_mesh = SphereMesh.new()
@@ -301,6 +293,8 @@ func ball_blocked(dir: Vector3) -> bool:
 
 func _physics_process(delta: float) -> void:
 	super(delta)
+	if sim_skip:
+		return   # it did not move this step, so neither did its ball (creature.gd sim_delta)
 	if dead:
 		ball.visible = false
 		ball_body.process_mode = Node.PROCESS_MODE_DISABLED
@@ -330,7 +324,7 @@ func squash() -> void:
 	if off.length() > BALL_R + 0.3 or flat(off).dot(heading) < 0.0:
 		return   # only in front of the ball as it rolls
 	squash_cd = SQUASH_CD
-	ant.take_damage(SQUASH_DAMAGE)
+	ant.take_damage(SQUASH_DAMAGE, global_position)
 	var side := Vector3(off.x, 0.0, off.z)
 	if side.length() < 0.1:
 		side = forward.cross(Vector3.UP)

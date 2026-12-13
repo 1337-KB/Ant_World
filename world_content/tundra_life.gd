@@ -33,16 +33,54 @@ var check_t := 0.0
 func setup(main: Main) -> void:
 	m = main
 	top_level = true
-	var cap := CapsuleMesh.new()
-	cap.radius = 0.06
-	cap.height = 0.26
-	cap.radial_segments = 6
-	cap.rings = 2
-	flea_mesh = cap
-	flea_mat = StandardMaterial3D.new()
-	flea_mat.albedo_color = Color(0.1, 0.12, 0.2)
-	flea_mat.roughness = 0.35
-	flea_mat.metallic_specular = 0.7
+	flea_mesh = build_flea_mesh()
+	flea_mat = build_flea_material()
+
+static func build_flea_material() -> StandardMaterial3D:
+	return BugParts.chitin(Color(0.13, 0.15, 0.24), 0.9, 0.0, 0.0, 30.0)   # matte and finely granular
+
+# One snow flea (a springtail), facing -Z with its feet at the origin: a plump, segmented blue-black body, a round
+# head with short four-jointed antennae, six stubby legs, and the forked spring folded under the tail, which is
+# what flicks it into the air. All in one small mesh, so a whole swarm draws as one batch.
+static func build_flea_mesh() -> ArrayMesh:
+	var parts: Array = []   # [mesh, transform]
+	var body := BugParts._shape(10, 8,
+		func(t: float) -> Vector3: return Vector3(0, 0.062 + 0.01 * sin(PI * t), lerpf(-0.1, 0.15, t)),
+		func(t: float) -> Vector2:
+			# Blunt at the front, where the head sits close against it, and round at the tail: a plump cylinder.
+			var r := pow(maxf(sin(PI * (0.04 + 0.92 * t)), 0.0), 0.3) * lerpf(0.92, 1.05, smoothstep(0.0, 0.6, t))
+			r *= 1.0 - 0.08 * pow(absf(cos(PI * t * 4.5)), 8.0)   # shallow grooves between the segments
+			return Vector2(0.058 * r, 0.052 * r),
+		BugParts.one,
+		func(t: float, a: float) -> Color:
+			var groove := pow(absf(cos(PI * t * 4.5)), 8.0)
+			return Color.WHITE * (1.0 - 0.3 * groove) * (0.75 if sin(a) < 0.0 else 1.0), 2.0)
+	parts.append([body, Transform3D.IDENTITY])
+	var head := BugParts._shape(6, 8,
+		func(t: float) -> Vector3: return Vector3(0, 0, lerpf(0.04, -0.04, t)),
+		func(t: float) -> Vector2:
+			var r := sqrt(maxf(sin(PI * t), 0.0))
+			return Vector2(0.052 * r, 0.047 * r),
+		BugParts.one, func(_t: float, _a: float) -> Color: return Color(0.85, 0.85, 0.85), 2.0)
+	parts.append([head, Transform3D(Basis(Vector3.RIGHT, 0.5), Vector3(0, 0.055, -0.115))])
+	for side in [-1.0, 1.0]:
+		parts.append(limb_part(Vector3(side * 0.024, 0.08, -0.14), Vector3(side * 0.055, 0.1, -0.2), 0.012, 0.01, 4))
+		for i in 3:
+			var z := -0.06 + 0.04 * float(i)
+			parts.append(limb_part(Vector3(side * 0.028, 0.03, z), Vector3(side * 0.042, 0.0, z + 0.006), 0.011, 0.009, 2))
+	parts.append(limb_part(Vector3(0, 0.022, 0.13), Vector3(0, 0.012, 0.05), 0.012, 0.006, 0))
+	var st := SurfaceTool.new()
+	for part: Array in parts:
+		st.append_from(part[0], 0, part[1])
+	return st.commit()
+
+static func limb_part(from: Vector3, to: Vector3, r0: float, r1: float, beads: int) -> Array:
+	var mesh := BugParts.limb(from.distance_to(to), [0.0, r0, 1.0, r1], Color(0.8, 0.8, 0.82), Color(-1, 0, 0), 0, beads, 4, 4)
+	var node := Node3D.new()
+	BugParts.place(node, from, to)
+	var xf := node.transform
+	node.free()
+	return [mesh, xf]
 
 func tundra_here(x: float, z: float) -> bool:
 	return m.terrain.biome_weights(x, z)[2] > 0.6
@@ -94,7 +132,7 @@ func make_swarm(center: Vector3) -> void:
 		var a := randf() * TAU
 		var x := center.x + cos(a) * r
 		var z := center.z + sin(a) * r
-		fleas.append({"p": Vector3(x, m.terrain.ground_height(x, z) + 0.05, z), "v": Vector3.ZERO, "air": false,
+		fleas.append({"p": Vector3(x, m.terrain.ground_height(x, z) + 0.005, z), "v": Vector3.ZERO, "air": false,
 				"gone": false, "yaw": randf() * TAU})
 	swarms.append({"center": center, "mmi": mmi, "fleas": fleas})
 
@@ -114,7 +152,7 @@ func step_swarm(s: Dictionary, ap: Vector3, delta: float) -> void:
 			f["v"] = v
 			f["spin"] = float(f.get("spin", 0.0)) + delta * 25.0
 			if v.y < 0.0:
-				var g := m.terrain.ground_height(p.x, p.z) + 0.05
+				var g := m.terrain.ground_height(p.x, p.z) + 0.005
 				if p.y <= g:
 					p.y = g
 					f["air"] = false
@@ -137,14 +175,12 @@ func step_swarm(s: Dictionary, ap: Vector3, delta: float) -> void:
 		var b := Basis(Vector3.UP, float(f["yaw"]))
 		if f["air"]:
 			b = b * Basis(Vector3.RIGHT, float(f.get("spin", 0.0)))
-		else:
-			b = b * Basis(Vector3.RIGHT, PI * 0.5)   # lying along the snow
 		mm.set_instance_transform(i, Transform3D(b, f["p"]))
 
 func hop(f: Dictionary, v: Vector3) -> void:
 	f["air"] = true
 	f["v"] = v
-	f["yaw"] = atan2(v.x, v.z)
+	f["yaw"] = atan2(-v.x, -v.z)   # the model faces -Z: it lands facing the way it jumped
 
 func eat(f: Dictionary) -> void:
 	f["gone"] = true

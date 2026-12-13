@@ -1,6 +1,8 @@
 class_name CornField
 extends RefCounted
 
+const MeshCollision := preload("res://world_content/structures/static_mesh_collision.gd")
+
 # A big corn field out on the plains, with a scarecrow in a trampled clearing in the middle.
 #
 # Where fields are is decided in terrain.gd (farm_site). The world is built in small squares, so each square
@@ -602,31 +604,5 @@ static func build_scarecrow(c: Content, rn: Node3D, site: Dictionary) -> void:
 	mi.visibility_range_end_margin = 12.0
 	mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	body.add_child(mi)
-	# Solid parts: the post, the crossbar, the body and the head.
-	var post := CylinderShape3D.new()
-	post.radius = 0.55
-	post.height = 18.0
-	var post_cs := CollisionShape3D.new()
-	post_cs.shape = post
-	post_cs.position = Vector3(0, 8.0, 0)
-	body.add_child(post_cs)
-	var bar := BoxShape3D.new()
-	bar.size = Vector3(13.0, 0.9, 0.9)
-	var bar_cs := CollisionShape3D.new()
-	bar_cs.shape = bar
-	bar_cs.position = Vector3(0, 12.2, 0)
-	body.add_child(bar_cs)
-	var torso := CylinderShape3D.new()
-	torso.radius = 1.6
-	torso.height = 5.0
-	var torso_cs := CollisionShape3D.new()
-	torso_cs.shape = torso
-	torso_cs.position = Vector3(0, 10.1, 0)
-	body.add_child(torso_cs)
-	var head := SphereShape3D.new()
-	head.radius = 1.6
-	var head_cs := CollisionShape3D.new()
-	head_cs.shape = head
-	head_cs.position = Vector3(0, 14.6, 0)
-	body.add_child(head_cs)
+	MeshCollision.add(body, mi.mesh, mi.transform)
 	c.add_obstacle({"pos": Vector3(fx, gh, fz), "radius": 1.6})

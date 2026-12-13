@@ -297,7 +297,7 @@ func spawn_raider(kind: String, pos: Vector3, champion: bool) -> Creature:
 		"termite":
 			var t := TermiteSoldier.new()
 			# A stand-in colony, so the soldier guards your queen's area and is always alarmed.
-			t.colony = {"center": q, "alarm_until": 1.0e12, "dead": false, "R": 0.0}
+			t.colony = {"center": q, "x": q.x, "z": q.z, "alarm_until": 1.0e12, "dead": false, "R": 0.0}
 			t.queen_getter = func(): return null
 			c = t
 		"spider":

@@ -3,11 +3,11 @@ extends Creature
 
 const DeathAnim := preload("res://creatures/death_anim.gd")
 
-# A night hunter. It wanders until it sees an ant, chases it down, and bites.
+# A night hunter. It chases and bites, or crouches before a short pounce at its target's last position.
 # It walks on whatever ground is under it (hills, rocks, tunnel floors), found with rays.
 # It runs a little slower than a sprinting ant, so sprinting is how you escape.
 
-enum State { WANDER, CHASE, ATTACK, FLEE, RAID, STEPBACK, WEBS, SUMMON, GUARD, CROUCH, LEAP, STUNNED, CURTAIN, VOLLEY }
+enum State { WANDER, CHASE, ATTACK, FLEE, RAID, STEPBACK, WEBS, SUMMON, GUARD, CROUCH, LEAP, STUNNED, CURTAIN, VOLLEY, HUNT_CROUCH, HUNT_POUNCE, HUNT_RECOVER, BITE_WINDUP }
 
 signal summon_requested(spider: Spider, count: int)
 
@@ -19,6 +19,8 @@ const LOSE_RANGE := 26.0      # gives up the chase beyond this
 const BITE_RANGE := 2.4
 const BITE_DAMAGE := 10.0
 const BITE_INTERVAL := 1.0
+const BITE_WINDUP_TIME := 0.8
+const BITE_DODGE_CUE := 0.25
 const WANDER_RADIUS := 12.0
 const FLEE_BELOW := 0.3       # runs away when health falls below this fraction
 const QUEEN_SIGHT := 45.0     # smells the queen from this far away and goes for her
@@ -48,6 +50,15 @@ const CURTAIN_WINDUP := 0.9
 const CURTAIN_PATCHES := 9
 const CURTAIN_SPACING := 2.3
 const ANT_PRIORITY := 9.0     # a raiding spider turns on an ant this close
+const HUNT_POUNCE_MIN := 4.0
+const HUNT_POUNCE_MAX := 9.0
+const HUNT_POUNCE_WINDUP := 0.9
+const HUNT_POUNCE_TIME := 0.65
+const HUNT_POUNCE_SPEED := 14.0
+const HUNT_POUNCE_RADIUS := 1.8
+const HUNT_POUNCE_DAMAGE := 12.0
+const HUNT_POUNCE_RECOVERY := 1.1
+const HUNT_POUNCE_COOLDOWN := 7.0
 
 # The Broodmother's temper. She does not stand and take it:
 #   - once the fight starts she never loses interest while you are within ENGAGE_RANGE
@@ -73,6 +84,7 @@ var queen_getter: Callable   # returns the colony's queen (Placeable) or null. S
 var target := Vector3.ZERO
 var wait := 0.0
 var bite_cd := 0.0
+var bite_windup := 0.0
 var stuck_time := 0.0
 var web_immunity := 0.0
 var flee_time := 0.0
@@ -82,6 +94,7 @@ var moving := false
 var dead := false
 var death_time := 0.0
 var ghost := false
+var hunt_pounce_cd := 3.0
 var move_cd := 5.0
 var phase_time := 0.0
 var leap_from := Vector3.ZERO
@@ -135,11 +148,19 @@ func _ready() -> void:
 func loot_kind() -> String:
 	return "silk"
 
+func set_active(value: bool, smooth: bool = false) -> void:
+	if not value:
+		cancel_hunt_pounce()
+		cancel_bite()
+	super(value, smooth)
+
 # Dies the way a real bug does: shudders, topples over onto its back, twitches its legs as they fold
 # in, then fades away (see death_anim.gd). The loot drops the moment it dies.
 func die() -> void:
 	if dead:
 		return
+	cancel_hunt_pounce()
+	cancel_bite()
 	dead = true
 	climbing = false   # a spider that dies up a tree falls out of it
 	# Far from you, a creature's whole region is asleep (not processed), which froze it mid-death until you came
@@ -183,6 +204,7 @@ func on_hurt() -> void:
 		state = State.CHASE
 
 func turned_on_ant() -> void:
+	cancel_hunt_pounce()
 	state = State.CHASE
 
 # ---------- Model ----------
@@ -232,14 +254,23 @@ func _physics_process(delta: float) -> void:
 		if DeathAnim.step(self, death_time):
 			queue_free()
 		return
+	delta = sim_delta(delta)
+	if delta <= 0.0:
+		return   # far from you: she moves on a later physics step (creature.gd sim_delta)
 	if is_loaded.is_valid() and not is_loaded.call(global_position):
+		cancel_hunt_pounce()
+		cancel_bite()
 		return   # the ground here is not built yet, so wait
+	if shelter != 0 or not active:
+		cancel_hunt_pounce()
+		cancel_bite()
 	if shelter_step(delta):
 		return   # going home to her burrow at dawn, or climbing out of it at dusk
 	if not active:
 		return   # hiding for the day
 	time += delta
 	bite_cd -= delta
+	hunt_pounce_cd -= delta
 	stuck_time -= delta
 	web_immunity -= delta
 	check_webs()
@@ -250,6 +281,12 @@ func _physics_process(delta: float) -> void:
 
 	var panic := fire_react(delta)   # near a fire she runs instead of hunting
 	var handled := panic or survive_step(delta) or (is_boss and boss_think(delta, to_ant, dist)) or raid_step(delta, dist)
+	if handled:
+		cancel_bite()
+	if handled and not is_boss:
+		cancel_hunt_pounce()
+	elif not is_boss:
+		handled = hunt_pounce_step(delta, dist)
 	if not handled:
 		match state:
 			State.WANDER:
@@ -293,9 +330,19 @@ func _physics_process(delta: float) -> void:
 				face(to_ant)
 				if dist > BITE_RANGE * size * 1.5:
 					state = State.CHASE
-				elif bite_cd <= 0.0:
+				elif bite_cd <= BITE_WINDUP_TIME:
+					state = State.BITE_WINDUP
+					bite_windup = BITE_WINDUP_TIME
+			State.BITE_WINDUP:
+				face(to_ant)
+				if dist > BITE_RANGE * size * 1.5 or ant_hidden():
+					cancel_bite()
+				else:
+					bite_windup -= delta
+				if state == State.BITE_WINDUP and bite_windup <= 0.0:
 					bite_cd = BITE_INTERVAL
-					ant.take_damage(BITE_DAMAGE * damage_mult)
+					ant.take_damage(BITE_DAMAGE * damage_mult, global_position)
+					state = State.ATTACK
 			State.STEPBACK:
 				# Backs away so you have room to see the webs coming.
 				phase_timer -= delta
@@ -349,7 +396,72 @@ func _physics_process(delta: float) -> void:
 	keep_clear_of_obstacles(delta)
 	stick_to_ground(delta)
 	apply_pain()
-	animate(delta)
+	animate_visuals(delta)
+
+func cancel_bite() -> void:
+	if state == State.BITE_WINDUP:
+		state = State.CHASE
+		bite_windup = 0.0
+
+func cancel_hunt_pounce() -> void:
+	if is_boss:
+		return
+	if state in [State.HUNT_CROUCH, State.HUNT_POUNCE, State.HUNT_RECOVER]:
+		state = State.CHASE
+		in_air = 0.0
+		if body_root != null:
+			body_root.position.y = 0.0
+		if model != null:
+			model.air = 0.0
+	if ring_was_shown:
+		set_ring(leap_to, HUNT_POUNCE_RADIUS, false)
+
+func hunt_pounce_step(delta: float, dist: float) -> bool:
+	if state not in [State.HUNT_CROUCH, State.HUNT_POUNCE, State.HUNT_RECOVER]:
+		if state != State.CHASE or hunt_pounce_cd > 0.0 or stuck_time > 0.0 or wary or climbing:
+			return false
+		if dist < HUNT_POUNCE_MIN or dist > HUNT_POUNCE_MAX or not can_see_ant():
+			return false
+		var landing := ant.global_position
+		landing.y = burrow_y(landing)
+		if absf(landing.y - global_position.y) > 1.5 or (is_loaded.is_valid() and not is_loaded.call(landing)) or not pounce_ok(landing):
+			return false
+		leap_to = landing
+		hunt_pounce_cd = HUNT_POUNCE_COOLDOWN
+		cur_speed = 0.0
+		phase_time = 0.0
+		state = State.HUNT_CROUCH
+		set_ring(leap_to, HUNT_POUNCE_RADIUS, true)
+		return true
+	if stuck_time > 0.0 or ant_hidden():
+		cancel_hunt_pounce()
+		return false
+	phase_time += delta
+	match state:
+		State.HUNT_CROUCH:
+			face(leap_to - global_position)
+			if phase_time >= HUNT_POUNCE_WINDUP:
+				if not pounce_ok(leap_to):
+					cancel_hunt_pounce()
+					return false
+				state = State.HUNT_POUNCE
+				phase_time = 0.0
+		State.HUNT_POUNCE:
+			walk_toward(leap_to, HUNT_POUNCE_SPEED, delta)
+			if global_position.distance_to(leap_to) <= HUNT_POUNCE_RADIUS or phase_time >= HUNT_POUNCE_TIME:
+				if global_position.distance_to(leap_to) <= HUNT_POUNCE_RADIUS:
+					var off := ant.global_position - leap_to
+					if Vector2(off.x, off.z).length() < HUNT_POUNCE_RADIUS and absf(off.y) < 2.0 and can_see_ant():
+						ant.take_damage(HUNT_POUNCE_DAMAGE * damage_mult, global_position)
+				set_ring(leap_to, HUNT_POUNCE_RADIUS, false)
+				state = State.HUNT_RECOVER
+				phase_time = 0.0
+				cur_speed = 0.0
+				landing_impact()
+		State.HUNT_RECOVER:
+			if phase_time >= HUNT_POUNCE_RECOVERY:
+				state = State.CHASE
+	return true
 
 # ---------- Boss moves ----------
 
@@ -470,19 +582,22 @@ func pounce_ok(target: Vector3) -> bool:
 
 func land() -> void:
 	ghost = false
+	landing_impact()
+	Effects.dust(get_parent(), global_position + Vector3(0, 0.3, 0), 1.4 * size)
+	set_ring(leap_to, 1.0, false)
+	var off := ant.global_position - leap_to
+	if Vector2(off.x, off.z).length() < POUNCE_RADIUS and off.y < 2.0:
+		ant.take_damage(POUNCE_DAMAGE * damage_mult, global_position)
+		frustration = 0.0
+	state = State.STUNNED
+	phase_time = 0.0
+
+func landing_impact() -> void:
 	squat_v += LAND_KICK
 	tilt_v += LAND_PITCH
 	sag_v -= 4.0
 	splay = 0.35
 	in_air = 0.0
-	Effects.dust(get_parent(), global_position + Vector3(0, 0.3, 0), 1.4 * size)
-	set_ring(leap_to, 1.0, false)
-	var off := ant.global_position - leap_to
-	if Vector2(off.x, off.z).length() < POUNCE_RADIUS and off.y < 2.0:
-		ant.take_damage(POUNCE_DAMAGE * damage_mult)
-		frustration = 0.0
-	state = State.STUNNED
-	phase_time = 0.0
 
 # The springs of the pounce: how low the body is, its landing pitch, the splayed legs and the abdomen's swing.
 func pounce_body(delta: float) -> void:
@@ -492,6 +607,14 @@ func pounce_body(delta: float) -> void:
 			# Sinks low and coils, trembling a little as the tension builds.
 			var c := clampf(phase_time / (CROUCH_TIME * 0.6), 0.0, 1.0)
 			target = 0.42 * c + sin(phase_time * 55.0) * 0.012 * c
+		State.HUNT_CROUCH:
+			var c := clampf(phase_time / (HUNT_POUNCE_WINDUP * 0.6), 0.0, 1.0)
+			target = 0.52 * c + sin(phase_time * 45.0) * 0.018 * c
+		State.HUNT_POUNCE:
+			target = -0.08
+			in_air = minf(1.0, in_air + delta * 9.0)
+		State.HUNT_RECOVER:
+			target = 0.38 if phase_time < HUNT_POUNCE_RECOVERY * 0.45 else 0.0
 		State.LEAP:
 			target = -0.08
 			in_air = minf(1.0, in_air + delta * 9.0)
@@ -499,7 +622,7 @@ func pounce_body(delta: float) -> void:
 			# Holds the crouch the landing drove her into, then pushes back up.
 			var stun := 0.6 if frustration > FRUSTRATED_AFTER else (0.9 if health < max_health * DESPERATE else STUN_TIME)
 			target = 0.38 if phase_time < stun * 0.55 else 0.0
-	if state != State.LEAP:
+	if state != State.LEAP and state != State.HUNT_POUNCE:
 		in_air = maxf(0.0, in_air - delta * 12.0)
 	if state == State.LEAP and phase_time < delta * 1.5:
 		squat_v -= 9.0   # the legs snap straight as she springs
@@ -557,7 +680,7 @@ func brood_cleared() -> bool:
 func check_webs() -> void:
 	if stuck_time > 0.0 or web_immunity > 0.0:
 		return
-	for t in Registry.of("traps"):
+	for t in Registry.nearby("traps", global_position, Placeable.TRAP_RADIUS):
 		var web := t as Placeable
 		var off := web.global_position - global_position
 		if Vector2(off.x, off.z).length() < Placeable.TRAP_RADIUS and absf(off.y) < 2.0:
@@ -730,7 +853,14 @@ func stick_to_ground(delta: float) -> void:
 		f = Vector3.FORWARD
 	global_transform.basis = Basis.looking_at(f.normalized(), up)
 
+func animate_visuals(delta: float) -> void:
+	animate(delta)
+
 func animate(delta: float) -> void:
+	pounce_body(delta)
+	delta = animation_delta(delta)
+	if delta <= 0.0:
+		return
 	# The legs step at the speed the body really moves, so the feet do not slide.
 	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving and state != State.LEAP else 0.0
 	last_pos = global_position
@@ -741,17 +871,19 @@ func animate(delta: float) -> void:
 		lunge = maxf(0.0, bite_cd) / BITE_INTERVAL
 		lunge = (1.0 - lunge) * 0.0 + (1.0 - absf(lunge * 2.0 - 1.0)) * 0.3
 	body_root.position.z = -lunge
+	body_root.position.y = sin(PI * clampf(phase_time / HUNT_POUNCE_TIME, 0.0, 1.0)) * 0.55 if state == State.HUNT_POUNCE else 0.0
 	# Rears up while it winds up its webs and when it calls the brood.
 	var raise_to := 0.0
 	if state == State.SUMMON:
 		raise_to = 0.7
 	elif state == State.WEBS and phase_timer > WEB_GAP * 0.5:
 		raise_to = 0.55
-	elif state == State.CROUCH:
+	elif state == State.CROUCH or state == State.HUNT_CROUCH:
 		raise_to = -0.12
+	elif state == State.HUNT_POUNCE:
+		raise_to = 0.25
 	elif state == State.LEAP:
 		# Nose up as she leaves the ground, nose down as she comes in to land.
 		raise_to = lerpf(0.35, -0.2, clampf(phase_time / LEAP_TIME, 0.0, 1.0))
 	raise = lerpf(raise, raise_to, minf(1.0, 8.0 * delta))
-	pounce_body(delta)
 	body_root.rotation.x = raise - tilt

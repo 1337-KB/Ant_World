@@ -57,6 +57,42 @@ float hash(vec3 p) {
 	p *= 17.0;
 	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
 }
+float moon_noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(vec3(i, 2.1)), hash(vec3(i + vec2(1.0, 0.0), 2.1)), f.x),
+		mix(hash(vec3(i + vec2(0.0, 1.0), 2.1)), hash(vec3(i + vec2(1.0), 2.1)), f.x), f.y);
+}
+float moon_basin(vec2 p, vec2 center, vec2 size, float noise_value) {
+	float dist = length((p - center) / size) + (noise_value - 0.5) * 0.35;
+	return 1.0 - smoothstep(0.65, 1.12, dist);
+}
+float moon_crater(vec2 p, vec2 center, float radius) {
+	vec2 offset = (p - center) / radius;
+	float dist = length(offset);
+	float rim = 1.0 - smoothstep(0.04, 0.23, abs(dist - 0.9));
+	float hollow = 1.0 - smoothstep(0.55, 0.88, dist);
+	float light_side = clamp(0.5 + offset.y * 0.5, 0.0, 1.0);
+	return rim * mix(0.025, 0.08, light_side) - hollow * mix(0.09, 0.025, light_side);
+}
+float moon_surface(vec2 p) {
+	float patches = moon_noise(p * 5.0 + vec2(4.0, 7.0));
+	float maria = moon_basin(p, vec2(-0.3, 0.25), vec2(0.42, 0.32), patches);
+	maria = max(maria, moon_basin(p, vec2(0.3, 0.38), vec2(0.32, 0.24), patches));
+	maria = max(maria, moon_basin(p, vec2(0.25, -0.15), vec2(0.34, 0.28), patches));
+	maria = max(maria, moon_basin(p, vec2(-0.05, -0.42), vec2(0.25, 0.18), patches));
+	float detail = moon_noise(p * 18.0 + vec2(11.0, 3.0));
+	float tone = 0.82 - 0.28 * maria + 0.09 * (patches - 0.5) + 0.08 * (detail - 0.5);
+	tone += moon_crater(p, vec2(-0.48, -0.48), 0.15);
+	tone += moon_crater(p, vec2(0.42, -0.43), 0.12);
+	tone += moon_crater(p, vec2(-0.52, 0.03), 0.11);
+	tone += moon_crater(p, vec2(0.02, -0.65), 0.10);
+	tone += moon_crater(p, vec2(0.53, 0.11), 0.08);
+	tone += moon_crater(p, vec2(-0.12, 0.55), 0.09);
+	tone += moon_crater(p, vec2(0.06, 0.08), 0.07);
+	return clamp(tone, 0.35, 0.95);
+}
 void vertex() {
 	dir = normalize(VERTEX);
 }
@@ -75,10 +111,26 @@ void fragment() {
 		star *= 0.65 + 0.35 * sin(TIME * (1.5 + h * 3.0) + h * 60.0);
 	}
 	float up = smoothstep(0.0, 0.2, d.y);
-	vec3 col = vec3(0.9, 0.95, 1.0) * star * up * night;
-	float md = dot(d, normalize(moon_dir));
-	float moon = smoothstep(0.9990, 0.9993, md) + 0.10 * smoothstep(0.990, 0.9993, md);
-	col += vec3(0.88, 0.92, 1.0) * moon * smoothstep(-0.02, 0.1, d.y) * night;
+	vec3 mdirection = normalize(moon_dir);
+	float md = dot(d, mdirection);
+	float disc = 0.0;
+	float surface = 0.0;
+	if (md > 0.9989) {
+		vec3 reference = normalize(vec3(0.0, 0.3, -1.0));
+		if (abs(dot(mdirection, reference)) > 0.99) {
+			reference = vec3(0.0, 1.0, 0.0);
+		}
+		vec3 right = normalize(cross(reference, mdirection));
+		vec3 top = normalize(cross(mdirection, right));
+		vec2 uv = vec2(dot(d, right), dot(d, top)) / 0.0412;
+		float radius = length(uv);
+		float edge = max(fwidth(radius), 0.012);
+		disc = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, radius);
+		surface = moon_surface(uv) * mix(0.9, 1.0, sqrt(max(1.0 - radius * radius, 0.0)));
+	}
+	float halo = 0.035 * smoothstep(0.994, 0.9992, md);
+	vec3 col = vec3(0.9, 0.95, 1.0) * star * up * night * (1.0 - disc);
+	col += vec3(0.83, 0.87, 0.92) * (disc * surface + halo) * smoothstep(-0.02, 0.1, d.y) * night;
 	ALBEDO = col;
 }
 """

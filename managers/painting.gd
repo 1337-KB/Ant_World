@@ -1,8 +1,9 @@
 class_name Painting
 extends Node
 
-# Painting with dye. Press Shift+P to take out your dye pots.
-#   [Hold Alt] the hotbar ring, which shows every colour you can mix while painting (hotbar_arc.gd)
+# Painting with dye. Hold Alt for the wheel and take a colour from its paint tab to take out your dye pots
+# (hotbar_arc.gd); take anything from its resources tab to put them away.
+#   [Hold Alt] the wheel's paint tab: every colour you can mix
 #   [1-7]   put a pigment in the mix, or take it out (see pigments.gd). One pigment gives its own colour; two
 #           mix like paint (yellow and blue make green, chalk makes a colour paler, charcoal darker).
 #   [X]     switch between spraying and stencils
@@ -93,16 +94,21 @@ func setup(main: Main) -> void:
 
 # ---------- Mode and controls ----------
 
-func toggle() -> void:
-	on = not on
+# Takes out your dye pots: a colour taken from the wheel's paint tab (hotbar_arc.gd). They are put away by taking
+# anything from its resources tab, by building, moulding or planting.
+func take_out() -> void:
+	if on:
+		return
+	on = true
 	lock = true
 	last_point = Vector3.INF
-	if on:
-		m.building.build_mode = false
-		m.crafting.deselect()
-		if m.mould != null:
-			m.mould.on = false
-		m.show_message("Painting. [1-7] put pigments in the mix, hold left click to spray, right click to wash. [X] stencils. [Shift+P] put it away.")
+	m.building.build_mode = false
+	m.crafting.deselect()
+	if m.mould != null:
+		m.mould.on = false
+	if m.planting != null:
+		m.planting.on = false
+	m.show_message("Painting. [1-7] put pigments in the mix, hold left click to spray, right click to wash. [X] stencils. [Hold Alt] and take something from the resources tab to put it away.")
 
 func select_pigment(i: int) -> void:
 	if i < 0 or i >= Pigments.KINDS.size():
@@ -170,7 +176,7 @@ func hud_text() -> String:
 		var k: String = Pigments.KINDS[i]
 		t += "%s[%d] %s %d   " % ["> " if mix.has(k) else "  ", i + 1, Pigments.COLOUR_NAMES[k], int(m.ant.inventory[k])]
 	if tool == SPRAY:
-		t += "\nSPRAY   [Hold Alt] pick a colour   [Hold left click] spray   [Right click] wash off   [Mouse wheel or [ ]] spray size   [X] stencils   [Shift+P] put away"
+		t += "\nSPRAY   [Hold Alt] pick a colour (resources tab: put away)   [Hold left click] spray   [Right click] wash off   [Mouse wheel or [ ]] spray size   [X] stencils"
 	else:
 		var st: String = STENCILS[stencil]
 		var label: String = STENCIL_LABELS[st] + ((": " + words) if st == "text" else "")

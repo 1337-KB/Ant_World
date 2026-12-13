@@ -1,15 +1,18 @@
 extends Control
 
-# The hotbar as a radial menu. Hold Alt and a ring of your 9 slots opens round the middle of the screen;
-# the game keeps running and you can still walk, only the camera holds still. Move the mouse toward a
-# slot and let go of Alt to hold it. The middle of the ring is empty hands. Shift + mouse wheel still steps through the slots and the number keys still jump
-# straight to one; either way the ring shows for a moment so you can see where you are. The rest of the
-# time nothing is on screen.
+# The hotbar as a radial menu: the wheel. Hold Alt and it opens round the middle of the screen; the game keeps
+# running and you can still walk, only the camera holds still. Move the mouse toward something and let go of Alt
+# to take it. A bar at the top switches between the wheel's two tabs: scroll, or move the pointer onto a tab and
+# click it. The wheel opens on the tab you are using. The rest of the time nothing is on screen.
 #
-# While you are painting (Shift+P, painting.gd) the same ring holds your dye colours instead: the middle is
-# no dye, the inner ring is each pigment alone, and the outer ring is every pair, each pair sitting between
-# the two pigments it is made from. The number keys still put pigments in the mix or take them out.
-# Colours you lack a pigment for are dimmed.
+# Resources: your 9 hotbar slots, with empty hands in the middle. Taking one puts your dye away. Shift + mouse
+# wheel still steps through the slots and the number keys still jump straight to one; either way the ring shows
+# for a moment so you can see where you are.
+#
+# Paint: your dye colours (painting.gd). Taking one takes out your dye pots with that colour in the mix. The
+# middle is no dye, the inner ring is each pigment alone, and the outer ring is every pair, each pair sitting
+# between the two pigments it is made from. While painting the number keys still put pigments in the mix or take
+# them out. Colours you lack a pigment for are dimmed.
 
 const Art := preload("res://ui/parchment_art.gd")
 const SETTLE := 0.04      # within this much of a slot it counts as settled
@@ -19,8 +22,21 @@ const OPEN_KEY := KEY_ALT
 const LIGHT := Color(0.96, 0.93, 0.86)
 const PICKED := Color(0.96, 0.88, 0.7)
 
+enum { RESOURCES, PAINT }   # the tabs
+const TAB_NAMES := ["Resources", "Paint"]
+const TAB_W := 150.0
+const TAB_H := 34.0
+const TAB_GAP := 8.0
+const PAPER_PAD := Vector2(18.0, 11.0)   # the strip of paper round the tabs, past them on each side
+# The strip's paper is made as tall as a hint's and squeezed to fit, so its torn, darkened edges stay as narrow as a
+# hint's.
+const PAPER_TEX_H := 72
+const RING_GAP := 5.0                    # between the ring's edge and the paper (that leaves the compass clear too)
+
 var crafting               # ui/crafting.gd
-var paint                  # managers/painting.gd, set by main.gd: while it is on, the ring shows colours
+var paint                  # managers/painting.gd, set by main.gd: the paint tab picks its colours
+var game: Main             # set by main.gd, so a click on a tab does not dig or spray as well
+var tab := RESOURCES       # the tab on show
 var p_pos := 0.0           # colour number in the pot (ring index = colour number, 0 = no dye)
 var p_target := 0
 var swatch_names := {}     # colour number -> "purple + yellow"
@@ -36,6 +52,7 @@ var aim := Vector2.ZERO    # where the mouse points inside the ring, in pixels f
 var aimed := false         # the mouse moved since the ring opened or the choice last changed another way
 var outer_ids: Array = []  # the colour pairs round the outer paint ring, in order
 var outer_start := 0.0     # the angle the first pair's wedge starts at
+var tab_paper: Texture2D   # the strip of aged paper the tabs are written on
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -43,6 +60,7 @@ func _ready() -> void:
 	font = Art.font(Art.CAVEAT, 700)
 	small_font = Art.font(Art.LORA)
 	place_pairs()
+	tab_paper = Art.paper(int(TAB_W * 2.0 + TAB_GAP + PAPER_PAD.x * 2.0), PAPER_TEX_H)   # (made now, so the first look at the wheel does not stall)
 
 func ring_size() -> int:
 	return crafting.SLOT_COUNT + 1
@@ -86,6 +104,7 @@ func open_ring() -> void:
 	if open or not visible or crafting == null or crafting.is_open:
 		return
 	open = true
+	tab = PAINT if painting() else RESOURCES
 	aim = Vector2.ZERO
 	aimed = false
 	peek = 0.0
@@ -95,17 +114,48 @@ func open_ring() -> void:
 func close_ring(choose: bool) -> void:
 	if not open:
 		return
+	if choose and aimed and pointing_at_ring():
+		take_aimed()   # while still open, so taking out the dye does not flash the ring up again
 	open = false
 	if crafting.ant != null:
 		crafting.ant.look_locked = false
-	if choose and aimed:
-		var pick := aimed_index()
+
+# The pointer is on the ring, not up on the tab bar (where letting go of Alt takes nothing).
+func pointing_at_ring() -> bool:
+	return aim.length() <= float(radii()[2]) * 1.05 + 0.5 and tab_at(aim) < 0
+
+# Takes what the pointer is on: a slot or empty hands, which puts the dye away, or a colour, which takes it out.
+func take_aimed() -> void:
+	var pick := aimed_index()
+	if tab == PAINT:
+		if not painting():
+			paint.take_out()   # (it empties your hands)
+		last_mix_id = Pigments.mix_id(paint.mix)   # so the colour picked goes in the pot, not the one it last held
+		p_target = pick
+		p_pos = float(pick)
+	else:
 		if painting():
-			p_target = pick
-			p_pos = float(pick)
-		else:
-			target = pick
-			pos = float(pick)
+			paint.on = false
+		target = pick
+		pos = float(pick)
+
+func switch_tab(t: int) -> void:
+	if t == tab or (t == PAINT and paint == null):
+		return
+	tab = t
+	aim = Vector2.ZERO   # aim afresh on the new tab
+	aimed = false
+
+# A click on a tab belongs to the wheel: while its button is held it must not dig, spray or mould as well.
+func swallow_click() -> void:
+	get_viewport().set_input_as_handled()
+	if game == null:
+		return
+	game.dig.dig_lock = true
+	if game.paint != null:
+		game.paint.lock = true
+	if game.mould != null:
+		game.mould.lock = true
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_EXIT_TREE:
@@ -115,31 +165,65 @@ func _input(event: InputEvent) -> void:
 	if not open:
 		return
 	if event is InputEventMouseMotion:
-		aim += event.relative * 0.8
-		var lim: float = radii()[2] * 1.05
-		if aim.length() > lim:
-			aim = aim.normalized() * lim
+		aim = keep_in_reach(aim + event.relative * 0.8)
 		if aim.length() > radii()[0] * 0.5:
 			aimed = true
 		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton:
+		var b: int = event.button_index
+		if b in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			if event.pressed:
+				switch_tab(RESOURCES if b == MOUSE_BUTTON_WHEEL_UP or b == MOUSE_BUTTON_WHEEL_LEFT else PAINT)
+			get_viewport().set_input_as_handled()   # with the wheel open, scrolling only switches tabs
+		elif b == MOUSE_BUTTON_LEFT and event.pressed and tab_at(aim) >= 0:
+			switch_tab(tab_at(aim))
+			swallow_click()
 	elif event is InputEventKey and event.keycode == OPEN_KEY and not event.pressed:
 		close_ring(true)
+
+# The pointer stays on the ring, or in the column above it that leads up to the tabs.
+func keep_in_reach(p: Vector2) -> Vector2:
+	var on_ring := p.limit_length(radii()[2] * 1.05)
+	var bar := bar_rect()
+	var under_bar := Vector2(clampf(p.x, bar.position.x, bar.end.x), clampf(p.y, bar.position.y, 0.0))
+	return on_ring if p.distance_squared_to(on_ring) <= p.distance_squared_to(under_bar) else under_bar
+
+# Where a tab sits, in the ring's own coordinates (its middle at 0, 0): in the bar above the ring, its paper just clear
+# of the ring, and never off the top of a small window.
+func tab_rect(t: int) -> Rect2:
+	var top := -float(radii()[2]) - RING_GAP - PAPER_PAD.y - TAB_H
+	top = maxf(top, -get_viewport_rect().size.y * 0.5 + 6.0 + PAPER_PAD.y)
+	return Rect2(-TAB_W - TAB_GAP * 0.5 if t == RESOURCES else TAB_GAP * 0.5, top, TAB_W, TAB_H)
+
+func bar_rect() -> Rect2:
+	return tab_rect(RESOURCES).merge(tab_rect(PAINT))
+
+# The strip of paper the tabs are written on.
+func paper_rect() -> Rect2:
+	return bar_rect().grow_individual(PAPER_PAD.x, PAPER_PAD.y, PAPER_PAD.x, PAPER_PAD.y)
+
+# The tab at this point of the ring's coordinates, or -1.
+func tab_at(p: Vector2) -> int:
+	for t in [RESOURCES, PAINT]:
+		if tab_rect(t).has_point(p):
+			return t
+	return -1
 
 # Inner radius, middle radius (paint only) and outer radius of the ring, from the screen height.
 func radii() -> Array:
 	var h := get_viewport_rect().size.y
-	if painting():
+	if tab == PAINT:
 		return [h * 0.085, h * 0.19, h * 0.3]
 	return [h * 0.13, h * 0.13, h * 0.3]
 
-# The ring index (items) or colour number (paint) the mouse is pointing at.
+# The ring index (resources) or colour number (paint) the mouse is pointing at.
 func aimed_index() -> int:
 	var rr := radii()
 	var d := aim.length()
 	if d < rr[0]:
 		return 0
 	var ang := fposmod(rad_to_deg(aim.angle()) + 90.0, 360.0)   # 0 at the top, clockwise
-	if not painting():
+	if tab != PAINT:
 		return 1 + int(fposmod(ang + 20.0, 360.0) / 40.0) % crafting.SLOT_COUNT
 	var n := Pigments.KINDS.size()
 	if d < rr[1]:
@@ -184,6 +268,8 @@ func _process(delta: float) -> void:
 	elif open and not Settings.held(OPEN_KEY):
 		close_ring(true)
 	peek = maxf(peek - delta, 0.0)
+	if not open:
+		tab = PAINT if painting() else RESOURCES   # a look after a scroll or number key shows what you are using
 	var want := 1.0 if open else (0.8 if peek > 0.0 else 0.0)
 	shown = move_toward(shown, want, delta * (9.0 if want > shown else 4.0))
 	if painting():
@@ -274,9 +360,9 @@ func at_angle(c: Vector2, deg: float, r: float) -> Vector2:
 
 # The choice to show as picked: where the mouse points, or else what you hold.
 func shown_choice() -> int:
-	if open and aimed:
+	if open and aimed and pointing_at_ring():
 		return aimed_index()
-	return posmod(p_target, COLOURS) if painting() else posmod(target, ring_size())
+	return posmod(p_target, COLOURS) if tab == PAINT else posmod(target, ring_size())
 
 func _draw() -> void:
 	if crafting == null or shown <= 0.01:
@@ -288,18 +374,41 @@ func _draw() -> void:
 	if dim > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, view), Color(0, 0, 0, 0.32 * dim))
 	draw_set_transform(c, 0.0, Vector2.ONE * lerpf(0.92, 1.0, k))
-	if painting():
+	if tab == PAINT:
 		draw_paint_ring(Vector2.ZERO, k)
 	else:
 		draw_item_ring(Vector2.ZERO, k)
+	if open:
+		draw_tabs(k)
 	if open and aimed:
-		draw_circle(aim, 3.0, Color(LIGHT, 0.7 * k))
+		var dot: Color = Art.INK if paper_rect().has_point(aim) else LIGHT   # (ink on the paper, so it still shows)
+		draw_circle(aim, 3.0, Color(dot, 0.7 * k))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+# The bar at the top: a strip of the aged paper the menus are made of (parchment_art.gd), with the tabs written on it
+# in ink like the pages along the top of the settings menu: the tab on show in dark ink, underlined in red, the other
+# faded, and the one under the pointer in red ink.
+func draw_tabs(k: float) -> void:
+	draw_texture_rect(tab_paper, paper_rect(), false, Color(1.0, 1.0, 1.0, k))
+	var over := tab_at(aim) if aimed else -1
+	var fs := 26
+	for t in [RESOURCES, PAINT]:
+		var r := tab_rect(t)
+		var on: bool = t == tab
+		var ink: Color = Art.INK_BAD if over == t else (Art.INK if on else Art.INK_SOFT)
+		var text: String = TAB_NAMES[t]
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var x := r.get_center().x - w * 0.5
+		var base := r.get_center().y + (font.get_ascent(fs) - font.get_descent(fs)) * 0.5
+		draw_string(font, Vector2(x, base), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(ink, k))
+		if on:
+			draw_line(Vector2(x - 2.0, base + 5.0), Vector2(x + w + 2.0, base + 3.5), Color(Art.INK_BAD, k), 2.2, true)
+
+# The name of what is picked, under the ring (the tab bar is above it).
 func draw_name(c: Vector2, r1: float, text: String, k: float, faint: bool) -> void:
 	var fs := 30
 	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-	var at := c + Vector2(-w * 0.5, -r1 - 18.0)
+	var at := c + Vector2(-w * 0.5, r1 + 12.0 + font.get_ascent(fs))
 	var a := k * (0.6 if faint else 1.0)
 	draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 6, Color(0, 0, 0, 0.55 * a))
 	draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(LIGHT, a))

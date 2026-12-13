@@ -9,8 +9,8 @@ extends Node
 # Shift+F9 deletes the save and starts a new world.
 
 const PATH := "user://colony_save.dat"
-const TMP := "user://colony_save.tmp"
-const VERSION := 1
+const VERSION := 2
+const TerrainStorage = preload("res://managers/terrain_store.gd")
 const AUTOSAVE_SECONDS := 60.0
 const SPAWN_CHECK_SECONDS := 0.5
 
@@ -25,34 +25,59 @@ var timer := 0.0
 var spawn_timer := 0.0
 var task_id := -1
 var disabled := false          # true while starting a new world, so nothing saves over it
+var save_path := PATH
+var terrain_store := TerrainStorage.new()
+var terrain_failed := false
+var pending_error := ""
+var write_result := OK
+var announce_pending := false
+var page_retry_at := 0
+var pending_pages: Array = []  # inline chunks from older saves, including columns not yet visited
 
 func setup(main: Main) -> void:
 	m = main
 
+func _exit_tree() -> void:
+	if task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+		task_id = -1
+
 # ---------- Reading ----------
 
 func load_file() -> void:
-	if not FileAccess.file_exists(PATH):
+	if not FileAccess.file_exists(save_path):
 		return
-	var f := FileAccess.open(PATH, FileAccess.READ)
+	var f := FileAccess.open(save_path, FileAccess.READ)
 	if f == null:
+		terrain_load_failed("The save file could not be opened. Saving is disabled to protect it; restore a backup of the save folder and restart.")
+		return
+	if f.get_length() <= 8:
+		f.close()
+		terrain_load_failed("The save file is incomplete. Saving is disabled; restore a backup of the save folder and restart.")
 		return
 	var raw_size := int(f.get_64())
 	var packed := f.get_buffer(f.get_length() - f.get_position())
 	f.close()
+	if raw_size <= 0:
+		terrain_load_failed("The save file has an invalid size. Saving is disabled; restore a backup of the save folder and restart.")
+		return
 	var raw := packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD)
-	if raw.is_empty():
-		push_warning("Save file could not be read. Starting a new world.")
+	if raw.size() != raw_size:
+		terrain_load_failed("The save file could not be read. Saving is disabled; restore a backup of the save folder and restart.")
 		return
 	var d = bytes_to_var(raw)
-	if typeof(d) != TYPE_DICTIONARY or int(d.get("version", 0)) != VERSION:
-		push_warning("Save file is from another version. Starting a new world.")
+	if typeof(d) != TYPE_DICTIONARY or int(d.get("version", 0)) not in [1, VERSION] or not d.get("chunks", {}) is Dictionary:
+		terrain_load_failed("The save file is invalid or from an unsupported version. Saving is disabled to protect it.")
 		return
 	data = d
 	has_save = true
 	chunk_cache = data.get("chunks", {})
 	saved_chunks = chunk_cache.duplicate()
 	pending_things = data.get("things", []).duplicate()
+	pending_pages.clear()
+	for cp in chunk_cache:
+		if not (chunk_cache[cp] as Dictionary).has("file"):
+			pending_pages.append(cp)
 
 # Termite colonies you destroyed stay destroyed. Call after the noise is set up, before any ground exists.
 func restore_early() -> void:
@@ -78,6 +103,8 @@ func restore_early() -> void:
 		m.progression.done = (pr.get("done", {}) as Dictionary).duplicate()
 		m.progression.colonies_destroyed = int(pr.get("colonies", 0))
 		m.progression.great_destroyed = bool(pr.get("great", false))
+		m.progression.farm_harvests = clampi(int(pr.get("farm_harvests", 0)), 0, Progression.FARM_YIELD_GOAL)
+		m.progression.fungus_harvests = clampi(int(pr.get("fungus_harvests", 0)), 0, Progression.FARM_WATER_GOAL)
 		for k in pr.get("relics_taken", []):
 			m.content.relics_taken[k] = true
 		TermiteQueen.ward_up = not m.progression.done.has("relics")
@@ -146,8 +173,14 @@ func change_of(cpos: Vector3i, chunk: Chunk) -> Dictionary:
 func apply_saved_chunk(cpos: Vector3i) -> bool:
 	if not saved_chunks.has(cpos):
 		return false
-	var e: Dictionary = saved_chunks[cpos]
-	saved_chunks.erase(cpos)
+	var e := terrain_store.read_entry(saved_chunks[cpos])
+	if e.is_empty():
+		terrain_load_failed()
+		return false
+	if not valid_chunk_entry(e):
+		push_error("A saved terrain chunk has invalid sample arrays.")
+		terrain_load_failed()
+		return false
 	var chunk := m.world.get_or_create_chunk(cpos)
 	if e.has("k"):
 		var b := untouched(cpos)
@@ -171,8 +204,72 @@ func apply_saved_chunk(cpos: Vector3i) -> bool:
 		chunk.material = e["m"]
 	if e.has("p"):
 		chunk.paint = e["p"]
+	saved_chunks.erase(cpos)
 	m.stream.edited_cols[Vector2i(cpos.x, cpos.z)] = true
 	return true
+
+func valid_chunk_entry(e: Dictionary) -> bool:
+	var count := Chunk.SIZE * Chunk.SIZE * Chunk.SIZE
+	return e.get("d") is PackedByteArray and e["d"].size() == count * 4 \
+		and e.get("m") is PackedByteArray and e["m"].size() == count \
+		and (not e.has("p") or (e["p"] is PackedByteArray and e["p"].size() == count))
+
+func terrain_load_failed(reason: String = "Saved terrain could not be loaded. Saving is disabled to protect your world. Restore its terrain_chunks folder and restart.") -> void:
+	terrain_failed = true
+	disabled = true
+	pending_error = reason
+	push_error(pending_error)
+
+func paging_failed() -> void:
+	pending_error = "Edited terrain could not be paged to disk. It has been kept in memory; check available disk space."
+	page_retry_at = Time.get_ticks_msec() + 5000
+
+# Old saves can contain years of unvisited edits. Move those payloads out of all loaded-save aliases too.
+func migrate_pending(budget_ms: float = 1.0) -> void:
+	if Time.get_ticks_msec() < page_retry_at:
+		return
+	var start := Time.get_ticks_usec()
+	while not pending_pages.is_empty() and (Time.get_ticks_usec() - start) / 1000.0 < budget_ms:
+		var cp: Vector3i = pending_pages.back()
+		var entry: Dictionary = chunk_cache[cp]
+		if not entry.has("file") and not dirty_chunks.has(cp):
+			var reference := terrain_store.write_entry(entry)
+			if reference.is_empty():
+				paging_failed()
+				return
+			chunk_cache[cp] = reference
+			if saved_chunks.has(cp) and is_same(saved_chunks[cp], entry):
+				saved_chunks[cp] = reference
+			if m.world.get_chunk(cp) == null:
+				base.erase(cp)
+		pending_pages.pop_back()
+
+# Only references remain after a far-away column has been persisted. Partial work resumes next tick.
+func page_column(col: Vector2i, budget_ms: float = 2.0) -> Error:
+	if Time.get_ticks_msec() < page_retry_at:
+		return ERR_BUSY
+	var start := Time.get_ticks_usec()
+	for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
+		var cp := Vector3i(col.x, cy, col.y)
+		var chunk := m.world.get_chunk(cp)
+		if dirty_chunks.has(cp) and chunk != null:
+			chunk_cache[cp] = change_of(cp, chunk)
+		if chunk_cache.has(cp) and not (chunk_cache[cp] as Dictionary).has("file"):
+			var reference := terrain_store.write_entry(chunk_cache[cp])
+			if reference.is_empty():
+				paging_failed()
+				return ERR_CANT_CREATE
+			chunk_cache[cp] = reference
+		dirty_chunks.erase(cp)
+		base.erase(cp)
+		if (Time.get_ticks_usec() - start) / 1000.0 >= budget_ms:
+			return ERR_BUSY
+	for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
+		var cp := Vector3i(col.x, cy, col.y)
+		if chunk_cache.has(cp):
+			saved_chunks[cp] = chunk_cache[cp]
+	col_caches.erase(col)
+	return OK
 
 # Saves from before the change above held each changed chunk whole, shaped by the ground code of the day it was
 # saved. Where the ground code has moved the surface since, those chunks no longer meet the ground around them.
@@ -196,6 +293,8 @@ func repair_old_ground() -> void:
 	for col: Vector2i in cols:
 		if repair_column(col, cols[col]):
 			moved += 1
+		if terrain_failed:
+			return
 	# Whatever stood on the old ground moves with it.
 	for t2 in pending_things:
 		if t2.has("xf"):
@@ -272,7 +371,10 @@ func repair_column(col: Vector2i, chunks: Array) -> bool:
 	var S := Chunk.SIZE
 	var saved := {}   # layer -> [density, material]
 	for cp in chunks:
-		var e: Dictionary = chunk_cache[cp]
+		var e := terrain_store.read_entry(chunk_cache[cp])
+		if not valid_chunk_entry(e):
+			terrain_load_failed()
+			return false
 		saved[cp.y] = [(e["d"] as PackedByteArray).to_float32_array(), e["m"]]
 	# How far the old surface sits from today's, where the old top is still natural ground.
 	var raw := PackedFloat32Array()
@@ -336,7 +438,10 @@ func _store_column(col: Vector2i, chunks: Array, saved: Dictionary, shift: Packe
 	if not shift.is_empty():
 		col_shift[col] = shift
 	for cp in chunks:
-		var e: Dictionary = chunk_cache[cp]
+		var e := terrain_store.read_entry(chunk_cache[cp])
+		if not valid_chunk_entry(e):
+			terrain_load_failed()
+			return false
 		var chunk := Chunk.new()
 		if shift.is_empty():
 			chunk.density = saved[cp.y][0]
@@ -393,6 +498,8 @@ func restore_ant() -> void:
 	ant.fullness = float(a.get("fullness", Ant.FULL_MAX))
 	ant.acid = float(a.get("acid", ant.acid))
 	ant.rocks = int(a.get("rocks", 0))
+	ant.acid_bombs = clampi(int(a.get("acid_bombs", 0)), 0, ant.acid_bomb_cap())
+	ant.selected_ammo = Ant.Ammo.ACID_BOMB if int(a.get("selected_ammo", Ant.Ammo.ROCK)) == Ant.Ammo.ACID_BOMB else Ant.Ammo.ROCK
 	ant.seeds = int(a.get("seeds", 0))
 	ant.spawn_point = a.get("spawn", ant.spawn_point)
 	ant.apply_role_look()
@@ -436,8 +543,14 @@ func restore_map() -> void:
 # ---------- Per frame ----------
 
 func _process(delta: float) -> void:
+	if m != null and m.ant != null and pending_error != "":
+		m.show_message(pending_error)
+		pending_error = ""
+	if task_id >= 0 and WorkerThreadPool.is_task_completed(task_id):
+		finish_write()
 	if disabled or m == null or m.ant == null:
 		return
+	migrate_pending()
 	timer += delta
 	if timer >= AUTOSAVE_SECONDS:
 		timer = 0.0
@@ -517,7 +630,7 @@ func capture() -> Dictionary:
 		"ant": {
 			"xf": ant.global_transform, "health": ant.health, "role": ant.role,
 			"inv": ant.inventory.duplicate(), "soil": ant.soil, "water": ant.water,
-			"armor": ant.armor, "armor_wear": ant.armor_wear, "umbrella_wear": ant.umbrella_wear, "umbrella_age": ant.umbrella_age, "energy": ant.energy, "fullness": ant.fullness, "acid": ant.acid, "rocks": ant.rocks, "spawn": ant.spawn_point, "seeds": ant.seeds,
+			"armor": ant.armor, "armor_wear": ant.armor_wear, "umbrella_wear": ant.umbrella_wear, "umbrella_age": ant.umbrella_age, "energy": ant.energy, "fullness": ant.fullness, "acid": ant.acid, "rocks": ant.rocks, "acid_bombs": ant.acid_bombs, "selected_ammo": ant.selected_ammo, "spawn": ant.spawn_point, "seeds": ant.seeds,
 		},
 		"craft": {"items": m.crafting.items.duplicate(), "slots": m.crafting.slots.duplicate()},
 		"day_time": m.atmos.day_time,
@@ -525,12 +638,13 @@ func capture() -> Dictionary:
 		"bed": m.sleeping.spawn_bed if m.sleeping != null else Vector3.INF,
 		"upgrades": m.upgrades.save_state() if m.upgrades != null else {},
 		"scars": m.settling.save_state() if m.settling != null else [],
-		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys()},
+		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys(), "farm_harvests": m.progression.farm_harvests, "fungus_harvests": m.progression.fungus_harvests},
 		"journal": m.journal.save_data(),
 		"rival": m.rival.save_state(),
 		"dead_mounds": dead,
 		"live_colonies": m.pop.live_colony_state(),
 		"raids": m.raids.save_state(),
+		"travel_encounters": m.travel.encounters.save_state() if m.travel != null else {},
 		"trail": m.pheromone.save_state(),
 		"sculpt": m.mould.save_state() if m.mould != null else {},
 		"signs": m.paint.save_state() if m.paint != null else {},
@@ -547,37 +661,70 @@ func save_now(announce: bool = true, wait: bool = false) -> void:
 		if not WorkerThreadPool.is_task_completed(task_id):
 			if not wait:
 				return
-		WorkerThreadPool.wait_for_task_completion(task_id)
-		task_id = -1
+		finish_write()
 	var d := capture()
 	if wait:
-		write_file(d)
+		write_result = write_file(d)
+		report_write(announce)
 	else:
-		task_id = WorkerThreadPool.add_task(write_file.bind(d))
-	if announce:
+		announce_pending = announce
+		task_id = WorkerThreadPool.add_task(write_async.bind(d))
+
+func finish_write() -> void:
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	task_id = -1
+	report_write(announce_pending)
+	announce_pending = false
+
+func report_write(announce: bool) -> void:
+	if write_result != OK:
+		m.show_message("Saving failed. Your previous save was kept; check available disk space.")
+	elif announce:
 		m.show_message("Game saved.")
 
-func write_file(d: Dictionary) -> void:
+func write_async(d: Dictionary) -> void:
+	write_result = write_file(d)
+
+func write_file(d: Dictionary) -> Error:
+	var references := {}
+	for cp in d.get("chunks", {}):
+		var reference := terrain_store.write_entry(d["chunks"][cp])
+		if reference.is_empty():
+			return ERR_CANT_CREATE
+		references[cp] = reference
+	d = d.duplicate()
+	d["chunks"] = references
 	var raw := var_to_bytes(d)
 	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
-	var f := FileAccess.open(TMP, FileAccess.WRITE)
+	var temporary := save_path + ".tmp"
+	var f := FileAccess.open(temporary, FileAccess.WRITE)
 	if f == null:
-		push_warning("Could not write the save file.")
-		return
+		var error := FileAccess.get_open_error()
+		push_error("Could not write the save file: " + error_string(error))
+		return error
 	f.store_64(raw.size())
 	f.store_buffer(packed)
+	f.flush()
+	var error := f.get_error()
 	f.close()
-	var tmp := ProjectSettings.globalize_path(TMP)
-	var dst := ProjectSettings.globalize_path(PATH)
-	if FileAccess.file_exists(PATH):
-		DirAccess.remove_absolute(dst)
-	DirAccess.rename_absolute(tmp, dst)
+	if error == OK:
+		error = DirAccess.rename_absolute(temporary, save_path)
+	if error != OK:
+		push_error("Could not replace the save file: " + error_string(error))
+	return error
 
 func new_world() -> void:
 	disabled = true
 	if task_id >= 0:
 		WorkerThreadPool.wait_for_task_completion(task_id)
 		task_id = -1
-	if FileAccess.file_exists(PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(PATH))
+	if FileAccess.file_exists(save_path):
+		var error := DirAccess.remove_absolute(save_path)
+		if error != OK:
+			disabled = terrain_failed
+			m.show_message("Could not delete the save: " + error_string(error))
+			return
+	var error := terrain_store.clear()
+	if error != OK:
+		push_warning("Some old terrain files could not be deleted: " + error_string(error))
 	get_tree().reload_current_scene()

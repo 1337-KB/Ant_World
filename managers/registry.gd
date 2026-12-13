@@ -12,14 +12,21 @@ extends RefCounted
 # Removal is automatic (it hooks the node's tree_exiting signal).
 
 static var sets: Dictionary = {}
+const SpatialIndex = preload("res://managers/spatial_index.gd")
+const SPATIAL_KINDS := ["creatures", "fires", "campfires", "traps"]
+static var indexes := {}
 
-static func add(node: Node, kind: String) -> void:
+static func add(node: Node, kind: String, radius: float = 0.0) -> void:
 	if not sets.has(kind):
 		sets[kind] = {}
 	var bucket: Dictionary = sets[kind]
 	if bucket.has(node):
 		return
 	bucket[node] = true
+	if kind in SPATIAL_KINDS and node is Node3D:
+		if not indexes.has(kind):
+			indexes[kind] = SpatialIndex.new()
+		indexes[kind].add(node, radius)
 	# An object can be removed by hand and added again later (a rock picked up and thrown), so the
 	# hook may already be there.
 	var hook := Registry.remove.bind(node, kind)
@@ -30,6 +37,27 @@ static func remove(node: Node, kind: String) -> void:
 	if sets.has(kind):
 		var bucket: Dictionary = sets[kind]
 		bucket.erase(node)
+	if indexes.has(kind):
+		indexes[kind].remove(node.get_instance_id())
+
+static func update_spatial(node: Node3D, kind: String, radius: float = -1.0) -> void:
+	if indexes.has(kind):
+		indexes[kind].update(node, radius)
+
+static func track_transform(node: Node3D, kind: String, what: int) -> void:
+	if what == Node.NOTIFICATION_ENTER_TREE:
+		node.set_notify_local_transform(true)
+		node.set_notify_transform(true)
+	if what == Node.NOTIFICATION_ENTER_TREE or what == Node3D.NOTIFICATION_LOCAL_TRANSFORM_CHANGED or what == Node3D.NOTIFICATION_TRANSFORM_CHANGED:
+		update_spatial(node, kind)
+
+static func nearby(kind: String, point: Vector3, radius: float) -> Array:
+	if not kind in SPATIAL_KINDS:
+		push_error("No spatial index for registry kind: " + kind)
+		return []
+	if not indexes.has(kind):
+		return []
+	return indexes[kind].nearby(point, radius)
 
 # Drops anything in this list that has already been freed (a node freed while it was outside the tree
 # never sends tree_exiting, so it can be left behind). Takes no node argument, because passing a freed
@@ -41,6 +69,8 @@ static func prune(kind: String) -> void:
 	for k in bucket.keys():
 		if not is_instance_valid(k):
 			bucket.erase(k)
+	if indexes.has(kind):
+		indexes[kind].prune()
 
 static func of(kind: String) -> Array:
 	if not sets.has(kind):
@@ -67,4 +97,5 @@ static func count(kind: String) -> int:
 	return bucket.size()
 
 static func clear_all() -> void:
-	sets.clear() 	 	
+	sets.clear()
+	indexes.clear()

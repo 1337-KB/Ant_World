@@ -1,3 +1,5 @@
 # Godot 4+ specific ignores
 .godot/
 /android/
+/tests/benchmark-results.json
+/tests/movement-results.json

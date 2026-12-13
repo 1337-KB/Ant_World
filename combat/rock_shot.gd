@@ -16,6 +16,7 @@ const REST_LIFE := 300.0     # a resting rock crumbles after this many seconds i
 const PICKUP_DELAY := 0.5    # you cannot grab your own rock the instant you throw it
 
 var world: World
+var thrower: Ant
 var velocity := Vector3.ZERO
 var damage := 40.0
 var resting := false
@@ -195,7 +196,10 @@ func _physics_process(delta: float) -> void:
 					continue
 				var reach := HIT_RADIUS + (3.5 if cr is TermiteQueen else 0.0)
 				if (cr.global_position + Vector3(0, 0.6, 0)).distance_to(next) < reach:
-					cr.take_damage(damage)
+					if is_instance_valid(thrower):
+						thrower.damage_creature(cr, damage)
+					else:
+						cr.take_damage(damage)
 					Effects.impact(get_parent(), cr.global_position + Vector3(0, 0.5, 0), 0.6, Color(0.55, 0.5, 0.45))
 					hit_something = true
 					# It knocks off the target and drops.

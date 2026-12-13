@@ -12,6 +12,11 @@ var kind := "burrow"
 var size := 1.0
 var seed_v := 0
 
+# Dens of one kind share a few shapes, each den turned its own way (population.gd den_for), so making one is nearly
+# free: building the shape is what took a few milliseconds, and creatures come with every new stretch of land.
+const SHAPES := 8
+static var shapes := {}   # "kind@size#shape" -> [rim, silk collar or null, stone or null]
+
 static var earth_mat: StandardMaterial3D
 static var dark_mat: StandardMaterial3D
 static var silk_mat: StandardMaterial3D
@@ -39,24 +44,47 @@ static func mats() -> void:
 
 func _ready() -> void:
 	mats()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_v
-	var s := size
-	add_child(lathe(rng, s, kind == "stone"))
-	if kind == "silk":
-		add_child(silk_collar(rng, s))
-	elif kind == "stone":
-		var rock: Dictionary = RockMaker.make(rng, 1.0)
+	var shape_id := posmod(seed_v, SHAPES)
+	var key := "%s@%.3f#%d" % [kind, size, shape_id]
+	if not shapes.has(key):
+		shapes[key] = make_shape(shape_id)
+	var shape: Array = shapes[key]
+	var rim := MeshInstance3D.new()
+	rim.mesh = shape[0]
+	rim.material_override = earth_mat
+	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(rim)
+	if shape[1] != null:
+		var collar := MeshInstance3D.new()
+		collar.mesh = shape[1]
+		collar.material_override = silk_mat
+		collar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(collar)
+	if shape[2] != null:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = seed_v
+		var s := size
 		var mi := MeshInstance3D.new()
-		mi.mesh = rock["mesh"]
+		mi.mesh = shape[2]
 		mi.material_override = stone_mat
 		mi.scale = Vector3(1.35, 0.42, 1.1) * s
 		mi.rotation = Vector3(-0.2, rng.randf() * 0.4, 0.05)   # front edge lifted, so the hollow under it shows
 		mi.position = Vector3(0, 0.15 * s, 0.95 * s)
 		add_child(mi)
 
+# One of the kind's shared shapes: the rim and throat, a silk collar for a spider's den, a flat stone for a centipede's.
+func make_shape(shape_id: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector2i(shape_id, hash(kind)))
+	var s := size
+	var stone := kind == "stone"
+	var rim := lathe(rng, s, stone)
+	var collar: ArrayMesh = silk_collar(rng, s) if kind == "silk" else null
+	var rock: ArrayMesh = RockMaker.make(rng, 1.0)["mesh"] if stone else null
+	return [rim, collar, rock]
+
 # The rim and the throat of the hole, turned round from one profile with a ragged edge.
-func lathe(rng: RandomNumberGenerator, s: float, small: bool) -> MeshInstance3D:
+func lathe(rng: RandomNumberGenerator, s: float, small: bool) -> ArrayMesh:
 	# The ground hides anything below it, so the throat is drawn down to just above ground level and
 	# painted dark: from above it reads as a hole going down.
 	var prof := [[0.0, 0.07, 0.0], [0.42, 0.075, 0.0], [0.6, 0.1, 0.15], [0.76, 0.13, 0.75], [1.0, 0.11, 1.0], [1.4, 0.04, 0.85], [1.9, -0.05, 0.75]]
@@ -86,14 +114,10 @@ func lathe(rng: RandomNumberGenerator, s: float, small: bool) -> MeshInstance3D:
 				st.set_color(tone.call(p[1]))
 				st.add_vertex(p[0])
 	st.generate_normals()
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	mi.material_override = earth_mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return mi
+	return st.commit()
 
 # A thin, uneven sheet of silk round the mouth, drawn in from the rim.
-func silk_collar(rng: RandomNumberGenerator, s: float) -> MeshInstance3D:
+func silk_collar(rng: RandomNumberGenerator, s: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var seg := 20
@@ -107,8 +131,4 @@ func silk_collar(rng: RandomNumberGenerator, s: float) -> MeshInstance3D:
 		for q in [p[0], p[1], p[2], p[0], p[2], p[3]]:
 			st.add_vertex(q)
 	st.generate_normals()
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	mi.material_override = silk_mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	return mi
+	return st.commit()

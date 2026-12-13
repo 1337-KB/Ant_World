@@ -32,7 +32,7 @@ const HINTS := {
 	"dig": [[], "Hold left click to dig. Hold X and click to fill."],
 	"drink": [["drink"], "Hold to drink"],
 	"craft": [["craft"], "You have enough to craft something"],
-	"ring": [["ring"], "Hold for your hotbar ring"],
+	"ring": [["ring"], "Hold for your wheel: your hotbar, and a paint tab"],
 	"map": [["map"], "Your map"],
 	"journal": [["=Esc"], "Your journal of creatures and plants is in this menu"],
 	"night": [[], "Night is falling. Creatures get bolder; head underground."],
@@ -71,7 +71,10 @@ func _process(delta: float) -> void:
 		start_pos = m.ant.global_position
 	if current != "":
 		shown_for += delta
-		fade = minf(1.0, fade + delta * 3.0)
+		if wheel_open():
+			fade = maxf(0.0, fade - delta * 6.0)   # it steps aside: the wheel names what you point at just here
+		else:
+			fade = minf(1.0, fade + delta * 3.0)
 		if shown_for > SHOW_MAX or not bool(m.settings.get_value("hints")):
 			finish()
 	else:
@@ -89,7 +92,11 @@ func _process(delta: float) -> void:
 	tag.position = Vector2((view.x - tag.size.x) * 0.5, view.y - tag.size.y - 70.0).round()
 
 func menus_open() -> bool:
-	return m.crafting.is_open or m.journal.is_open or m.storage_ui.is_open or m.settings_menu.is_open
+	return m.crafting.is_open or m.journal.is_open or m.storage_ui.is_open or m.settings_menu.is_open or wheel_open()
+
+# The Alt wheel (ui/hotbar_arc.gd) is held open.
+func wheel_open() -> bool:
+	return m.crafting != null and m.crafting.arc != null and bool(m.crafting.arc.get("open"))
 
 # The first hint not yet seen whose moment has come.
 func next_due() -> String:

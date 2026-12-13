@@ -31,15 +31,27 @@ const MAX_HEALTH := 100.0
 # Dash: press Ctrl. Moving forward (or standing still) dashes at what is ahead and hurts what you hit.
 # Holding A, D or S dashes sideways or back instead, and you cannot be hurt for a moment.
 const DASH_KEY := KEY_CTRL
-const DASH_SPEED := 40.0        # the peak speed of a dash
-const DASH_TIME := 0.24         # a dash covers about 7 units
+const DASH_SPEED := 32.0        # the peak speed of a dash
+const DASH_TIME := 0.24
 const DASH_RAMP := 0.15         # the first part of the dash eases up to full speed...
-const DASH_HOLD := 0.3          # ...stays at full speed until here, then eases back down to walking speed
+const DASH_HOLD := 0.25         # ...stays at full speed until here, then eases into normal movement
 const DASH_COOLDOWN := 1.0
 const DASH_COST := 20.0         # energy
 const DASH_DAMAGE := 20.0       # forward dash damage for a worker. Soldiers multiply it (dash_dmg)
 const DASH_HIT_RADIUS := 2.2
-const EVADE_TIME := 0.35        # invulnerable this long after a side or back dash
+const EVADE_TIME := 0.45        # invulnerable this long after a side or back dash
+# Dash follow-through, on the body you see (the ant itself still stops where the dash ends): as a dash brakes, its feet
+# stay planted while the body runs on a little over them and springs back, tipping toward where it was going, and
+# swivels to the side and back, so a dash ends like a skid instead of a sudden halt. Each is a damped spring, pushed
+# while the dash brakes: the run-on and the swivel each overshoot their rest once, about a third as far, then settle.
+# The legs bend to reach their feet (AntModel.sway), so the run-on stays within their reach.
+const OVERSHOOT := 3.5          # push that carries the body on over its feet (about 0.09 model units at most)
+const OVERSHOOT_FREQ := 18.0    # how quickly it springs back (radians a second)
+const OVERSHOOT_DAMP := 0.32    # how quickly it settles (1 would be no overshoot at all)
+const OVERSHOOT_LEAN := 1.2     # how far the body tips for each model unit it runs on (radians)
+const SWIVEL := 8.0             # push that swings the body round to the side (about 18 degrees at most)
+const SWIVEL_FREQ := 14.0       # a little slower than the run-on, so the swivel peaks just after the stop
+const SWIVEL_DAMP := 0.3
 const ROCK_SLOW := 0.12        # slowdown when carrying a full load of rocks
 const ROCK_CAP := 12          # soldiers can carry this many rocks
 const WORKER_ROCK_CAP := 3    # workers can make and carry a few, so they are not defenseless
@@ -109,6 +121,10 @@ var starved := false           # the last death was hunger (for the message when
 var role := 0                  # 0 = worker, 1 = soldier
 var max_health := MAX_HEALTH
 var rocks := 0                 # soldiers make these from soil and throw them
+enum Ammo { ROCK, ACID_BOMB }
+const ACID_PER_BOMB := 12.5
+var acid_bombs := 0
+var selected_ammo: Ammo = Ammo.ROCK
 var eat_cd := 0.0
 var eating := 0.0            # seconds of chewing left; 0 when not eating
 var eat_last_health := 0.0   # used to notice that you were hurt mid-meal
@@ -119,10 +135,19 @@ var dash_cd := 0.0
 var dash_vec := Vector3.ZERO
 var dash_forward := false
 var dash_hit: Array = []       # creatures already hit by this dash
+var dash_swivel := 1.0         # which way this dash swivels the body: 1 left, -1 right
+var run_on := Vector3.ZERO     # how far the body has run on over its feet, in model space (see OVERSHOOT)
+var run_on_vel := Vector3.ZERO
+var swivel := 0.0              # how far the body has swivelled round from the ant's heading (see SWIVEL)
+var swivel_vel := 0.0
+var last_eased := 1.0          # how far the dash had eased off last frame (dash_eased)
 var invuln := 0.0              # no damage while above zero
+var sand_pull := Vector3.ZERO
 var dash_key_down := false
 signal dashed(forward: bool)
 signal dash_hit_creature(c: Node)
+signal attack_landed(defeated: bool)
+signal damage_from(direction: Vector3)
 var body_mat: StandardMaterial3D
 var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn to metal when shell armor is worn
 var sleeve_mat: StandardMaterial3D   # the middle of each leg (femur and tibia), armoured like sleeves
@@ -140,7 +165,7 @@ const MOMENTUM_EASE := 4.0      # below this much extra speed the loss tapers of
 const LAND_KEEP := 0.9          # share of your air speed kept when you land
 const HOP_BONUS := 1.5          # extra speed for each sprint-jump, while you have less than HOP_CAP
 const HOP_CAP := 6.0
-const DASH_CARRY := 6.0         # extra speed you keep coming out of a forward dash
+const DASH_CARRY := 3.0         # extra speed you keep coming out of a forward dash
 const SLOPE_GAIN := 12.0        # speed gained per second running straight down (scaled by the slope)
 const SLOPE_LOSS := 10.0        # speed lost per second running straight up a wall
 const AIR_TURN := 2.5           # how quickly you can steer a fast jump in the air
@@ -154,6 +179,7 @@ var current := Vector3.ZERO    # a river's flow, pushing you while you swim (raf
 var sprint_cost_mult := 1.0    # set by the biome: heat drains sprint energy faster
 var has_queen := false   # set by main every frame
 var water_surface: Callable   # (position) -> water level there, or a very low number if not in water. Set by main.
+var movement_ready: Callable   # (from, to) -> whether streamed terrain and water permit this step
 var swimming := false
 var armor := 0               # pearl shell plates worn (crafted from shells)
 var armor_wear := 0.0        # damage the outermost plate has taken so far (it breaks at PLATE_LIFE)
@@ -211,6 +237,8 @@ var load_bulge: MeshInstance3D
 var load_mat: StandardMaterial3D
 
 func _ready() -> void:
+	# Resolve dodge input before enemy attacks on the same physics tick.
+	process_physics_priority = -1
 	# A sphere rotates cleanly around corners, unlike a long capsule.
 	var shape := CollisionShape3D.new()
 	var sphere := SphereShape3D.new()
@@ -352,10 +380,14 @@ func set_xray(node: Node, mat: Material) -> void:
 		set_xray(child, mat)
 
 func update_model(delta: float) -> void:
+	update_follow_through(delta)
 	# The legs step at the speed the ant really moves: forward, backward, or turning on the spot.
 	var forward_speed := velocity.dot(-global_transform.basis.z) / SPEED
 	var ground_speed := (velocity - global_transform.basis.y * velocity.dot(global_transform.basis.y)).length() / SPEED
 	var signed := signf(forward_speed) * minf(ground_speed, 1.8) if absf(forward_speed) > 0.05 else ground_speed
+	if dash_time > 0.0:
+		var stepping := 1.0 - dash_eased()
+		signed *= stepping * stepping   # as a dash brakes, the feet soon stop stepping and dig in: the body skids on over them
 	model.animate(delta, signed, key_turn, attached, swimming)
 
 	# Show the load, sized by how full the inventory is, tinted by the main resource.
@@ -372,6 +404,40 @@ func update_model(delta: float) -> void:
 		var frac := clampf(float(total) / maxf(1.0, carry_cap("sugar") * inventory.size()), 0.0, 1.0)
 		load_bulge.scale = Vector3.ONE * (0.4 + 1.3 * pow(frac, 0.7))
 		load_mat.albedo_color = Pickup.KINDS[best_kind]["color"]
+
+# How far the dash has eased off its full speed: 0 until it starts to brake, 1 once it has stopped (and with no dash).
+# The same ease the movement uses (_physics_process).
+func dash_eased() -> float:
+	if dash_time <= 0.0:
+		return 1.0
+	return smoothstep(DASH_HOLD, 1.0, clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0))
+
+# The dash's follow-through (see OVERSHOOT): each bit of speed the dash loses as it eases off kicks the springs, so
+# they get the same push in total at any frame rate; and the springs sway the body over its planted feet.
+func update_follow_through(delta: float) -> void:
+	var eased := dash_eased()
+	var kick := maxf(0.0, eased - last_eased)
+	last_eased = eased
+	if kick > 0.0:
+		var along := basis.inverse() * dash_vec
+		along.y = 0.0   # on the way the dash was going, along the ground
+		run_on_vel += along.normalized() * OVERSHOOT * kick
+		swivel_vel += dash_swivel * SWIVEL * kick
+	if run_on == Vector3.ZERO and run_on_vel == Vector3.ZERO and swivel == 0.0 and swivel_vel == 0.0:
+		return   # at rest
+	var steps := maxi(1, ceili(delta / 0.004))   # short steps, so the springs behave the same at any frame rate
+	var h := delta / float(steps)
+	for i in steps:
+		run_on_vel -= (run_on * OVERSHOOT_FREQ * OVERSHOOT_FREQ + run_on_vel * 2.0 * OVERSHOOT_DAMP * OVERSHOOT_FREQ) * h
+		run_on += run_on_vel * h
+		swivel_vel -= (swivel * SWIVEL_FREQ * SWIVEL_FREQ + swivel_vel * 2.0 * SWIVEL_DAMP * SWIVEL_FREQ) * h
+		swivel += swivel_vel * h
+	if kick <= 0.0 and run_on.length() + run_on_vel.length() * 0.05 < 0.0005 and absf(swivel) + absf(swivel_vel) * 0.05 < 0.0005:
+		run_on = Vector3.ZERO   # settled
+		run_on_vel = Vector3.ZERO
+		swivel = 0.0
+		swivel_vel = 0.0
+	model.sway(run_on, Vector3(run_on.z * OVERSHOOT_LEAN, swivel, -run_on.x * OVERSHOOT_LEAN))   # it tips the way it runs on
 
 # ---------- Input and per-frame ----------
 
@@ -468,6 +534,8 @@ func _process(delta: float) -> void:
 	update_xray(delta)
 
 func _physics_process(delta: float) -> void:
+	var pull := sand_pull
+	sand_pull = Vector3.ZERO
 	detach_timer -= delta
 	eat_cd -= delta
 	dash_cd -= delta
@@ -526,6 +594,7 @@ func _physics_process(delta: float) -> void:
 			cam_yaw -= turn   # keep the camera where it was while the body swings round
 	if webbed_time > 0.0:
 		dir = Vector3.ZERO
+	var walk_dir := dir
 
 	var speed: float = SPEED * stat("speed") * (1.0 - load_slow()) * terrain_speed * trail_boost
 	if eating > 0.0:
@@ -562,16 +631,15 @@ func _physics_process(delta: float) -> void:
 	if key_now and not dash_key_down and not swimming and attached and webbed_time <= 0.0 and dash_cd <= 0.0 and dash_time <= 0.0 and energy >= DASH_COST:
 		start_dash()
 	dash_key_down = key_now
+	var dash_burst := -1.0
 	if dash_time > 0.0:
 		dash_time -= delta
-		if dash_time <= 0.0 and dash_forward and input.z < 0.0:
-			momentum = maxf(momentum, DASH_CARRY)   # come out of a forward dash still running fast
-			mom_dir = dash_vec
 		dir = dash_vec
-		# Eased: speeds up smoothly, then slows smoothly into your walking speed, so it never starts or stops with a jolt.
 		var p := clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0)
-		var burst := smoothstep(0.0, DASH_RAMP, p) * (1.0 - smoothstep(DASH_HOLD, 1.0, p))
-		speed = lerpf(speed, DASH_SPEED, burst)
+		dash_burst = smoothstep(0.0, DASH_RAMP, p) * (1.0 - smoothstep(DASH_HOLD, 1.0, p))
+		if dash_forward and input.z < 0.0:
+			momentum = maxf(momentum, DASH_CARRY * smoothstep(DASH_HOLD, 1.0, p))
+			mom_dir = dash_vec
 		if dash_forward:
 			dash_strike()
 
@@ -605,19 +673,21 @@ func _physics_process(delta: float) -> void:
 			if keep > momentum:
 				momentum = minf(MOMENTUM_MAX, keep)
 				mom_dir = Vector3(velocity.x, 0.0, velocity.z)
-		if dir != Vector3.ZERO and forward:
-			mom_dir = dir
-			momentum += (maxf(0.0, -dir.y) * SLOPE_GAIN - maxf(0.0, dir.y) * SLOPE_LOSS) * delta   # downhill speeds you up, uphill slows you
+		if walk_dir != Vector3.ZERO and forward:
+			mom_dir = walk_dir
+			momentum += (maxf(0.0, -walk_dir.y) * SLOPE_GAIN - maxf(0.0, walk_dir.y) * SLOPE_LOSS) * delta   # downhill speeds you up, uphill slows you
 			momentum = clampf(momentum - MOMENTUM_DECAY * momentum_taper() * delta, 0.0, MOMENTUM_MAX)
 		else:
 			momentum = maxf(0.0, momentum - MOMENTUM_STOP * momentum_taper() * delta)
-		var move := dir * speed
+		var move := walk_dir * speed
 		if momentum > 0.0:
 			if forward:
-				move = dir * (speed + momentum)
+				move = walk_dir * (speed + momentum)
 			else:
 				var slide := (mom_dir - basis.y * mom_dir.dot(basis.y)).normalized()   # skid on along the ground
 				move += slide * momentum
+		if dash_burst >= 0.0:
+			move = move.lerp(dash_vec * DASH_SPEED, dash_burst)
 		velocity = move - basis.y * STICK_FORCE
 		if Settings.held(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
 			if sprinting and forward and momentum < HOP_CAP:
@@ -627,7 +697,11 @@ func _physics_process(delta: float) -> void:
 	else:
 		velocity.y -= GRAVITY * delta
 		var flat := Vector3(velocity.x, 0.0, velocity.z)
-		if flung:
+		if dash_burst >= 0.0:
+			var walk_flat := Vector3(walk_dir.x, 0.0, walk_dir.z) * speed
+			var dash_flat := Vector3(dash_vec.x, 0.0, dash_vec.z) * DASH_SPEED
+			flat = walk_flat.lerp(dash_flat, dash_burst)
+		elif flung:
 			# Flung from a grass blade: keep the speed, and steer a little with A, D and the mouse.
 			var fwd := Vector3(-basis.z.x, 0.0, -basis.z.z).normalized()
 			if flat.length() > 0.5 and fwd.length() > 0.5:
@@ -649,11 +723,19 @@ func _physics_process(delta: float) -> void:
 		velocity.z = flat.z
 		air_speed = Vector2(velocity.x, velocity.z).length()
 
-	move_and_slide()
+	if attached:
+		velocity += pull - basis.y * pull.dot(basis.y)
+	move_when_ready(delta)
 	collect_nearby()
 
 	if global_position.y < -120.0:
 		respawn()
+
+func move_when_ready(delta: float) -> void:
+	if movement_ready.is_valid() and not movement_ready.call(global_position, global_position + velocity * delta):
+		velocity = Vector3.ZERO
+		return
+	move_and_slide()
 
 # How much of the full speed loss applies now: all of it while you are fast, tapering off as the extra speed
 # runs out (never below a small share, so it still ends), so landing from a fling settles into a run smoothly.
@@ -698,12 +780,17 @@ func start_dash() -> void:
 	var back := Settings.held(KEY_S)
 	dash_forward = true
 	dash_vec = -basis.z
+	# A forward or backward dash swivels the way you are turning, or else the other way from the last one.
+	var turning := look_yaw + key_turn * 0.1
+	dash_swivel = signf(turning) if absf(turning) > 0.01 else -dash_swivel
 	if left and not right:
 		dash_vec = -basis.x
 		dash_forward = false
+		dash_swivel = -1.0   # a dodge's heavy gaster swings on the way it went, turning the head a little away
 	elif right and not left:
 		dash_vec = basis.x
 		dash_forward = false
+		dash_swivel = 1.0
 	elif back:
 		dash_vec = basis.z
 		dash_forward = false
@@ -726,8 +813,14 @@ func dash_strike() -> void:
 			continue
 		if (c.hit_center() + Vector3(0, 0.5, 0)).distance_to(center) < DASH_HIT_RADIUS + c.hit_radius:
 			dash_hit.append(c)
-			c.take_damage(dmg)
+			damage_creature(c, dmg)
 			dash_hit_creature.emit(c)
+
+func damage_creature(target: Creature, amount: float) -> void:
+	var before := target.health
+	target.take_damage(amount)
+	if before > 0.0 and target.health < before:
+		attack_landed.emit(target.health <= 0.0)
 
 # Returns the normal of the surface we should stick to, or null.
 func find_surface(dir: Vector3) -> Variant:
@@ -849,6 +942,9 @@ func stat(key: String) -> float:
 func rock_cap() -> int:
 	return ROCK_CAP if role == 1 else WORKER_ROCK_CAP
 
+func acid_bomb_cap() -> int:
+	return 4 if role == 1 else 2
+
 func soil_cap() -> float:
 	return SOIL_CAPACITY * stat("soil")
 
@@ -862,6 +958,9 @@ func set_role(new_role: int) -> Dictionary:
 	max_health = stat("health")
 	health = fraction * max_health   # you keep the same fraction of health
 	var overflow := {}
+	if acid_bombs > acid_bomb_cap():
+		acid = minf(acid_max, acid + (acid_bombs - acid_bomb_cap()) * ACID_PER_BOMB)
+		acid_bombs = acid_bomb_cap()
 	if rocks > rock_cap():
 		inventory["pebble"] = int(inventory["pebble"]) + rocks - rock_cap()   # the extra rocks crumble into pebbles
 		rocks = rock_cap()
@@ -878,7 +977,7 @@ func set_role(new_role: int) -> Dictionary:
 
 func apply_role_look() -> void:
 	var soldier := role == 1
-	body_mat.albedo_color = Color(0.33, 0.12, 0.06) if soldier else AntModel.BASE_COLOR   # soldiers are a deeper red-brown
+	body_mat.albedo_color = AntModel.tint(Color(0.33, 0.12, 0.06) if soldier else AntModel.BASE_COLOR)   # soldiers are a deeper red-brown
 	if model.head_mat != null:
 		model.head_mat.albedo_color = body_mat.albedo_color
 	update_thorax()
@@ -899,10 +998,15 @@ func load_slow() -> float:
 	total += float(rocks) / float(ROCK_CAP) * ROCK_SLOW
 	return total
 
-func take_damage(amount: float) -> void:
+func take_damage(amount: float, source: Vector3 = Vector3.INF) -> void:
 	if invuln > 0.0:
 		return   # dodging
+	var before := health
 	health -= amount * (1.0 - ARMOR_REDUCTION * float(armor))
+	if health < before and source.is_finite():
+		var direction := source - global_position
+		if direction.length_squared() > 0.0001:
+			damage_from.emit(direction.normalized())
 	if armor > 0:
 		# The plates take the hit too, and wear out: one breaks after PLATE_LIFE damage, then the next starts wearing.
 		armor_wear += amount
@@ -1084,7 +1188,7 @@ func swim(delta: float, depth: float) -> void:
 		target.y = clampf((depth - FLOAT_DEPTH) * 1.5, -1.5, 2.0)   # drift up to the surface
 
 	velocity = velocity.lerp(target + current, minf(1.0, 5.0 * delta))
-	move_and_slide()
+	move_when_ready(delta)
 	# Bumping the edge of a lily pad while swimming hops you up onto it.
 	if move.length() > 0.0:
 		for i in get_slide_collision_count():

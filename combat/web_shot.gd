@@ -15,6 +15,10 @@ var velocity := Vector3.ZERO
 var age := 0.0
 var look: MeshInstance3D
 
+# It finishes its flight even where its region has gone to sleep (you walked off), instead of hanging in the air.
+func _init() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
+
 func _ready() -> void:
 	# A loose tangle of silk with strands streaming out behind (web_look.gd), turned to face where it flies.
 	look = WebLook.instance(WebLook.bolus_mesh())

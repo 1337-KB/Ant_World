@@ -4,11 +4,12 @@ extends RefCounted
 # Lock-on for fights. Toggle it and the ant keeps the chosen enemy in sight (the camera tracks it)
 # until you toggle off. A and D then strafe around it instead of turning. When the target dies the
 # lock moves to the nearest other enemy, and ends when none are left.
-#   ` or middle mouse : lock on to the enemy nearest your crosshair / lock off
+#   ` or middle mouse : lock on to a nearby enemy, favouring your crosshair / lock off
 #   I                 : switch to the next enemy while locked
 
-const RANGE := 45.0       # how far away an enemy can be picked
-const BREAK_RANGE := 75.0  # the lock drops if the target gets this far away
+const RANGE := 20.0       # how far away an enemy can be picked
+const BREAK_RANGE := 28.0  # a little leeway before an existing lock drops
+const NEAR_BAND := 3.0    # aim chooses among enemies this close to the nearest one
 
 var m: Main
 var target: Creature
@@ -68,7 +69,7 @@ func toggle() -> void:
 		return
 	lock(pick)
 
-# The enemy closest to where you are looking, falling back to the nearest one.
+# Prioritize the nearest group of enemies, then choose by aim within that group.
 func best_in_front() -> Creature:
 	var list := candidates()
 	if list.is_empty():
@@ -76,12 +77,16 @@ func best_in_front() -> Creature:
 	var cam := m.ant.camera
 	var from := cam.global_position
 	var fwd := -cam.global_transform.basis.z
+	var here := m.ant.global_position
+	var nearest := (list[0] as Creature).global_position.distance_to(here)
 	var best: Creature = null
 	var best_score := -INF
 	for c in list:
+		var distance: float = c.global_position.distance_to(here)
+		if distance > nearest + NEAR_BAND:
+			break
 		var off: Vector3 = (c as Creature).hit_center() - from
-		var d := off.length()
-		var score := off.normalized().dot(fwd) - d / RANGE * 0.4
+		var score := off.normalized().dot(fwd) - distance / RANGE * 0.4
 		if score > best_score:
 			best_score = score
 			best = c

@@ -20,6 +20,34 @@ func icon(type: String) -> Texture2D:
 		_draw_icon.call_deferred(type)
 	return null
 
+func ammo_icon(ammo: Ant.Ammo) -> Texture2D:
+	var key := "ammo:%d" % ammo
+	if icons.has(key):
+		return icons[key]
+	if not pending.has(key):
+		pending[key] = true
+		_draw_ammo.call_deferred(ammo)
+	return null
+
+func _draw_ammo(ammo: Ant.Ammo) -> void:
+	var model: MeshInstance3D
+	var box: AABB
+	if ammo == Ant.Ammo.ACID_BOMB:
+		model = AcidBomb.build_model()
+		box = AABB(Vector3(-0.26, -0.26, -0.26), Vector3(0.52, 0.62, 0.52))
+	else:
+		model = MeshInstance3D.new()
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 17
+		model.mesh = RockMaker.make(rng, 0.25)["mesh"]
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.62, 0.58, 0.54)
+		mat.vertex_color_use_as_albedo = true
+		mat.roughness = 0.9
+		model.material_override = mat
+		box = model.mesh.get_aabb()
+	await _shoot("ammo:%d" % ammo, model, box, 2.2, 0.15)
+
 # A picture of the plant a seed grows into, for the planting crosshair (vital_arcs.gd).
 # kind is a seed kind from planting.gd: "f<flora id>", "grass", "shrub" or "oak".
 func plant_icon(kind: String) -> Texture2D:

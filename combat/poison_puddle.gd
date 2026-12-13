@@ -78,6 +78,10 @@ var mat: ShaderMaterial
 var bubbles: CPUParticles3D
 var vapour: CPUParticles3D
 
+# It dries up on time even where its region has gone to sleep (you walked off).
+func _init() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
+
 func _ready() -> void:
 	if shader == null:
 		shader = Shader.new()

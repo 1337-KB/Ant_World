@@ -213,13 +213,13 @@ static func build_log(rng: RandomNumberGenerator) -> ArrayMesh:
 		for j in seg:
 			P.v.append(P.v[o + j])
 			P.c.append(LogMaker.mute(splinter))
-			P.uv.append(Vector2(0, 0))
-			P.uv2.append(Vector2(-9.0, -9.0))
+			P.uv.append(Vector2((P.v[o + j].y - axis_y) / LOG_RO, P.v[o + j].z / LOG_RO))
+			P.uv2.append(Vector2(-7.0, 0.0))
 		for j in seg:
 			P.v.append(P.v[n + j])
 			P.c.append(LogMaker.mute(splinter.darkened(0.25)))
-			P.uv.append(Vector2(0, 0))
-			P.uv2.append(Vector2(-9.0, -9.0))
+			P.uv.append(Vector2((P.v[n + j].y - axis_y) / LOG_RO, P.v[n + j].z / LOG_RO))
+			P.uv2.append(Vector2(-7.0, 0.0))
 		for j in seg:
 			var j2 := (j + 1) % seg
 			var a0 := start + j

@@ -8,7 +8,7 @@ extends RefCounted
 #
 # A species is the same model recoloured (its colours turned round the colour wheel, made paler, darker,
 # duller or richer), with its own size, toughness and speed. Recoloured meshes and materials are made
-# once per species and shared.
+# once per species and shared; sculpted creatures change colour in their shader instead (species.gdshaderinc).
 #   hue, sat, val   colour change: hue is added (0 to 1 round the wheel, only on coloured parts, so greys,
 #                   blacks and whites stay), sat and val multiply
 #   to_hue          instead of turning, every coloured part takes this hue (a red meadowhawk is red all over)
@@ -144,6 +144,13 @@ static func recolour_mesh(mesh: Mesh, kind: String, species: int, s: Dictionary)
 	var key := "%d:%s:%d" % [mesh.get_instance_id(), kind, species]
 	if meshes.has(key):
 		return meshes[key]
+	var painted := false
+	for i in am.get_surface_count():
+		if am.surface_get_format(i) & Mesh.ARRAY_FORMAT_COLOR:
+			painted = true
+	if not painted:
+		meshes[key] = mesh   # nothing to recolour (a dragonfly's wings): no need to read it back from the graphics card
+		return mesh
 	var out := ArrayMesh.new()
 	for i in am.get_surface_count():
 		var arrays := am.surface_get_arrays(i)
@@ -178,6 +185,57 @@ static func recolour_mat(mat: Material, kind: String, species: int, s: Dictionar
 	mats[key] = out
 	return out
 
+# The species' version of a sculpted creature's material: the same shader told how to change the colours
+# (species.gdshaderinc). Its baked mesh is left alone, so making a species is instant and it keeps its detail levels.
+static func species_mat(mat: ShaderMaterial, kind: String, species: int, s: Dictionary) -> Material:
+	var key := "%d:%s:%d" % [mat.get_instance_id(), kind, species]
+	if mats.has(key):
+		return mats[key]
+	var out := mat.duplicate() as ShaderMaterial
+	out.set_shader_parameter("species_on", true)
+	out.set_shader_parameter("species_hue", float(s.get("hue", 0.0)))
+	out.set_shader_parameter("species_to_hue", float(s["to_hue"]) if s.has("to_hue") else -1.0)
+	out.set_shader_parameter("species_sat", float(s.get("sat", 1.0)))
+	out.set_shader_parameter("species_val", float(s.get("val", 1.0)))
+	var band: Array = s.get("band", [-1.0, 2.0])
+	out.set_shader_parameter("species_band", Vector2(float(band[0]), float(band[1])))
+	mats[key] = out
+	return out
+
+# A sculpted part (sculpt_rig.gd) takes its species from its materials; true when this mesh was one.
+static func dress_sculpted(mi: MeshInstance3D, kind: String, species: int, s: Dictionary) -> bool:
+	var tinted := false
+	for i in mi.get_surface_override_material_count():
+		var sm := mi.get_surface_override_material(i) as ShaderMaterial
+		if sm != null and sm.has_meta("species_tint"):
+			mi.set_surface_override_material(i, species_mat(sm, kind, species, s))
+			tinted = true
+	return tinted
+
+# The kinds built in code (spiders and dragonflies) are recoloured on their shared meshes, which are read back from the
+# graphics card and repainted vertex by vertex: tens of milliseconds for each species the first time it is met, out in
+# the world. warm() makes every species' meshes while the game opens instead, on a model of each kind it then frees.
+static func warm(parent: Node) -> void:
+	for kind: String in ["spider", "dragonfly"]:
+		var model: Node3D = SpiderModel.new() if kind == "spider" else DragonflyModel.new()
+		parent.add_child(model)
+		var list: Array = SPECIES[kind]
+		for species in range(1, list.size()):
+			var s: Dictionary = list[species]
+			var glow_only := bool(s.get("glow_only", false))
+			var stack: Array[Node] = [model]
+			while not stack.is_empty():
+				var n: Node = stack.pop_back()
+				stack.append_array(n.get_children())
+				var mi := n as MeshInstance3D
+				if mi == null:
+					continue
+				if not glow_only and mi.mesh != null:
+					recolour_mesh(mi.mesh, kind, species, s)
+				if mi.material_override != null:
+					recolour_mat(mi.material_override, kind, species, s, glow_only)
+		model.free()
+
 # Turns a freshly made creature into its species. Returns old material -> new, for scripts that keep a
 # material of their own (the firefly's glow).
 static func dress(c: Creature, kind: String, species: int) -> Dictionary:
@@ -193,7 +251,7 @@ static func dress(c: Creature, kind: String, species: int) -> Dictionary:
 		var n: Node = stack.pop_back()
 		var mi := n as MeshInstance3D
 		if mi != null:
-			if not glow_only and mi.mesh != null:
+			if not glow_only and mi.mesh != null and not dress_sculpted(mi, kind, species, s):
 				mi.mesh = recolour_mesh(mi.mesh, kind, species, s)
 			if mi.material_override != null:
 				var old := mi.material_override

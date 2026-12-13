@@ -22,6 +22,7 @@ const KEEP_NEAR_COLONY := 9.0  # nor this close to the queen or anything you pla
 const STEP := 0.35             # how much of the missing ground comes back each step (a few steps to fill)
 const STEP_EVERY := 0.6        # seconds between steps while it settles
 const CHECK_EVERY := 3.0
+const INDEX_CELL := 16.0
 
 var m: Main
 var scars := {}                # Vector3i cell -> {"p": Vector3, "r": float, "bottom": float, "t": float}
@@ -29,14 +30,21 @@ var clock := 0.0               # seconds of play (saved scars keep their age)
 var check_t := 0.0
 var settling: Array = []       # cells now filling in
 var step_t := 0.0
+var buckets := {}              # spatial bucket -> scar keys whose expanded spheres overlap it
+var scar_buckets := {}         # scar key -> its spatial buckets
+var neighbor_checks := 0       # distance tests during the last readiness pass
+var groups: Array[Dictionary] = []
+var groups_dirty := true
 
 func setup(main: Main) -> void:
 	m = main
 
 # Called for every dig (digging.gd).
 func note_dig(point: Vector3, r: float) -> void:
+	groups_dirty = true
 	var key := Vector3i(floori(point.x / CELL), floori(point.y / CELL), floori(point.z / CELL))
 	var s: Dictionary = scars.get(key, {})
+	unindex_scar(key)
 	var bottom := point.y - r
 	if s.is_empty():
 		scars[key] = {"p": point, "r": r, "bottom": bottom, "t": clock}
@@ -46,7 +54,38 @@ func note_dig(point: Vector3, r: float) -> void:
 		if bottom < float(s["bottom"]):
 			s["bottom"] = bottom
 			s["p"] = point   # fill around the deepest part
+			s.erase("surface")
+	index_scar(key)
 	settling.erase(key)   # dug again: it stops settling
+
+func index_scar(key: Vector3i) -> void:
+	var s: Dictionary = scars[key]
+	var extent := Vector3.ONE * (float(s["r"]) + 0.5)
+	var lo := Vector3i((((s["p"] as Vector3) - extent) / INDEX_CELL).floor())
+	var hi := Vector3i((((s["p"] as Vector3) + extent) / INDEX_CELL).floor())
+	var cells: Array[Vector3i] = []
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				var cell := Vector3i(x, y, z)
+				if not buckets.has(cell):
+					buckets[cell] = {}
+				buckets[cell][key] = true
+				cells.append(cell)
+	scar_buckets[key] = cells
+
+func unindex_scar(key: Vector3i) -> void:
+	for cell in scar_buckets.get(key, []):
+		buckets[cell].erase(key)
+		if buckets[cell].is_empty():
+			buckets.erase(cell)
+	scar_buckets.erase(key)
+
+func nearby_keys(key: Vector3i) -> Dictionary:
+	var candidates := {}
+	for cell in scar_buckets[key]:
+		candidates.merge(buckets[cell])
+	return candidates
 
 func _process(delta: float) -> void:
 	if m == null or m.ant == null:
@@ -63,36 +102,58 @@ func _process(delta: float) -> void:
 			for key in settling.duplicate():
 				if not settle_step(key):
 					settling.erase(key)
+					unindex_scar(key)
 					scars.erase(key)
+					groups_dirty = true
 
 # How far below the original ground a scar's hole reached.
 func depth_of(s: Dictionary) -> float:
 	var p: Vector3 = s["p"]
-	return m.terrain.ground_height(p.x, p.z) - float(s["bottom"])
+	if not s.has("surface"):
+		s["surface"] = m.terrain.ground_height(p.x, p.z)
+	return float(s["surface"]) - float(s["bottom"])
 
 # Scars that are old enough, shallow (with everything joined to them), and not where you or the colony are.
 func find_ready() -> void:
+	neighbor_checks = 0
 	if scars.is_empty():
+		groups.clear()
+		groups_dirty = false
 		return
+	if groups_dirty:
+		groups.clear()
+		var done := {}
+		for key in scars:
+			if done.has(key):
+				continue
+			var joined_keys := joined(key)
+			var deep := false
+			for k in joined_keys:
+				done[k] = true
+				if not deep and depth_of(scars[k]) > SHALLOW_DEPTH:
+					deep = true
+			groups.append({"keys": joined_keys, "deep": deep})
+		groups_dirty = false
 	var ant_p := m.ant.global_position
-	var done := {}
-	for key in scars.keys():
-		if done.has(key) or settling.has(key):
+	var active := {}
+	for key in settling:
+		active[key] = true
+	for group in groups:
+		if group["deep"]:
 			continue
-		var group := joined(key)
-		for k in group:
-			done[k] = true
 		var ok := true
-		for k in group:
+		for k in group["keys"]:
 			var s: Dictionary = scars[k]
 			var p: Vector3 = s["p"]
-			if clock - float(s["t"]) < SETTLE_AFTER or depth_of(s) > SHALLOW_DEPTH \
+			if clock - float(s["t"]) < SETTLE_AFTER \
 					or p.distance_to(ant_p) < KEEP_NEAR_ANT or near_colony(p):
 				ok = false
 				break
 		if ok:
-			for k in group:
-				settling.append(k)
+			for k in group["keys"]:
+				if not active.has(k):
+					settling.append(k)
+					active[k] = true
 
 # Every scar joined to this one through scars that touch.
 func joined(start: Vector3i) -> Array:
@@ -101,11 +162,13 @@ func joined(start: Vector3i) -> Array:
 	var i := 0
 	while i < out.size():
 		var a: Dictionary = scars[out[i]]
-		for k in scars:
+		for k in nearby_keys(out[i]):
 			if seen.has(k):
 				continue
 			var b: Dictionary = scars[k]
-			if (a["p"] as Vector3).distance_to(b["p"]) < float(a["r"]) + float(b["r"]) + 1.0:
+			neighbor_checks += 1
+			var reach := float(a["r"]) + float(b["r"]) + 1.0
+			if (a["p"] as Vector3).distance_squared_to(b["p"]) < reach * reach:
 				seen[k] = true
 				out.append(k)
 		i += 1
@@ -164,6 +227,8 @@ func restore(c: Vector3, r: float) -> Array:
 					continue
 				var cp := World.world_to_chunk(x, y, z)
 				if m.world.is_pending(cp) or m.world.get_chunk(cp) == null:
+					if m.save.saved_chunks.has(cp):
+						left = true   # a paged hole must wait, not lose its settling history
 					continue
 				var base: Array = m.save.untouched(cp)
 				var l := World.world_to_local(x, y, z)
@@ -191,7 +256,13 @@ func save_state() -> Array:
 
 func restore_state(list: Array) -> void:
 	scars.clear()
+	settling.clear()
+	buckets.clear()
+	scar_buckets.clear()
+	groups.clear()
+	groups_dirty = true
 	for e in list:
 		var p: Vector3 = e[0]
 		var key := Vector3i(floori(p.x / CELL), floori(p.y / CELL), floori(p.z / CELL))
 		scars[key] = {"p": p, "r": float(e[1]), "bottom": float(e[2]), "t": clock - float(e[3])}
+		index_scar(key)

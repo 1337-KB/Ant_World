@@ -31,14 +31,14 @@ const RECIPES := {
 	},
 	"lamp": {
 		"label": "Glow lamp",
-		"desc": "A bead of firefly glow in a lace lantern husk, hung from a twig. Glows softly in tunnels and chambers.",
+		"desc": "A bead of firefly glow in a lace lantern husk, hung from a twig. Attach it to floors, walls or ceilings for soft light.",
 		"cost": {"glow": 3},
 		"size": Vector3(0.7, 1.0, 0.7),
 		"color": Color(0.85, 1.0, 0.3),
 	},
 	"crystal_lamp": {
 		"label": "Crystal lamp",
-		"desc": "Violet quartz points in a stone cup. A cool light that reaches much farther than a glow lamp.",
+		"desc": "Violet quartz points in a stone cup. Attach it to floors, walls or ceilings for a far-reaching cool light.",
 		"cost": {"crystal": 2},
 		"size": Vector3(0.7, 1.0, 0.7),
 		"color": Color(0.55, 0.5, 1.0),
@@ -109,7 +109,7 @@ const RECIPES := {
 	},
 	"shell_lamp": {
 		"label": "Shell lamp",
-		"desc": "An open scallop with a glowing pearl inside. A soft pink light for tunnels and chambers.",
+		"desc": "An open scallop with a glowing pearl inside. Attach it to floors, walls or ceilings for soft pink light.",
 		"cost": {"shell": 3},
 		"size": Vector3(0.9, 0.6, 0.9),
 		"color": Color(0.96, 0.78, 0.84),
@@ -629,7 +629,10 @@ var arc: Control
 func build_hotbar() -> void:
 	arc = preload("res://ui/hotbar_arc.gd").new()
 	arc.crafting = self
-	add_child(arc)
+	var over_hud := CanvasLayer.new()
+	over_hud.layer = 7   # over the compass and the HUD, so they do not cover the wheel or its tab bar
+	add_child(over_hud)
+	over_hud.add_child(arc)
 
 func refresh_hotbar() -> void:
 	if arc != null:

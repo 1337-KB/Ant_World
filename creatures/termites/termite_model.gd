@@ -61,6 +61,7 @@ var head_pivot: Node3D
 var abdomen_pivot: Node3D
 var head_rest := Vector3.ZERO
 var lunge := 0.0                     # a soldier's bite thrusts the head forward (set by its script)
+var jaw_prepare := 0.0
 var antennae: Array = []             # {side, root, segs, lens}
 var mandibles: Array = []
 var legs: Array = []
@@ -566,7 +567,7 @@ func animate(delta: float, speed: float) -> void:
 			pitch -= 0.035 + sin(time * 4.0 + float(k) * 0.4 + side) * 0.01
 			yaw -= 0.015
 	# Jaws work slowly (a soldier opens wide when it lunges).
-	var open := (0.05 + maxf(0.0, sin(time * 1.3)) * 0.08) if caste != SOLDIER else lunge * 1.2
+	var open := (0.05 + maxf(0.0, sin(time * 1.3)) * 0.08) if caste != SOLDIER else maxf(lunge, 0.0) * 1.2 + jaw_prepare * 1.15
 	for m: Node3D in mandibles:
 		var s := 1.0 if m.position.x > 0.0 else -1.0
 		m.rotation.y = s * open

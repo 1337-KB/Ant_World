@@ -94,7 +94,7 @@ var thick_mist := 0.0  # a swamp mist that hangs all day,
 var storm := 0.0       # thunderstorm clouds (darker than rain),
 var flash := 0.0       # and a lightning flash
 
-const MOON_ENERGY := 0.6   # how bright the moon is. Raise for brighter nights.
+const MOON_ENERGY := 0.28   # how bright the moon is. Raise for brighter nights.
 var high_view := 0.0       # 0 on the ground, 1 well above it: the haze is pushed back (update_mist)
 
 func update_mist(delta: float, h: float, phase: float) -> void:
@@ -107,13 +107,15 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 	mist_now = lerpf(mist_now, target, minf(1.0, delta * 0.5))
 	# High up (a hilltop, a treetop, a glide) the haze thins and the view opens out, up to half again as far.
 	var above := m.ant.global_position.y - m.terrain.ground_height(m.ant.global_position.x, m.ant.global_position.z)
+	m.material.set_shader_parameter("underground_soil", smoothstep(1.0, 3.0, -above))
 	high_view = lerpf(high_view, smoothstep(6.0, 45.0, above), minf(1.0, delta * 0.7))
 	var full_at: float = m.content.FOG_FULL_AT * (1.0 + 0.5 * high_view)
 	if "fog_depth_end" in env:
 		env.set("fog_depth_end", lerpf(full_at, full_at * lerpf(0.4, 0.15, thick_mist), mist_now))
 		env.set("fog_depth_begin", m.content.FOG_CLEAR_UNTIL)   # (the swamp pulls this in, apply_gloom)
 		env.set("fog_depth_curve", 1.0)
-	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82), mist_now * 0.5)
+	var daylight := smoothstep(-0.12, 0.2, h)
+	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82) * lerpf(0.12, 1.0, daylight), mist_now * 0.5)
 	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", mist_now > 0.05)
 		env.set("volumetric_fog_density", 0.012 * mist_now * (1.0 + 2.5 * thick_mist))
@@ -141,8 +143,8 @@ func update_daynight(delta: float) -> void:
 	env.fog_light_color = horizon * biome_tint
 	m.sky_life.moon_dir = moon.global_transform.basis.z
 	m.sky_life.update(delta, m.ant.camera.global_position, horizon * biome_tint, day, warm, current_biome, openness)
-	env.ambient_light_energy = lerpf(0.34, 0.42, day)   # lower fill by day so shadows read as shadows
-	env.ambient_light_color = Color(0.3, 0.4, 0.7).lerp(Color(0.74, 0.79, 0.84), day)   # near neutral by day, with a faint sky cool, so shade stays grey, not blue
+	env.ambient_light_energy = lerpf(0.16, 0.42, day)
+	env.ambient_light_color = Color(0.48, 0.52, 0.62).lerp(Color(0.74, 0.79, 0.84), day)
 	# Over snow the shade is blue, as the white ground bounces the sky's light back. It eases in and out as you cross the biome edge.
 	snow_blue = move_toward(snow_blue, 1.0 if current_biome == 3 else 0.0, delta * 0.4)
 	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.55, 0.7, 1.0), 0.5 * snow_blue * day)
@@ -262,8 +264,9 @@ func apply_wet(day: float) -> void:
 	sun.light_energy *= lerpf(1.0, 0.3, wet)
 	sun.light_color = sun.light_color.lerp(Color(0.8, 0.85, 0.9), wet * 0.6)
 	moon.light_energy *= lerpf(1.0, 0.4, wet)
-	env.ambient_light_energy *= lerpf(1.0, 1.25, wet)   # flat, grey daylight from the whole cloud cover
-	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.7, 0.74, 0.78), wet * 0.6)
+	env.ambient_light_energy *= lerpf(1.0, lerpf(0.72, 1.25, day), wet)
+	var cloud_color := Color(0.48, 0.52, 0.62).lerp(Color(0.7, 0.74, 0.78), day)
+	env.ambient_light_color = env.ambient_light_color.lerp(cloud_color, wet * 0.6)
 	if "fog_depth_end" in env:
 		env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.5, wet))
 
@@ -367,9 +370,9 @@ func setup_environment() -> void:
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 150.0
 
-	# A dim blue moon that shines opposite the sun.
+	# A cool moon that shines opposite the sun.
 	moon = DirectionalLight3D.new()
-	moon.light_color = Color(0.55, 0.68, 1.0)
+	moon.light_color = Color(0.73, 0.79, 0.93)
 	moon.light_energy = 0.0
 	moon.shadow_enabled = false
 	moon.directional_shadow_max_distance = 120.0

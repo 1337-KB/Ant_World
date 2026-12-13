@@ -48,6 +48,7 @@ var rivers := []    # the river around the world, in short pieces
 var streams: Streams   # the three long rivers that run from the highlands to the edge (streams.gd)
 var pools := []     # surface pools: {x, z, radius, depth, rim, stock, ...}
 var pool_cells := {}      # Vector2i -> pools in that square (made the first time it is looked at)
+var pool_shapes := {}     # Vector2i -> the same pools frozen as they were made, for worker threads (see pools_at)
 var pocket_cells := {}    # same for underground pockets
 var mound_cells := {}     # same for termite mounds ({} when a square has none)
 var rival_prims: Array = []     # the red ants' tunnels and chambers under their nest (rival.gd), carved like a mound's
@@ -173,6 +174,29 @@ func biome_weights(x: float, z: float) -> PackedFloat32Array:
 			w[i] *= norm
 	return w
 
+# Terrain heights interpolate the existing biome weights on a small grid. The original weights
+# remain unchanged for biome selection and materials, but their discrete steps cannot form cliffs.
+const HEIGHT_BLEND_GRID := 32.0
+
+func height_weight_corners(x: float, z: float) -> Array:
+	var gx := floorf(x / HEIGHT_BLEND_GRID) * HEIGHT_BLEND_GRID
+	var gz := floorf(z / HEIGHT_BLEND_GRID) * HEIGHT_BLEND_GRID
+	return [biome_weights(gx, gz), biome_weights(gx + HEIGHT_BLEND_GRID, gz),
+		biome_weights(gx, gz + HEIGHT_BLEND_GRID), biome_weights(gx + HEIGHT_BLEND_GRID, gz + HEIGHT_BLEND_GRID)]
+
+func height_biome_weights(x: float, z: float, corners: Array = []) -> PackedFloat32Array:
+	if corners.is_empty():
+		corners = height_weight_corners(x, z)
+	var fx := fposmod(x, HEIGHT_BLEND_GRID) / HEIGHT_BLEND_GRID
+	var fz := fposmod(z, HEIGHT_BLEND_GRID) / HEIGHT_BLEND_GRID
+	fx = smoothstep(0.0, 1.0, fx)
+	fz = smoothstep(0.0, 1.0, fz)
+	var result := PackedFloat32Array()
+	result.resize(6)
+	for i in result.size():
+		result[i] = lerpf(lerpf(corners[0][i], corners[1][i], fx), lerpf(corners[2][i], corners[3][i], fx), fz)
+	return result
+
 # Which biome a region is, from its cell value (-1 to 1), by the shares in BIOME_SHARE.
 func biome_of_cell(v: float) -> int:
 	var u := fposmod((v + 1.0) * 0.5 * 5.37, 1.0)   # spread the values, so neighbouring regions differ
@@ -248,7 +272,7 @@ func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array(
 	var vv := variety(x, z)
 	var h := clampf(Main.SURFACE_BASE + n * absf(n) * 12.0 * (1.0 + 0.85 * a), Main.SURFACE_BASE - 6.0 - vv, Main.SURFACE_BASE + 4.0 + 2.0 * vv)
 	if w.is_empty():
-		w = biome_weights(x, z)
+		w = height_biome_weights(x, z)
 	if w[0] + w[1] + w[2] + w[3] + w[4] + w[5] <= 0.0:
 		return h
 	# Desert: rolling dunes. Two dune patterns, one running the other way with a longer swell, mixed in
@@ -476,6 +500,29 @@ func edge_dist(x: float, z: float) -> float:
 
 # The real ground height. Around each pool the ground is flattened to a level rim,
 # then a shallow bowl is pressed into the middle of it.
+const ANTLION_RADIUS := 5.5
+const ANTLION_DEPTH := 2.2
+
+func antlion_candidate(key: Vector2i) -> Vector2:
+	var roll := hash(Vector3i(key.x, key.y, 19741)) & 0x7fffffff
+	if roll % 10 >= 2:
+		return Vector2.INF
+	var hx := hash(Vector3i(key.x, key.y, 19742)) & 0x7fffffff
+	var hz := hash(Vector3i(key.x, key.y, 19743)) & 0x7fffffff
+	return Vector2(key) * Main.REGION_SIZE + Vector2(8.0 + float(hx % 1600) / 100.0, 8.0 + float(hz % 1600) / 100.0)
+
+func antlion_site(key: Vector2i) -> Vector2:
+	var site := antlion_candidate(key)
+	if site == Vector2.INF or biome_at(site.x, site.y) != Main.DESERT:
+		return Vector2.INF
+	if edge_dist(site.x, site.y) < float(Main.HALF - Main.LAND) + ANTLION_RADIUS:
+		return Vector2.INF
+	if streams != null and streams.near(site.x, site.y, ANTLION_RADIUS + 2.0):
+		return Vector2.INF
+	if near_pool(site.x, site.y, 2.0):
+		return Vector2.INF
+	return site
+
 func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
 	var h := base_height(x, z, w)
 	for p in pools_at(x, z):
@@ -506,6 +553,12 @@ func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Arra
 		var channel := 1.0 - smoothstep(5.0, 10.0, absf(e - Main.RIVER_CENTER))
 		h = lerpf(h, Main.RIVER_BED_Y, channel)
 		h += 14.0 * (1.0 - smoothstep(0.0, 4.0, e))
+	var key := Vector2i(floori(x / Main.REGION_SIZE), floori(z / Main.REGION_SIZE))
+	var candidate := antlion_candidate(key)
+	if candidate != Vector2.INF:
+		var distance := candidate.distance_to(Vector2(x, z))
+		if distance < ANTLION_RADIUS and antlion_site(key) != Vector2.INF:
+			h -= ANTLION_DEPTH * pow(1.0 - distance / ANTLION_RADIUS, 1.2)
 	return h
 
 # What the very top layer of ground is made of at this spot.
@@ -591,12 +644,13 @@ func gen_column_cache(col: Vector2i) -> Dictionary:
 	ks.resize(size * size)
 	var top := -1000.0
 	var low := 1000.0
+	var height_corners := height_weight_corners(col.x * size, col.y * size)
 	for lx in size:
 		for lz in size:
 			var x := col.x * size + lx
 			var z := col.y * size + lz
-			var w := biome_weights(x, z)   # the slow part (biome noise), worked out once for both
-			var gh := ground_height(x, z, w)
+			var w := biome_weights(x, z)
+			var gh := ground_height(x, z, height_biome_weights(x, z, height_corners))
 			hs[lx * size + lz] = gh
 			ks[lx * size + lz] = surface_kind(x, z, w)
 			top = maxf(top, gh)
@@ -811,9 +865,10 @@ func is_buried_solid(cpos: Vector3i) -> bool:
 
 # ---------- Termite mounds ----------
 # The world is split into big squares. Each may hold one mound, decided from the square's own
-# number the first time anything looks there. A mound is a tall tapered tower of mound earth,
+# number the first time anything looks there. A mound is a tapered tower of mound earth,
 # hollowed out inside by tunnels and chambers, with the queen's cell deep underground.
 # The shapes are worked out here as simple solids and hollows; fill_chunk builds them in.
+const MOUND_TAPER := 0.5
 
 func mound_at_cell(cell: Vector2i) -> Dictionary:
 	if not mound_cells.has(cell):
@@ -865,7 +920,7 @@ func cone_depth(cn: Dictionary, x: float, y: float, z: float) -> float:
 	if rr2 > rmax * rmax:
 		return -2.0
 	var t := 1.0 - yr / hh
-	var rad := float(cn["R"]) * pow(t, 0.7) * (1.0 + 0.08 * sin(0.45 * x + 0.35 * z + yr * 0.12))
+	var rad := float(cn["R"]) * pow(t, MOUND_TAPER) * (1.0 + 0.08 * sin(0.45 * x + 0.35 * z + yr * 0.12))
 	return rad - sqrt(rr2)
 
 # Distance to a hollow (negative inside it): an egg-shaped chamber or a round tunnel.
@@ -896,6 +951,20 @@ func make_cone(x: float, z: float, y0: float, rad: float, height: float) -> Dict
 	return {"x": x, "z": z, "y0": y0, "R": rad, "H": height,
 		"lo": Vector3(x - rad * 1.2, y0 - 1.0, z - rad * 1.2), "hi": Vector3(x + rad * 1.2, y0 + height + 1.0, z + rad * 1.2)}
 
+func mound_biome_allowed(x: float, z: float, radius: float) -> bool:
+	for off: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN,
+			Vector2(0.707, 0.707), Vector2(-0.707, 0.707), Vector2(0.707, -0.707), Vector2(-0.707, -0.707)]:
+		var point := Vector2(x, z) + off * radius * 1.2
+		if biome_at(point.x, point.y) == Main.SWAMP:
+			return false
+	return true
+
+func mound_height(roll: float, ground: float, great: bool) -> float:
+	var available := 100.0 - ground
+	var full_height := minf(68.0 if great else roll, available)
+	# Eight units are buried; retain ten above ground to cover the entrance hall.
+	return minf(available, maxf(18.0, full_height * 0.45))
+
 func mound_site(cell: Vector2i) -> Dictionary:
 	if mound_sites.has(cell):
 		return mound_sites[cell]
@@ -915,6 +984,8 @@ func mound_site(cell: Vector2i) -> Dictionary:
 				rad = 34.0
 			if edge_dist(x, z) < 140.0:
 				continue
+			if not mound_biome_allowed(x, z, rad):
+				continue
 			if streams != null and streams.near(x, z, rad + 70.0):
 				continue   # no termite mounds on the long rivers
 			var wet := false
@@ -931,16 +1002,15 @@ func mound_site(cell: Vector2i) -> Dictionary:
 				if absf(ground_height(x + off.x, z + off.y) - gh) > (9.0 if great else 4.0):
 					flat = false
 			if flat:
-				var hh := minf(rng.randf_range(34.0, 52.0), 100.0 - gh)
-				if great:
-					hh = minf(68.0, 100.0 - gh)
+				var hh := mound_height(rng.randf_range(34.0, 52.0), gh, great)
 				site = {"x": x, "z": z, "gh": gh, "R": rad, "H": hh}
 				break
 	if great and site.is_empty():
 		var fx := origin.x + float(Main.MOUND_CELL) * 0.5
 		var fz := origin.y + float(Main.MOUND_CELL) * 0.5
-		var fgh := ground_height(fx, fz)
-		site = {"x": fx, "z": fz, "gh": fgh, "R": 34.0, "H": minf(68.0, 100.0 - fgh)}
+		if mound_biome_allowed(fx, fz, 34.0):
+			var fgh := ground_height(fx, fz)
+			site = {"x": fx, "z": fz, "gh": fgh, "R": 34.0, "H": mound_height(68.0, fgh, true)}
 	mound_sites[cell] = site
 	return site
 
@@ -1001,6 +1071,8 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 			rad = 34.0
 		if edge_dist(x, z) < 140.0:
 			continue
+		if not mound_biome_allowed(x, z, rad):
+			continue
 		var wet := false
 		for p in pools_at(x, z):
 			if Vector2(x - float(p["x"]), z - float(p["z"])).length() < float(p["radius"]) * 1.5 + rad + 12.0:
@@ -1022,13 +1094,11 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 		z = origin.y + float(Main.MOUND_CELL) * 0.5
 		rad = 34.0
 		gh = ground_height(x, z)
-		found = true
+		found = mound_biome_allowed(x, z, rad)
 	if not found:
 		return {}
 
-	var height := minf(rng.randf_range(34.0, 52.0), 100.0 - gh)
-	if great:
-		height = minf(68.0, 100.0 - gh)
+	var height := mound_height(rng.randf_range(34.0, 52.0), gh, great)
 	var y0 := gh - 8.0   # the base is buried, so the mound grows out of the ground
 	var cones := [make_cone(x, z, y0, rad, height)]
 	for i in rng.randi_range(2, 5):   # a few smaller spires leaning against the main tower
@@ -1195,7 +1265,7 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 		var cx2 := x + cos(ca) * rad * 0.22
 		var cz2 := z + sin(ca) * rad * 0.22
 		prims.append(make_tunnel(Vector3(x, ly[0], z), Vector3(cx2, ly[0] + 3.0, cz2), 1.5))
-		prims.append(make_tunnel(Vector3(cx2, ly[0] + 3.0, cz2), Vector3(cx2, gh + height * rng.randf_range(0.5, 0.72), cz2), 1.5))
+		prims.append(make_tunnel(Vector3(cx2, ly[0] + 3.0, cz2), Vector3(cx2, gh + (height - 8.0) * rng.randf_range(0.5, 0.72), cz2), 1.5))
 
 	# Pick out the rooms the colony uses.
 	var hall: Vector3 = chambers[0]["c"]
@@ -1541,7 +1611,11 @@ func lake_outline(p: Dictionary) -> PackedVector2Array:
 
 # Worker threads read the ground height too (a column's heights are worked out on a worker), so the cache of pools is
 # guarded by a lock. A square's pools are always made on the main thread first (see ready_pools), so a worker only ever
-# reads a finished list.
+# reads a finished list. The water (water.gd) keeps its own state in the pools as it fills, draws and drains them,
+# adding and removing keys on the main thread (its mesh, the cells it covers, the level it shows), and a dictionary
+# changing while another thread reads it can lose a key from under the reader. So a worker is given frozen copies of
+# the pools as they were made instead, which nothing writes to: the same middles, sizes, depths, rims, kinds, islands
+# and outlines, as these never change once a pool is made.
 var pool_lock := Mutex.new()
 
 func pools_at(x: float, z: float) -> Array:
@@ -1549,7 +1623,7 @@ func pools_at(x: float, z: float) -> Array:
 	pool_lock.lock()
 	if not pool_cells.has(cell):
 		gen_pool_cell(cell)
-	var list: Array = pool_cells[cell]
+	var list: Array = pool_cells[cell] if OS.get_thread_caller_id() == OS.get_main_thread_id() else pool_shapes[cell]
 	pool_lock.unlock()
 	return list
 
@@ -1700,18 +1774,30 @@ func dress_lake(cell: Vector2i, p: Dictionary) -> void:
 func gen_pool_cell(cell: Vector2i) -> void:
 	gen_pool_cell_inner(cell)
 	gen_marsh(cell, pool_cells[cell])
+	var frozen := []
+	for p: Dictionary in pool_cells[cell]:
+		var copy := p.duplicate()
+		copy.make_read_only()
+		frozen.append(copy)
+	frozen.make_read_only()
+	pool_shapes[cell] = frozen
 
 # ---------- Swamp water ----------
 # A swamp lies at the water table: still, dark water stands in every hollow and slough, and in the wide low
 # stretches the ground goes under altogether, leaving tussocks, roots and trunks poking out. Each 64-unit square
-# of swamp gets one body of water (water.gd, kind "marsh") at the same level everywhere, so the squares meet
-# with no step. It never changes the ground: the water simply fills whatever is below the line, starting from
+# of swamp gets one body of water (water.gd, kind "marsh"). A shared water table slopes down near river
+# outlets, so neighbouring squares still meet without a step. Water fills below that line, starting from
 # the low spots found here. It keeps clear of pools and lakes, which have their own water.
 const MARSH_SQ := 64
-const MARSH_LEVEL := -5.3   # below Main.SURFACE_BASE: the swamp's water table
+const MARSH_LEVEL := -3.6   # below Main.SURFACE_BASE: floods low ground while leaving raised islands
 
 func marsh_level() -> float:
 	return Main.SURFACE_BASE + MARSH_LEVEL
+
+func marsh_level_at(x: float, z: float) -> float:
+	if streams == null:
+		return marsh_level()
+	return streams.water_table(x, z, marsh_level())
 
 func gen_marsh(cell: Vector2i, pools: Array) -> void:
 	if water == null:
@@ -1732,7 +1818,7 @@ func gen_marsh(cell: Vector2i, pools: Array) -> void:
 				for gz in 8:
 					var x := o.x + 4.0 + float(gx) * 8.0
 					var z := o.y + 4.0 + float(gz) * 8.0
-					if base_height(x, z) > level - 0.4:
+					if base_height(x, z) > marsh_level_at(x, z) - 0.4:
 						continue
 					var clear := true
 					for q in pools:

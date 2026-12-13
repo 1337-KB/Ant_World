@@ -103,6 +103,12 @@ func make_row(st: Streams, r: int, c: Vector2, side: Vector2, s: float, w: float
 	var speed := st.flow_at(sm).length()
 	var rapids := st.rapids_at(r, s)
 	var half := w + EDGE
+	if st.is_tributary(r):
+		# Both confluences and any intermediate crossings tuck under the major river.
+		var primary := st.sample(c.x, c.y, true)
+		if not primary.is_empty():
+			var overlap := float(primary["w"]) + half + Streams.STEP
+			level -= 0.02 * (1.0 - smoothstep(overlap, overlap + 12.0, float(primary["d"])))
 	return {"l": Vector3(c.x - side.x * half, level, c.y - side.y * half), "r": Vector3(c.x + side.x * half, level, c.y + side.y * half),
 		"s": s, "w": w, "speed": speed, "rapids": rapids}
 

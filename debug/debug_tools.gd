@@ -1,8 +1,8 @@
 class_name DebugTools
 extends RefCounted
 
-# Test helpers. The backslash key (\) teleports you to the next test spot (Shift+\ goes back): the start, the nearest
-# lake shore, the nearest river (calm water and a waterfall), the nearest termite mound, the Great Mound, the river edge, and a chunk corner far
+# Test helpers. The backslash key (\) teleports you to the next test spot (Shift+\ goes back): the start, grouped
+# biome variants, the nearest lake shore and river, the nearest termite mound, the Great Mound, and a chunk corner far
 # from the start (to test streaming). The world loads around you after the jump, and the ant waits
 # on the spot until the ground under it is ready, so you will not fall through. Use these spots to
 # check terrain edits, water, colonies and streaming after any big change.
@@ -57,12 +57,18 @@ func build_spots() -> void:
 	for b in counts:
 		print("[biome] %s: %.1f%% of the scanned area" % [Main.BIOME_NAMES[b], 100.0 * float(counts[b]) / float(total)])
 	# A biome that is not within that area (the desert can be 6000 units out): a coarser search over the whole world.
+	var biome_spots := {}
 	for ix in range(-99, 100):
 		for iz in range(-99, 100):
 			var p := Vector2(float(ix), float(iz)) * 120.0
 			var b := m.terrain.biome_at(p.x, p.y)
+			consider_biome_spot(biome_spots, p, b)
 			if b != Main.FOREST and not counts.has(b) and (not nearest.has(b) or p.length() < (nearest[b] as Vector2).length()):
 				nearest[b] = p
+	var variant_spots := grouped_biome_spots(biome_spots)
+	variant_spots.reverse()
+	for spot in variant_spots:
+		spots.insert(1, spot)
 	for b in nearest:
 		spots.append({"name": "Nearest " + String(Main.BIOME_NAMES[b]), "xz": nearest[b]})
 	var hills := nearest_hill()
@@ -88,6 +94,38 @@ func build_spots() -> void:
 			print("[rare] no %s found in the world" % kind[1])
 	spots.append({"name": "River edge", "xz": Vector2(float(Main.HALF - Main.RIVER_WIDTH - 6), 0.0)})
 	spots.append({"name": "Chunk corner far away", "xz": Vector2(640.0, 640.0)})
+
+func consider_biome_spot(found: Dictionary, p: Vector2, biome: int) -> void:
+	var terrain := m.terrain
+	if not Woodlands.TYPES.has(biome):
+		return
+	var kind := Woodlands.name_at(terrain, p.x, p.y, biome)
+	var distance := p.distance_squared_to(Main.STORAGE_XZ)
+	if found.has(kind) and distance >= (found[kind] as Vector2).distance_squared_to(Main.STORAGE_XZ):
+		return
+	# Avoid isolated stands and biome borders so the surroundings show the intended variant.
+	for offset in [Vector2(80, 0), Vector2(-80, 0), Vector2(0, 80), Vector2(0, -80)]:
+		var q: Vector2 = p + offset
+		if terrain.biome_at(q.x, q.y) != biome or Woodlands.name_at(terrain, q.x, q.y, biome) != kind:
+			return
+	if terrain.edge_dist(p.x, p.y) < Main.RIVER_WIDTH + 30.0 or terrain.near_pool(p.x, p.y, 1.3):
+		return
+	if terrain.streams != null and terrain.streams.near(p.x, p.y, 8.0):
+		return
+	if biome == Main.SWAMP and terrain.ground_height(p.x, p.y) < terrain.marsh_level() + 0.6:
+		return
+	found[kind] = p
+
+func grouped_biome_spots(found: Dictionary) -> Array:
+	var result := []
+	for biome in [Main.DESERT, Main.FOREST, Main.SWAMP, Main.SAVANNA, Main.HIGHLANDS, Main.TUNDRA, Main.PLAINS]:
+		for variant in Woodlands.TYPES[biome]:
+			var kind: String = variant[0]
+			if found.has(kind):
+				result.append({"name": kind, "xz": found[kind]})
+			else:
+				print("[biome] no suitable %s test spot found" % kind)
+	return result
 
 # Spots on the bank of the river nearest the start: calm water where the leaf rafts wait, and a stretch
 # of rapids.
@@ -233,7 +271,7 @@ func force_boss() -> void:
 	var cam := m.ant.camera
 	var spot := m.ant.global_position - cam.global_transform.basis.z * 14.0
 	spot.y = m.terrain.ground_height(spot.x, spot.z) + 0.5
-	var kinds := ["spider", "beetle", "centipede", "worm"]
+	var kinds := ["spider", "beetle", "centipede", "worm", "mantis"]
 	var kind: String = kinds[boss_index % kinds.size()]
 	boss_index += 1
 	if kind == "worm":
@@ -254,7 +292,6 @@ func teleport(step: int) -> void:
 	var y := m.terrain.ground_height(xz.x, xz.y) + 3.0
 	m.ant.global_position = Vector3(xz.x, y, xz.y)
 	m.ant.velocity = Vector3.ZERO
-	m.last_dry_pos = Vector3.INF   # the unbuilt-water guard must not snap you back to where you were before the jump
 	m.ui.show_spot("Test spot %d/%d: %s (%d, %d)" % [current + 1, spots.size(), s["name"], int(xz.x), int(xz.y)])
 
 # Prints the closest mounds to the start in the Output panel, so you can walk straight to one.

@@ -52,6 +52,7 @@ var meter: SeedMeter       # the seeds you carry, as white puffs in the bottom l
 var grab_cool := 0.0
 
 var event_timer := 0.0
+var encounters: TravelEncounters
 var rain_time := 0.0
 var rain_timer := 0.0
 var storm := false             # this shower is a thunderstorm
@@ -63,6 +64,8 @@ func setup(main: Main) -> void:
 	m = main
 	process_physics_priority = 11
 	event_timer = randf_range(EVENT_MIN, EVENT_MAX)
+	encounters = TravelEncounters.new()
+	encounters.setup(m)
 	rain_look = preload("res://managers/weather/rain_look.gd").new()
 	add_child(rain_look)
 	rain_look.setup(m)
@@ -96,6 +99,7 @@ func _physics_process(delta: float) -> void:
 		grab_seeds()
 	glide(delta, pressed)
 	events(delta)
+	encounters.update(delta)
 
 # ---------- Seeds and gliding ----------
 

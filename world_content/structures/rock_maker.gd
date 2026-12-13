@@ -119,7 +119,7 @@ static func make(rng: RandomNumberGenerator, r: float) -> Dictionary:
 		for idx in [ia, ic, ib]:   # Godot treats clockwise as the front
 			var v := pos[idx]
 			verts.append(v)
-			norms.append(smooth[idx].normalized().lerp(fn, 0.45).normalized())   # part smooth, part faceted: stone, not clay
+			norms.append(smooth[idx].normalized().lerp(fn, 0.18).normalized())   # softened faces retain a little faceting
 			var u := v / r
 			var band := 0.9 + 0.22 * (strata.get_noise_3d(u.x * 0.6, u.y * 3.0, u.z * 0.6) + 1.0) * 0.5
 			var speck := 0.93 + 0.14 * (grain.get_noise_3dv(u * 6.0) + 1.0) * 0.5

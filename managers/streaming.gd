@@ -5,7 +5,7 @@ extends RefCounted
 # alive around the ant: generating terrain data in 16 x 16 columns near you, drawing a smaller ring
 # of columns, building each chunk's mesh on worker threads, switching on collision only for ground
 # you can touch, building scenery regions (grass, trees, rocks) as you near them, and forgetting
-# far-away ground you never changed. Edits stay in memory, so dug ground is still dug when you return.
+# far-away ground. Edited columns are paged to disk, so dug ground is still dug when you return.
 # main.gd calls stream_world(), process_remesh_queue() and preload_world(); everything that changes
 # the ground calls mark_edited() and queue_remesh().
 
@@ -23,11 +23,13 @@ var region_queue: Array = []
 var region_state := {}         # region key -> last shown/active/decor flags set on its node (so unchanged ones are skipped)
 var region_done := {}
 var region_ready := {}    # regions whose ground is completely drawn, so their grass and trees may show
-var edited_cols := {}     # columns you have dug or filled. Their terrain is never forgotten.
+var edited_cols := {}     # resident columns you have dug or filled; persist before evicting
 var decor_sets := []
 var remesh_queue: Array[Vector3i] = []   # chunks waiting to be rebuilt
 var remesh_set := {}                    # the same chunks, for a quick 'is it already waiting' check
 var remesh_focus := Vector3.ZERO        # the chunks nearest this point are rebuilt first
+var movement_wait_reason := ""
+var fall_recoveries := 0
 
 func setup(main: Main) -> void:
 	m = main
@@ -44,8 +46,12 @@ func generate_terrain() -> void:
 var col_deep_from := {}   # column -> its lowest generated layer (CY_MIN once the deep ground is done too)
 var deep_wanted: Array = []
 
-# The deep ground of a column was just generated, so it and its neighbors are drawn again to include it.
+# The deep ground of a column was just generated, so the chunks that touch it are drawn again to include it. A chunk's
+# mesh reads one layer above and below itself, so only layers down here and the old bottom layer can change; the
+# surface layers above stay as they are. (Re-meshing every layer of nine columns kept the mesh queue hundreds long
+# while you walked.)
 func finish_deep(col: Vector2i) -> void:
+	var top := int(col_deep_from.get(col, Main.HEIGHT_CHUNKS - 1))   # the lowest layer it had before
 	col_deep_from[col] = Main.CY_MIN
 	m.content.spawn_cave_contents(col)
 	var list: Array = []
@@ -53,7 +59,7 @@ func finish_deep(col: Vector2i) -> void:
 		for dz in range(-1, 2):
 			var n := col + Vector2i(dx, dz)
 			if col_meshed.has(n):
-				for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
+				for cy in range(Main.CY_MIN, mini(top + 1, Main.HEIGHT_CHUNKS)):
 					if m.world.chunks.has(Vector3i(n.x, cy, n.y)):
 						list.append(Vector3i(n.x, cy, n.y))
 	if not list.is_empty():
@@ -62,7 +68,7 @@ func finish_deep(col: Vector2i) -> void:
 # ---------- World streaming ----------
 # The world is much bigger than what is built at once. Terrain data is generated in
 # 16 x 16 columns near the ant, a smaller ring of columns is drawn, and columns left far
-# behind are un-drawn. Edits stay in memory, so dug ground is still dug when you return.
+# behind are un-drawn. Distant edits are restored from disk when you return.
 
 func col_of(pos: Vector3) -> Vector2i:
 	return Vector2i(floori(pos.x / Chunk.SIZE), floori(pos.z / Chunk.SIZE))
@@ -121,6 +127,8 @@ func neighbors_have_data(c: Vector2i) -> bool:
 
 # True once the ground at this spot is drawn and solid.
 func ground_ready(pos: Vector3) -> bool:
+	if m.save.terrain_failed:
+		return false
 	var c := col_of(pos)
 	if not col_in_world(c):
 		return true
@@ -150,6 +158,39 @@ func try_queue_region(key: Vector2i) -> void:
 				return
 	region_done[key] = true
 	region_queue.append(key)
+
+# The waiting region to build next: the nearest to the ant, and ahead of it first while it walks, so the land you are
+# heading into fills in before the land beside and behind you. Regions left out past the terrain data are dropped (and
+# asked for again if you come back), so walking never leaves a backlog of land behind you. Null when none wait.
+func next_region() -> Variant:
+	var here := Vector2.ZERO
+	var heading := Vector2.ZERO
+	if m.ant != null:
+		here = Vector2(m.ant.global_position.x, m.ant.global_position.z)
+		var v := Vector2(m.ant.velocity.x, m.ant.velocity.z)
+		if v.length() > 1.0:
+			heading = v.normalized()
+	var keep := float(mesh_radius + Main.DATA_RADIUS - Main.MESH_RADIUS + 2) * Chunk.SIZE
+	var best := -1
+	var best_score := INF
+	var i := 0
+	while i < region_queue.size():
+		var key: Vector2i = region_queue[i]
+		var off := (Vector2(key) + Vector2(0.5, 0.5)) * Main.REGION_SIZE - here
+		if off.length() > keep:
+			region_queue.remove_at(i)
+			region_done.erase(key)
+			continue
+		var score := off.length() - 0.6 * off.dot(heading)
+		if score < best_score:
+			best_score = score
+			best = i
+		i += 1
+	if best < 0:
+		return null
+	var next: Vector2i = region_queue[best]
+	region_queue.remove_at(best)
+	return next
 
 func mark_edited(chunks: Array) -> void:
 	for c in chunks:
@@ -192,7 +233,7 @@ func make_deep_now(col: Vector2i) -> void:
 	deep_wanted.erase(col)
 	deep_wanted.push_front(col)
 	var until := Time.get_ticks_msec() + 3000
-	while int(col_deep_from.get(col, Main.CY_MIN)) > Main.CY_MIN and Time.get_ticks_msec() < until:
+	while not m.save.terrain_failed and int(col_deep_from.get(col, Main.CY_MIN)) > Main.CY_MIN and Time.get_ticks_msec() < until:
 		gen_step(1.0e9)
 		if int(col_deep_from.get(col, Main.CY_MIN)) > Main.CY_MIN:
 			OS.delay_msec(1)
@@ -200,7 +241,7 @@ func make_deep_now(col: Vector2i) -> void:
 		deep_wanted.pop_front()
 
 func gen_busy() -> bool:
-	return not gen_inflight.is_empty() or not data_wanted.is_empty() or not deep_wanted.is_empty()
+	return not m.save.terrain_failed and (not gen_inflight.is_empty() or not data_wanted.is_empty() or not deep_wanted.is_empty())
 
 # Stage two, on the main thread: with the heights known, works out which layers the column has and prepares each one,
 # then hands the column's voxel work to a worker.
@@ -224,6 +265,9 @@ func gen_start_layers(job: Dictionary) -> void:
 		var cpos := Vector3i(found.x, cy, found.y)
 		if m.save.apply_saved_chunk(cpos):   # your dug version of it, if you changed it
 			continue
+		if m.save.terrain_failed:
+			gen_inflight.erase(Vector3i(found.x, found.y, 1 if job["deep"] else 0))
+			return
 		var prep := m.terrain.prepare_chunk(cpos, cache)
 		if not prep.is_empty():
 			layers.append([cpos, prep])
@@ -233,15 +277,23 @@ func gen_start_layers(job: Dictionary) -> void:
 
 # Picks up finished work, then starts workers on the next columns, within a time budget for the main-thread parts.
 func gen_step(budget_ms: float) -> void:
+	if m.save.terrain_failed:
+		return
 	var start := Time.get_ticks_usec()
 	gen_mutex.lock()
 	var done := gen_done
 	gen_done = []
 	gen_mutex.unlock()
+	var used := 0
 	for job in done:
+		if used > 0 and (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
+			break
+		used += 1
 		var col: Vector2i = job["col"]
 		if int(job["stage"]) == 0:
 			gen_start_layers(job)
+			if m.save.terrain_failed:
+				return
 			continue
 		gen_inflight.erase(Vector3i(col.x, col.y, 1 if job["deep"] else 0))
 		if job["deep"] and not col_data.has(col):
@@ -252,6 +304,12 @@ func gen_step(budget_ms: float) -> void:
 			finish_deep(col)
 		else:
 			on_column_data(col)
+	if used < done.size():
+		gen_mutex.lock()
+		gen_done = done.slice(used) + gen_done
+		gen_mutex.unlock()
+	if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
+		return
 	while gen_inflight.size() < max_gen_jobs:
 		var found = null
 		var deep := false
@@ -309,7 +367,7 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 		if col_data.has(c) and int(col_deep_from.get(c, Main.CY_MIN)) > Main.CY_MIN:
 			deep_wanted.append(c)
 
-	# Dug columns keep their data when you leave, so their regions need asking for again.
+	# Resident columns can outlive their scenery, so their regions need asking for again.
 	for c in columns_around(cc, data_r):
 		if col_data.has(c):
 			try_queue_region(Vector2i(floori(c.x / 2.0), floori(c.y / 2.0)))
@@ -395,25 +453,52 @@ func region_ground_built(key: Vector2i) -> bool:
 
 func evict_far(center: Vector3, cc: Vector2i) -> void:
 	var done := 0
+	var start := Time.get_ticks_usec()
 	for c in col_data.keys():
-		if Vector2(c - cc).length() <= Main.EVICT_COLS or edited_cols.has(c) or col_meshed.has(c):
+		if (Time.get_ticks_usec() - start) / 1000.0 >= 2.0:
+			break
+		if Vector2(c - cc).length() <= Main.EVICT_COLS or col_meshed.has(c) \
+				or gen_inflight.has(Vector3i(c.x, c.y, 0)) or gen_inflight.has(Vector3i(c.x, c.y, 1)):
+			continue
+		if edited_cols.has(c) and m.save.page_column(c) != OK:
 			continue
 		col_data.erase(c)
 		col_deep_from.erase(c)
+		edited_cols.erase(c)
+		m.save.col_caches.erase(c)
 		for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
-			m.world.chunks.erase(Vector3i(c.x, cy, c.y))
-			m.terrain.solid_chunks.erase(Vector3i(c.x, cy, c.y))
+			var cp := Vector3i(c.x, cy, c.y)
+			m.world.chunks.erase(cp)
+			m.terrain.solid_chunks.erase(cp)
+			m.save.base.erase(cp)
 		done += 1
 		if done >= 8:
 			break
 
 	var far := (Main.EVICT_COLS + 1.0) * Chunk.SIZE
 	var here := Vector2(center.x, center.z)
-	done = 0
+	evict_list.clear()
 	for key in region_nodes.keys():
 		var mid := (Vector2(key) + Vector2(0.5, 0.5)) * Main.REGION_SIZE
-		if mid.distance_to(here) <= far:
+		if mid.distance_to(here) > far:
+			evict_list.append(key)
+
+	m.water.forget_far(here, far)
+
+# Frees one region left far behind each frame (evict_far lists them every stream update). A region holds hundreds of
+# nodes (trees, grass, creatures and their dens), and freeing several in one frame was a hitch while you walked.
+var evict_list: Array = []
+
+func evict_step() -> void:
+	var far := (Main.EVICT_COLS + 1.0) * Chunk.SIZE
+	while not evict_list.is_empty():
+		var key: Vector2i = evict_list.pop_back()
+		if not region_nodes.has(key):
 			continue
+		if m.ant != null:
+			var mid := (Vector2(key) + Vector2(0.5, 0.5)) * Main.REGION_SIZE
+			if mid.distance_to(Vector2(m.ant.global_position.x, m.ant.global_position.z)) <= far:
+				continue   # you came back (a teleport) since it was listed
 		region_nodes[key].queue_free()
 		region_nodes.erase(key)
 		region_state.erase(key)
@@ -426,11 +511,7 @@ func evict_far(center: Vector3, cc: Vector2i) -> void:
 			if region_key(rect.position.x + 1.0, rect.position.y + 1.0) != key:
 				kept.append(d)
 		decor_sets = kept
-		done += 1
-		if done >= 4:
-			break
-
-	m.water.forget_far(here, far)
+		return
 
 # What the ant's biome does to it, and a message on crossing into a new one.
 # Blocking load of the area around the start, so the game opens on solid ground.
@@ -447,8 +528,16 @@ func preload_world(center: Vector3) -> void:
 		build_chunk_node(first)
 
 func stream_world(delta: float) -> void:
+	if m.save.terrain_failed:
+		m.ant.velocity = Vector3.ZERO
+		m.ant.set_physics_process(false)
+		return
 	# The ant waits while the ground under it is still being built.
 	var grounded := ground_ready(m.ant.global_position)
+	if not grounded:
+		movement_wait_reason = "terrain underfoot"
+	elif not m.ant.is_physics_processing():
+		movement_wait_reason = ""
 	if not grounded and m.ant.is_physics_processing():
 		m.ant.velocity = Vector3.ZERO
 	m.ant.set_physics_process(grounded)
@@ -472,6 +561,7 @@ func stream_world(delta: float) -> void:
 	m.perf.add("terrain data", t_gen)
 	var t_reg := m.perf.mark()
 	m.content.region_step(Main.REGION_BUDGET_MS * share)
+	evict_step()
 	m.perf.add("regions", t_reg)
 	stream_timer -= delta
 	if stream_timer <= 0.0:
@@ -613,6 +703,8 @@ func catch_fall() -> void:
 	if p.y > safe_pos.y - 3.0 or not went_into_ground:
 		return   # not far down, or it only flew or fell through open air: a real jump or fall
 	a.global_position = safe_pos + Vector3(0, 0.3, 0)
+	fall_recoveries += 1
+	print("[movement] Terrain fall recovery: %s -> %s" % [p, a.global_position])
 	a.velocity = Vector3.ZERO
 	last_ant_pos = a.global_position
 	went_into_ground = false

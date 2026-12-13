@@ -24,6 +24,10 @@ var flight := FLIGHT_TIME
 var arc := ARC_HEIGHT
 var tint := Color(0.45, 0.4, 0.37)
 
+# It finishes its flight, and crumbles away on time, even where its region has gone to sleep (you walked off).
+func _init() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
+
 func _ready() -> void:
 	var mi := MeshInstance3D.new()
 	var sm := SphereMesh.new()
@@ -62,7 +66,7 @@ func land() -> void:
 	if is_instance_valid(ant):
 		var off := ant.global_position - to
 		if Vector2(off.x, off.z).length() < HIT_RADIUS * maxf(size_k, 0.7) and off.y < 2.0:
-			ant.take_damage(damage)
+			ant.take_damage(damage, from)
 	if not stays:
 		queue_free()
 		return

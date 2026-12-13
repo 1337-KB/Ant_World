@@ -4,7 +4,7 @@ extends RefCounted
 # Picture quality in one place. Three levels, cycled with the minus key (-) while playing:
 #   0 Low    : the plain look, the lightest on your computer.
 #   1 Medium : a light, balanced look: cheap edge smoothing, darkened creases, bloom, floating dust and pollen.
-#   2 High   : everything heavy: depth-of-field blur, bounced light, reflections, soft shadows and the smoothest edges.
+#   2 High   : depth-of-field blur, reflections, soft shadows and FXAA edge smoothing.
 # If the game runs slowly, press minus to step down a level. Set DEFAULT_QUALITY for the level you start at.
 #
 # What each effect does, in plain terms:
@@ -13,7 +13,7 @@ extends RefCounted
 #   Reflections (SSR):        shiny things such as water and beetle shells mirror what is around them.
 #   Depth of field:           the far distance goes slightly soft, like a macro photo, which suits a tiny ant.
 #   Shadow splits:            shadows near you get more detail than shadows far away.
-#   MSAA:                     smooths jagged edges.
+#   FXAA:                     smooths jagged edges in a screen-space pass.
 
 const DEFAULT_QUALITY := 1
 const NAMES := ["Low", "Medium", "High"]
@@ -64,8 +64,8 @@ func cycle() -> void:
 # Test helper (F4): switches the picture effects off one at a time, each press on top of the last, and says which one
 # was just switched off. Use it to find which effect causes a picture glitch: the press where the glitch disappears
 # names the cause. After the last one the next press puts everything back.
-const PROBES := ["floating dust", "depth of field", "edge smoothing (MSAA)", "reflections", "ambient occlusion", "glow and bloom",
-		"headlamp shadows", "soft sun shadows", "4 shadow slices", "fireflies", "FSR scaling mode"]
+const PROBES := ["floating dust", "depth of field", "edge smoothing (FXAA)", "reflections", "ambient occlusion", "glow and bloom",
+		"headlamp shadows", "soft directional shadows", "4 shadow slices", "fireflies", "FSR scaling mode"]
 var probe_step := 0
 
 func probe() -> void:
@@ -86,13 +86,19 @@ func probe() -> void:
 				if motes != null:
 					motes.visible = false
 			1: attributes.dof_blur_far_enabled = false
-			2: vp.msaa_3d = Viewport.MSAA_DISABLED
+			2:
+				vp.msaa_3d = Viewport.MSAA_DISABLED
+				vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 			3: m.atmos.env.ssr_enabled = false
 			4: m.atmos.env.ssao_enabled = false
 			5: m.atmos.env.glow_enabled = false
 			6: m.atmos.headlamp.shadow_enabled = false
-			7: m.atmos.sun.light_angular_distance = 0.0
-			8: m.atmos.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			7:
+				m.atmos.sun.light_angular_distance = 0.0
+				m.atmos.moon.light_angular_distance = 0.0
+			8:
+				m.atmos.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				m.atmos.moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 			9:
 				for c in Registry.of("creatures"):
 					if c is Firefly:
@@ -115,8 +121,8 @@ func apply() -> void:
 	var q := quality
 
 	# Smooth edges and no banding in the sky gradient.
-	vp.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_DISABLED, Viewport.MSAA_4X][q]
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 1 else Viewport.SCREEN_SPACE_AA_DISABLED   # a cheap smoothing pass for Medium
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q >= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
 	vp.use_debanding = true
 
 	# Drawing fewer pixels is the biggest single saving when the graphics card is the slow part. The picture is drawn
@@ -135,6 +141,15 @@ func apply() -> void:
 	sun.directional_shadow_blend_splits = q > 1   # blending the shadow slices costs extra on every pixel, so only High
 	sun.directional_shadow_fade_start = 0.85
 	sun.light_angular_distance = 0.0 if q < 2 else 0.5   # the sun is a disc, not a point, so shadow edges soften with distance
+
+	var moon := m.atmos.moon
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q < 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	moon.directional_shadow_split_1 = 0.06
+	moon.directional_shadow_split_2 = 0.2
+	moon.directional_shadow_split_3 = 0.5
+	moon.directional_shadow_blend_splits = q > 1
+	moon.directional_shadow_fade_start = 0.85
+	moon.light_angular_distance = 0.0 if q == 0 else 0.7
 
 	# Your headlamp's shadows redraw the scene several extra times a frame, so only the top level has them.
 	if m.atmos.headlamp != null:

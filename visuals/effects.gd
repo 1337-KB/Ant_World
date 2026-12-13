@@ -18,6 +18,29 @@ static var mats := {}
 
 static var wisp_shader: Shader
 static var wisp_noise: NoiseTexture2D
+static var acid_steam_shader: Shader
+
+const ACID_STEAM_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
+uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
+varying float seed;
+void vertex() {
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
+	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0), vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0), vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+	seed = fract(float(INSTANCE_ID) * 0.6180339);
+}
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float edge = 1.0 - smoothstep(0.15, 1.0, length(p));
+	vec2 uv = UV * 0.65 + vec2(seed * 7.3, seed * 3.1);
+	float broad = texture(noise_tex, uv + vec2(TIME * 0.05, TIME * -0.12)).r;
+	float curl = texture(noise_tex, uv * 2.8 + vec2(TIME * -0.08, TIME * -0.18)).r;
+	float density = smoothstep(0.2, 0.72, broad * 0.7 + curl * 0.3);
+	ALBEDO = COLOR.rgb * mix(0.85, 1.12, curl);
+	ALPHA = edge * density * COLOR.a;
+}
+"""
 
 const WISP_SHADER := """
 shader_type spatial;
@@ -150,10 +173,12 @@ static func make(amount: int, life: float, size: float, additive: bool, colors: 
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return p
 
-# Puts a finished one-shot emitter in the world and removes it when it has run its course.
+# Puts a finished one-shot emitter in the world and removes it when it has run its course. It plays out even where its
+# region has gone to sleep (you walked off), instead of hanging frozen in the air until you come back.
 static func fire_once(parent: Node, pos: Vector3, p: CPUParticles3D, linger: float) -> void:
 	p.one_shot = true
 	p.emitting = false
+	p.process_mode = Node.PROCESS_MODE_PAUSABLE
 	parent.add_child(p)
 	p.global_position = pos
 	p.emitting = true   # only once it is in place, or the burst can fire at the world's origin
@@ -348,6 +373,211 @@ static func poison_splash(parent: Node, pos: Vector3) -> void:
 	v.damping_max = 2.5
 	v.gravity = Vector3(0, 0.2, 0)
 	fire_once(parent, pos + Vector3(0, 0.4, 0), v, 1.6)
+
+# A drop striking a pool: a hollow crown rises, falls outward into ripples, and rebounds in the middle.
+static func acid_bomb_splash(parent: Node, pos: Vector3, radius: float) -> void:
+	poison_splash(parent, pos)   # keep the airborne drops and lingering green vapour
+	acid_bomb_heat(parent, pos, radius)
+	var splash := Node3D.new()
+	splash.name = "AcidSplash"
+	splash.process_mode = Node.PROCESS_MODE_PAUSABLE
+	parent.add_child(splash)
+	splash.global_position = pos + Vector3(0, 0.06, 0)
+	var liquid := StandardMaterial3D.new()
+	liquid.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	liquid.albedo_color = Color(0.52, 0.73, 0.19, 0.82)
+	liquid.roughness = 0.1
+	liquid.metallic_specular = 0.8
+	liquid.emission_enabled = true
+	liquid.emission = Color(0.3, 1.0, 0.035)
+	liquid.emission_energy_multiplier = 0.45
+	liquid.clearcoat_enabled = true
+	liquid.clearcoat = 0.8
+	liquid.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mesh := ImmediateMesh.new()
+	animate_acid_crown(0.0, mesh, radius)
+	var crown := MeshInstance3D.new()
+	crown.mesh = mesh
+	crown.material_override = liquid
+	crown.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	crown.rotation.y = randf() * TAU
+	splash.add_child(crown)
+	var rise := splash.create_tween()
+	rise.tween_method(animate_acid_crown.bind(mesh, radius), 0.0, 1.0, 0.65)
+	var fade := splash.create_tween()
+	fade.tween_interval(0.4)
+	fade.tween_property(liquid, "albedo_color:a", 0.0, 0.28)
+	var droplets := CPUParticles3D.new()
+	droplets.amount = 24
+	droplets.lifetime = 0.85
+	droplets.mesh = LiquidStream.drop_mesh(Color.WHITE, 0.075, 1.4)
+	droplets.particle_flag_align_y = true
+	droplets.color_ramp = ramp([Color(0.6, 0.82, 0.24, 0.9), Color(0.6, 0.82, 0.24, 0.65), Color(0.6, 0.82, 0.24, 0.0)])
+	droplets.emission_shape = CPUParticles3D.EMISSION_SHAPE_DIRECTED_POINTS
+	var points := PackedVector3Array()
+	var normals := PackedVector3Array()
+	for i in 12:
+		var angle := TAU * float(i) / 12.0 + crown.rotation.y
+		var outward := Vector3(cos(angle), 0, sin(angle))
+		points.append(outward * radius * 0.27 + Vector3.UP * 1.2)
+		normals.append((outward + Vector3.UP * 0.9).normalized())
+	droplets.emission_points = points
+	droplets.emission_normals = normals
+	droplets.direction = Vector3.UP
+	droplets.spread = 12.0
+	droplets.explosiveness = 1.0
+	droplets.initial_velocity_min = 2.2
+	droplets.initial_velocity_max = 4.0
+	droplets.gravity = Vector3(0, -11, 0)
+	droplets.emitting = false
+	splash.add_child(droplets)
+	var shed := splash.create_tween()
+	shed.tween_interval(0.17)
+	shed.tween_callback(func():
+		droplets.one_shot = true
+		droplets.emitting = true)
+	# The rebound jet follows the crown, rather than swelling into an explosion sphere.
+	var jet := MeshInstance3D.new()
+	var column := ImmediateMesh.new()
+	var profile := PackedFloat32Array([0.38, 0.29, 0.21, 0.15, 0.11, 0.09, 0.12, 0.1, 0.0])
+	for band in 8:
+		column.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in 33:
+			var angle := TAU * float(i) / 32.0
+			for row in [band, band + 1]:
+				var y := float(row) / 8.0
+				var slope := (profile[maxi(0, row - 1)] - profile[mini(8, row + 1)]) * 4.0
+				column.surface_set_normal(Vector3(cos(angle), slope, sin(angle)).normalized())
+				column.surface_add_vertex(Vector3(cos(angle) * profile[row] + sin(y * PI) * 0.06, y, sin(angle) * profile[row]))
+		column.surface_end()
+	jet.mesh = column
+	jet.material_override = liquid.duplicate()
+	jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var jet_root := Node3D.new()
+	splash.add_child(jet_root)
+	jet_root.add_child(jet)
+	jet_root.scale = Vector3(0.5, 0.01, 0.5)
+	var bead := MeshInstance3D.new()
+	var drop := SphereMesh.new()
+	drop.radius = 0.14
+	drop.height = 0.32
+	bead.mesh = drop
+	bead.material_override = jet.material_override
+	bead.visible = false
+	splash.add_child(bead)
+	var separation := splash.create_tween()
+	separation.tween_interval(0.36)
+	separation.tween_callback(bead.show)
+	separation.tween_method(func(t: float):
+		bead.position = Vector3(t * 0.35, 1.55 + 2.6 * t - 5.5 * t * t, 0)
+		bead.scale = Vector3(1.0, 1.0 + absf(2.6 - 11.0 * t) * 0.07, 1.0),
+		0.0, 0.65, 0.65)
+	separation.tween_callback(bead.hide)
+	var rebound := splash.create_tween()
+	rebound.tween_interval(0.22)
+	rebound.tween_property(jet_root, "scale", Vector3(0.8, 1.55, 0.8), 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	rebound.tween_property(jet_root, "scale", Vector3(1.3, 0.01, 1.3), 0.28).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	rebound.tween_callback(jet_root.hide)
+	for i in 3:
+		var ripple := MeshInstance3D.new()
+		var ring := TorusMesh.new()
+		ring.inner_radius = 0.99
+		ring.outer_radius = 1.01
+		ring.rings = 64
+		ring.ring_segments = 8
+		ripple.mesh = ring
+		var ripple_mat := liquid.duplicate() as StandardMaterial3D
+		ripple_mat.albedo_color = Color(0.68, 0.83, 0.36, 0.4 - float(i) * 0.08)
+		ripple_mat.emission_energy_multiplier = 0.15
+		ripple.material_override = ripple_mat
+		ripple.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ripple.position.y = float(i) * 0.012
+		ripple.scale = Vector3(0.3, 0.5, 0.3)
+		ripple.visible = false
+		splash.add_child(ripple)
+		var rings := splash.create_tween()
+		rings.tween_interval(0.06 + float(i) * 0.16)
+		rings.tween_callback(ripple.show)
+		var reach := radius * (1.0 - float(i) * 0.09)
+		rings.tween_property(ripple, "scale", Vector3(reach, 0.35, reach), 0.85).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		rings.parallel().tween_property(ripple_mat, "albedo_color:a", 0.0, 0.85)
+	parent.get_tree().create_timer(1.4).timeout.connect(splash.queue_free)
+
+static func animate_acid_crown(phase: float, mesh: ImmediateMesh, radius: float) -> void:
+	mesh.clear_surfaces()
+	var expansion := 1.0 - pow(1.0 - phase, 2.0)
+	var base := 0.2 + radius * 0.37 * expansion
+	var lift := sin(PI * pow(phase, 0.7)) * 1.35
+	for band in 8:
+		mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in 193:
+			var angle := TAU * float(i) / 192.0
+			var fingers := pow(0.5 + 0.5 * sin(angle * 12.0 + sin(angle * 3.0) * 0.5), 2.0)
+			var uneven := 1.0 + sin(angle * 5.0 + phase * 4.0) * 0.08
+			for row in [band, band + 1]:
+				var t := float(row) / 8.0
+				var flare := radius * (0.08 + phase * 0.16)
+				var radial := base + flare * t * t
+				var height := lift * (sin(t * PI * 0.6) + fingers * 0.32 * pow(t, 4.0)) * uneven
+				# The rim turns outward and falls before the foot of the sheet settles.
+				height -= phase * phase * 0.65 * pow(t, 5.0)
+				var dr := maxf(0.01, 2.0 * flare * t)
+				var dh := lift * (PI * 0.6 * cos(t * PI * 0.6) + fingers * 1.28 * pow(t, 3.0)) * uneven - phase * phase * 3.25 * pow(t, 4.0)
+				mesh.surface_set_normal(Vector3(cos(angle) * dh, -dr, sin(angle) * dh).normalized())
+				mesh.surface_add_vertex(Vector3(cos(angle) * radial, maxf(0.015, height), sin(angle) * radial))
+		mesh.surface_end()
+
+static func acid_bomb_heat(parent: Node, pos: Vector3, radius: float) -> void:
+	var light := OmniLight3D.new()
+	light.name = "AcidBlastLight"
+	light.light_color = Color(0.45, 1.0, 0.08)
+	light.light_energy = 2.2
+	light.omni_range = radius * 1.4
+	light.shadow_enabled = false
+	parent.add_child(light)
+	light.global_position = pos + Vector3.UP
+	var cooling := light.create_tween()
+	cooling.tween_property(light, "light_energy", 0.4, 0.3)
+	cooling.tween_property(light, "light_energy", 0.0, 1.4)
+	cooling.tween_callback(light.queue_free)
+	# A soft additive halo remains visible even when the player's graphics preset disables bloom.
+	var halo := make(3, 0.5, radius * 0.85, true,
+		[Color(0.35, 1.0, 0.03, 0.16), Color(0.25, 0.85, 0.02, 0.06), Color(0.2, 0.7, 0.0, 0.0)],
+		[0.35, 1.0, 1.25])
+	halo.name = "AcidBlastGlow"
+	halo.explosiveness = 1.0
+	halo.initial_velocity_min = 0.0
+	halo.initial_velocity_max = 0.2
+	halo.gravity = Vector3.ZERO
+	fire_once(parent, pos + Vector3(0, 0.45, 0), halo, 0.9)
+	# Unlike ground dust, hot steam must stay readable without a depth texture or nearby geometry.
+	if acid_steam_shader == null:
+		acid_steam_shader = Shader.new()
+		acid_steam_shader.code = ACID_STEAM_SHADER
+	if wisp_noise == null:
+		wisp_material(Color.WHITE)
+	var steam_material := ShaderMaterial.new()
+	steam_material.shader = acid_steam_shader
+	steam_material.set_shader_parameter("noise_tex", wisp_noise)
+	var steam := make(22, 2.2, 1.8, false,
+		[Color(0.55, 0.95, 0.25, 0.0), Color(0.7, 0.95, 0.5, 0.36),
+		Color(0.82, 0.94, 0.72, 0.22), Color(0.87, 0.96, 0.82, 0.0)],
+		[0.3, 0.8, 1.2, 1.6])
+	steam.name = "AcidHotSteam"
+	(steam.mesh as QuadMesh).material = steam_material
+	steam.explosiveness = 0.6
+	steam.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	steam.emission_sphere_radius = radius * 0.2
+	steam.direction = Vector3.UP
+	steam.spread = 22.0
+	steam.initial_velocity_min = 0.9
+	steam.initial_velocity_max = 1.8
+	steam.gravity = Vector3(0, 0.4, 0)
+	steam.damping_min = 0.3
+	steam.damping_max = 0.65
+	steam.angle_min = -180.0
+	steam.angle_max = 180.0
+	fire_once(parent, pos + Vector3(0, 0.55, 0), steam, 4.0)
 
 # Water hitting something: a crown of drops flung up and out.
 static func water_splash(parent: Node, pos: Vector3) -> void:

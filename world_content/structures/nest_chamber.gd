@@ -1,10 +1,12 @@
 class_name NestChamber
 extends RefCounted
 
+const MeshCollision := preload("res://world_content/structures/static_mesh_collision.gd")
+
 # The nest chamber: a bed to sleep in. A low dome of chewed soil pellets with an arched doorway, and a
 # floor of dry grass laid round in a ring. Press E beside it at night to sleep (see sleeping.gd).
 # The model is one mesh with its colours in the vertices, built once and shared by every chamber.
-# Its collision is a ring of wall pieces and a roof, with the doorway left open, so you can walk in.
+# Its collision follows the dome and doorway, so you can walk inside and climb its curved roof.
 # The doorway faces the chamber's +z.
 
 const R := 1.35          # outer radius of the dome
@@ -14,6 +16,7 @@ const DOOR_TOP := 0.5    # how far up the dome (0 to 1) the doorway reaches
 const SLEEP_SPOT := Vector3(0.0, 0.12, -0.25)   # where you lie, from the floor's middle
 
 static var mesh: ArrayMesh
+static var collision_mesh: ArrayMesh
 static var mat: StandardMaterial3D
 
 static func h(x: float) -> float:
@@ -25,6 +28,9 @@ static func build_model(p: Node3D, size: Vector3) -> void:
 		var b := Flora.Builder.new()
 		build(b)
 		mesh = b.build()
+		var shell := Flora.Builder.new()
+		build(shell, true)
+		collision_mesh = shell.build()
 		mat = StandardMaterial3D.new()
 		mat.vertex_color_use_as_albedo = true
 		mat.vertex_color_is_srgb = true
@@ -36,27 +42,9 @@ static func build_model(p: Node3D, size: Vector3) -> void:
 	mi.material_override = mat
 	mi.position.y = floor_y
 	p.add_child(mi)
-	# Collision: wall pieces round the ring (none across the doorway) and a roof over the middle.
-	var pieces := 12
-	for i in pieces:
-		var a := (float(i) + 0.5) * TAU / float(pieces)
-		if absf(angle_difference(a, 0.0)) < DOOR + 0.15:
-			continue
-		var cs := CollisionShape3D.new()
-		var bs := BoxShape3D.new()
-		bs.size = Vector3(TAU * R / float(pieces) + 0.1, 0.95, 0.3)
-		cs.shape = bs
-		cs.position = Vector3(sin(a) * (R - 0.12), floor_y + 0.47, cos(a) * (R - 0.12))
-		cs.rotation.y = a
-		p.add_child(cs)
-	var roof := CollisionShape3D.new()
-	var rb := BoxShape3D.new()
-	rb.size = Vector3(R * 1.5, 0.3, R * 1.5)
-	roof.shape = rb
-	roof.position.y = floor_y + H - 0.15
-	p.add_child(roof)
+	MeshCollision.add(p, collision_mesh, mi.transform)
 
-static func build(b: Flora.Builder) -> void:
+static func build(b: Flora.Builder, shell_only: bool = false) -> void:
 	var soil := Color(0.36, 0.24, 0.12)
 	# The dome wall of soil pellets: lumpy, each pellet its own shade. u runs up from the foot to the top,
 	# a round from one side of the doorway to the other.
@@ -95,6 +83,9 @@ static func build(b: Flora.Builder) -> void:
 		var s := 0.065 + 0.025 * h(float(k) * 3.7)
 		FloraModels.blob(b, p + Vector3(0, 0.02, 0), Vector3(s * 1.2, s, s * 1.1), soil.darkened(0.04 + 0.12 * h(float(k))), 10, 5,
 			Basis(Vector3.UP, h(float(k) * 5.1) * TAU))
+	# Loose pellets and bedding must not snag the ant at the doorway.
+	if shell_only:
+		return
 	# Pellets scattered round the foot, as if just carried out.
 	for k in 12:
 		var a := DOOR * 1.6 + float(k) * 0.5

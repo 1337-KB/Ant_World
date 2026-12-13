@@ -26,10 +26,10 @@ const BIOME_TINT := [Color(1, 1, 1), Color(1.1, 1.0, 0.82), Color(0.96, 0.96, 1.
 const ROCK_TINT := [Color(1, 1, 1), Color(1.5, 1.2, 0.8), Color(0.7, 0.72, 0.82), Color(0.9, 1.0, 1.15), Color(0.8, 1.0, 0.8), Color(1.3, 0.95, 0.75), Color(0.92, 1.0, 0.88)]
 const BIOME_RESOURCES := [                             # what the resource sites in each biome hold
 	["sugar", "pebble", "fiber", "resin"],
-	["pebble", "resin", "resin", "sugar"],
+	["pebble", "resin", "resin", "pebble"],
 	["pebble", "pebble", "pebble", "sugar"],
 	["sugar", "sugar", "pebble", "fiber"],
-	["fiber", "fiber", "sugar", "sugar"],   # swamp: reeds and nectar, no resin
+	["fiber"],   # swamp: reeds, no natural sugar or resin
 	["sugar", "sugar", "fiber", "pebble"],
 	["sugar", "fiber", "fiber", "pebble"],
 ]
@@ -64,15 +64,16 @@ const BOSS_HOMES := {                 # the only biome(s) each boss spawns in
 	"spider": [FOREST],               # Broodmother Spider: the forest
 	"beetle": [HIGHLANDS],            # Ironback Beetle: the rocky highlands
 	"centipede": [SWAMP],             # Elder Centipede: the swamp
+	"mantis": [SAVANNA],              # Orchid Empress: the savanna
 }
 const BOSS_SPACING := 3     # no two bosses within this many regions (about 100 units)
 const REGION_BUDGET_MS := 4.5   # time per frame spent building region content (trees, grass, flora): the slowest part to catch up
 const ROYAL_WALL := 6.0          # how thick the undiggable walls around a living queen's cell are
 const MOUND_CELL := 320         # the world is split into squares this big; each may hold a termite mound
-const MOUND_CHANCE := [0.35, 0.4, 0.15, 0.0, 0.25, 0.9, 0.35]   # per biome: forest, desert, highlands, tundra, swamp, savanna
+const MOUND_CHANCE := [0.35, 0.4, 0.15, 0.0, 0.0, 0.9, 0.35]   # per biome: forest, desert, highlands, tundra, swamp, savanna, plains
 const GREAT_CELL := Vector2i(8, -6)   # the square holding the Great Mound, about 3,300 units from the start
 const MOUND_START_CLEAR := 150.0    # no mounds this close to the start, and rarer out to 700
-const EVICT_COLS := 22.0         # terrain farther than this many columns (16 units each) away is forgotten, unless you dug it
+const EVICT_COLS := 22.0         # unload terrain farther than this many columns (16 units each); page edits to disk first
 const GRASS_MIN_HEIGHT := 0.8
 const GRASS_MAX_HEIGHT := 2.0
 const PEBBLE_SOLID_MIN := 0.5   # pebbles at least this big are solid; smaller ones you walk over
@@ -131,17 +132,15 @@ const LAKE_BED_TRIES := 22              # stones, branches, litter, shells and s
 const PICKUP_RESPAWN_SECONDS := 90.0   # how long a spot takes to grow its resource back
 const PIECE_ORDER := ["pebble_wall", "fiber_floor", "pillar"]
 
-# Grass blades sway in the wind. The color varies per blade and brightens toward the tip.
+# Grass blades stand still (there is no wind in the grass) and lean away as you walk through them. The color varies
+# per blade and brightens toward the tip.
 const GRASS_SHADER = """
 shader_type spatial;
 render_mode cull_disabled;
 
-// Grass in the wind. A gust rolls across the field as a slow wave, each blade sways a little out of
-// step with its neighbours, and blades near you lean away as you pass through them.
+// Grass blades that stand still, each a little different from its neighbours, and lean away from you as you pass
+// through them.
 global uniform vec3 ant_pos;
-uniform float sway_strength = 0.35;
-uniform float sway_speed = 1.4;
-uniform vec2 wind_dir = vec2(0.8, 0.6);
 uniform float fade_start = 50.0;
 uniform float fade_end = 78.0;
 varying float tip;
@@ -163,24 +162,15 @@ void vertex() {
 	rnd = hash21(origin.xz * 0.7);
 	VERTEX.x *= mix(0.65, 1.35, hash21(origin.xz * 1.9 + 3.0));   // some blades are slimmer than others
 
-	// A gust: a wave about 70 units long that rolls downwind, so the field ripples.
-	float gust = sin(dot(origin.xz, wind_dir) * 0.09 - TIME * 0.9) * 0.5 + 0.5;
-	gust = gust * gust;
-	float wind = sway_strength * (0.4 + 0.9 * gust);
-	// Each blade sways on its own beat, with a quicker flutter on top.
-	float phase = TIME * sway_speed + origin.x * 0.6 + origin.z * 0.45;
-	float flutter = sin(TIME * 3.1 + rnd * 6.2832 + origin.x * 1.7) * 0.25;
-	float bend = (sin(phase) * 0.6 + 0.5 + flutter) * wind * tip * tip;
-	vec3 push_world = vec3(wind_dir.x, 0.0, wind_dir.y) * bend;
-
 	// You push blades aside as you walk through them (not when you are well above them, up a tree).
+	vec3 push_world = vec3(0.0);
 	vec2 away = origin.xz - ant_pos.xz;
 	float d = length(away);
 	float touch = (1.0 - smoothstep(0.6, 3.2, d)) * (1.0 - smoothstep(1.5, 4.0, ant_pos.y - origin.y));
 	if (d > 0.01) {
 		push_world += vec3(away.x, 0.0, away.y) / d * touch * 0.9 * tip * tip;
 	}
-	float droop = (abs(bend) + touch * 0.5 * tip * tip) * 0.3;
+	float droop = touch * 0.5 * tip * tip * 0.3;
 
 	// Turn the world-space push into the blade's own space, because each blade is rotated and stretched.
 	mat3 M = mat3(MODEL_MATRIX);
@@ -247,7 +237,7 @@ var upgrades: Upgrades     # carrying capacity earned by colony tasks: see upgra
 var settling: Settling     # shallow dig holes fill back in after a while: see settling.gd
 var speed_feel: SpeedFeel   # makes speed feel fast: wider view, footstep bob, dust, wind: see speed_feel.gd
 var mould: Molding         # moulding sculptures out of wet mud (Shift+B): see molding.gd
-var paint: Painting        # dyeing the ground, tunnels and sculptures, and stencilled signs (Shift+P): see painting.gd
+var paint: Painting        # dyeing the ground, tunnels and sculptures, and stencilled signs (the Alt wheel's paint tab): see painting.gd
 var dig := Digging.new()   # digging, filling, smoothing: see digging.gd
 var planting: Planting   # seeds and planting (Shift+G): see planting.gd
 var cover := GroundCover.new()   # ground you burnt or cleared, and bushes you burnt: see ground_cover.gd
@@ -456,6 +446,7 @@ func _ready() -> void:
 	ant.position = storage_pos + Vector3(-6, 15, 0)
 	ant.deposit_requested.connect(_on_deposit)
 	ant.water_surface = water.water_surface_at
+	ant.movement_ready = player_movement_ready
 
 	debug.setup(self)
 	debug.print_nearest_mounds()
@@ -465,6 +456,7 @@ func _ready() -> void:
 		save.restore_ant()
 		save.restore_map()
 	Trees.warm(["oak", "spruce"])   # the forest trees, built now so they do not cause hitches later
+	CreatureKinds.warm(self)        # every spider and dragonfly species, so meeting a new one never stalls
 	stream.preload_world(ant.global_position if save.has_save else Vector3(2, SURFACE_BASE, 8))   # build the ground around you before the game opens
 
 	crafting = Crafting.new()
@@ -477,7 +469,8 @@ func _ready() -> void:
 	crafting.crafted.connect(func(type: String):
 		if type == "umbrella":
 			umbrella.made())
-	crafting.arc.paint = paint   # while painting, the hotbar wheel picks dye colours (hotbar_arc.gd)
+	crafting.arc.paint = paint   # the wheel's paint tab picks dye colours and takes out the dye (hotbar_arc.gd)
+	crafting.arc.game = self
 	crafting.took_up.connect(func(t: String):
 		if t == "umbrella":
 			show_message("Leaf umbrella open. Rain can't hurt you.")
@@ -548,6 +541,7 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 	ft.glade_fn = terrain.glade_at
 	ft.density_fn = terrain.stand_density
 	ft.woodland_fn = func(x: float, z: float, b: int) -> String: return Woodlands.name_at(terrain, x, z, b)
+	ft.field_fn = func(x: float, z: float) -> float: return Woodlands.field_angle(terrain, x, z)
 	ft.lake_fn = terrain.far_lake_level
 	ft.mounds_fn = terrain.far_mounds
 	ft.marks_fn = func(cen: Vector2, far: float, near: float) -> Array: return Pigments.far_marks(content, cen, far, near)
@@ -560,6 +554,7 @@ func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebu
 # ---------- Per-frame updates ----------
 
 func _process(delta: float) -> void:
+	var t_main := perf.mark()
 	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open or (settings_menu != null and settings_menu.is_open) or sleeping.asleep
 	abilities.rock_cd -= delta
 	abilities.update_class_menu()
@@ -584,48 +579,58 @@ func _process(delta: float) -> void:
 	pop.process_grey()
 	pop.update_boss(delta)
 	ui.update_map(delta)
+	var t_hud := perf.mark()
 	ui.update_hud(delta)
+	perf.add("hud", t_hud)
 	var t_rq := perf.mark()
 	stream.process_remesh_queue()
 	perf.add("mesh pickup", t_rq)
 	var here2 := Vector2(ant.global_position.x, ant.global_position.z)
+	var t_far := perf.mark()
 	mid_terrain.update(here2)
 	far_terrain.update(here2)
+	perf.add("far terrain", t_far)
 	water.handle_water(delta)
 	water.refresh_water(delta)
+	perf.add("main total", t_main)
 	perf.update(delta)
 
 
-var last_dry_pos := Vector3.INF     # the last place you stood that was not inside a pool or lake that is still being drawn
-var water_msg_cooldown := 0.0
+var movement_msg_cooldown := 0.0
 
 func _physics_process(delta: float) -> void:
 	building.update_ghost()
-	keep_out_of_unbuilt_water(delta)
+	movement_msg_cooldown = maxf(0.0, movement_msg_cooldown - delta)
 
-# A pool or lake is drawn a moment after the ground around it, so for a short while it is an empty hole.
-# Until its water exists you cannot walk into it: you are put back where you last stood, with a short message.
-func keep_out_of_unbuilt_water(delta: float) -> void:
-	water_msg_cooldown = maxf(0.0, water_msg_cooldown - delta)
-	var p3 := ant.global_position
-	var blocked := false
-	for p in terrain.pools_at(p3.x, p3.z):
-		if terrain.pool_dist(p, p3.x, p3.z) >= float(p["radius"]) * 1.25:
-			continue   # far from this pool: skip the (slower) readiness check
+func unbuilt_water_at(pos: Vector3) -> bool:
+	for p in terrain.pools_at(pos.x, pos.z):
+		if terrain.pool_dist(p, pos.x, pos.z) >= float(p["radius"]) * 1.25:
+			continue
+		if pos.y >= float(p.get("level_now", p["level0"])) or pos.y < float(p["floor"]) - 1.0:
+			continue   # dry banks, bridges and tunnels beneath a pool are not unfinished water
 		var ready: bool = p["built"] and (not p.get("lake", false) or water.water_ground_ready(p))
 		if not ready:
-			blocked = true
-			break
-	if not blocked:
-		last_dry_pos = p3
-		return
-	if last_dry_pos == Vector3.INF:
-		return   # loaded straight into the water (a saved game): do not trap you
-	ant.global_position = last_dry_pos
-	ant.velocity = Vector3.ZERO
-	if water_msg_cooldown <= 0.0:
-		show_message("The water is still forming. Wait a moment.")
-		water_msg_cooldown = 3.0
+			return true
+	return false
+
+# Test the whole step before moving, including dashes across a loading edge. Never rewind ordinary movement.
+func player_movement_ready(from: Vector3, to: Vector3) -> bool:
+	stream.movement_wait_reason = ""
+	var steps := maxi(1, ceili(from.distance_to(to) / 0.5))
+	for i in range(1, steps + 1):
+		var point := from.lerp(to, float(i) / float(steps))
+		if not stream.ground_ready(point):
+			return pause_player_movement("terrain", "The ground ahead is still forming. Wait a moment.")
+		if unbuilt_water_at(point) and not unbuilt_water_at(from):
+			return pause_player_movement("water", "The water is still forming. Wait a moment.")
+	return true
+
+func pause_player_movement(reason: String, message: String) -> bool:
+	stream.movement_wait_reason = reason
+	if movement_msg_cooldown <= 0.0:
+		show_message(message)
+		movement_msg_cooldown = 3.0
+	return false
 
 # ---------- Input ----------
 
@@ -742,7 +747,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_MINUS:
 				gfx.cycle()
 			KEY_EQUAL:
-				dig.next_shape()   # round, box, star or moon tunnels
+				dig.next_shape()   # tunnel and chamber shapes
 			KEY_F4:
 				gfx.probe()
 			KEY_BRACKETLEFT:
@@ -760,17 +765,23 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					dig.change_brush(BRUSH_STEP)
 			KEY_Y:
-				abilities.convert_soil_to_rock()
+				abilities.craft_ammo()
 			KEY_QUOTELEFT:
 				targeting.toggle()
 			KEY_I:
 				targeting.cycle()
 			KEY_V:
-				abilities.throw_rock()
+				if event.shift_pressed:
+					abilities.toggle_ammo()
+				else:
+					abilities.throw_ammo()
 			KEY_N:
 				atmos.day_time = fposmod(atmos.day_time + 0.125, 1.0)
 			KEY_M:
-				world_map.visible = not world_map.visible
+				if world_map.visible and event.shift_pressed:
+					world_map.toggle_unexplored_preview()
+				else:
+					world_map.visible = not world_map.visible
 			KEY_L:
 				if pheromone.toggle():
 					show_message("Pheromone trail ON. You are leaving a faint scent mist. Press L to stop.")
@@ -780,12 +791,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				pheromone.clear_trail()
 				show_message("Your trail was wiped away.")
 			KEY_P:
-				if event.shift_pressed:
-					dig.dig_lock = true
-					paint.toggle()   # take out your dye, or put it away
-					return
-				TermiteSoldier.passive = not TermiteSoldier.passive
-				show_message("Termite soldiers are now passive. They will not attack." if TermiteSoldier.passive else "Termite soldiers are hostile again.")
+				if not event.shift_pressed:
+					TermiteSoldier.passive = not TermiteSoldier.passive
+					show_message("Termite soldiers are now passive. They will not attack." if TermiteSoldier.passive else "Termite soldiers are hostile again.")
 			KEY_COMMA:
 				Farm.cycle(self)
 			KEY_Z:
@@ -802,7 +810,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				progression.toggle()
 			KEY_ALT:
 				if not event.echo and not building.build_mode and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-					crafting.arc.open_ring()   # hold Alt: the hotbar ring (hotbar_arc.gd)
+					crafting.arc.open_ring()   # hold Alt: the wheel, with its resources and paint tabs (hotbar_arc.gd)
 			KEY_F5:
 				save.save_now()
 			KEY_F9:

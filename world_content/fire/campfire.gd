@@ -32,6 +32,9 @@ const IGNITE_TIME := 2.2        # seconds for the flames to build back up after 
 var ignite := 1.0               # 0 just relit, 1 burning fully
 var prompt: Label3D
 
+func _notification(what: int) -> void:
+	Registry.track_transform(self, "campfires", what)
+
 # ---------- How it looks ----------
 # Rough fieldstones of mixed sizes, sooted black on the side facing the fire, with moss on the outside;
 # split logs and twigs with ridged bark, stacked in a teepee over two crossed logs, charred toward the

@@ -13,15 +13,17 @@ const NAMES := [
 	"barrel cactus", "saguaro", "desert bloom", "moss", "saxifrage",
 	"fly agaric", "porcini", "parasol", "mushroom cluster", "chanterelle", "glow mushroom",
 	"fern", "clover", "bush", "dry shrub", "dandelion", "leaf litter", "twigs", "acorn", "snow tussock",
-	"hedge bush", "flowering barrel cactus",
+	"hedge bush", "flowering barrel cactus", "desert poppy",
 ]
 const GLOW := 17   # this kind glows in the dark
+const DESERT_MARIGOLD := 9
+const DESERT_POPPY := 29
 
 # How common each kind is in each biome: forest, desert, highlands, tundra, swamp, savanna, plains.
 # The swamp is reeds, moss, ferns and fungus, with hardly any meadow flowers.
 const WEIGHTS := [
 	[3.0, 0.0, 3.0, 0.0, 0.0, 1.5, 4.0],   # daisy
-	[2.0, 0.3, 1.0, 0.0, 0.0, 3.0, 3.0],   # poppy
+	[2.0, 0.0, 1.0, 0.0, 0.0, 3.0, 3.0],   # corn poppy
 	[2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 1.0],   # lupine
 	[2.0, 0.0, 1.0, 0.0, 0.2, 2.0, 4.0],   # buttercup
 	[1.0, 0.0, 0.5, 0.0, 0.2, 2.0, 2.5],   # pink bloom
@@ -49,6 +51,7 @@ const WEIGHTS := [
 	[0.0, 0.0, 1.5, 6.0, 0.0, 0.0, 0.0],   # snow tussock
 	[3.0, 0.0, 1.5, 0.0, 1.5, 0.8, 0.8],   # hedge bush
 	[0.0, 0.8, 0.0, 0.0, 0.0, 0.1, 0.0],   # flowering barrel cactus
+	[0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0],   # desert poppy
 ]
 
 # Patch size: how many grow together, and how far they spread (units).
@@ -59,6 +62,7 @@ const PATCH := [
 	[1, 4, 2.0], [4, 12, 2.2], [1, 3, 2.6], [1, 3, 3.0], [2, 6, 2.2], [3, 9, 2.6], [2, 6, 2.4], [1, 3, 1.6], [3, 8, 2.0],
 	[1, 3, 3.5],
 	[1, 2, 3.0],
+	[2, 5, 2.6],
 ]
 
 static var meshes := {}
@@ -104,6 +108,66 @@ static func make_material(id: int, fade_near: float, fade_far: float) -> Materia
 
 # ---------- Mesh building ----------
 
+# PrimitiveMesh.get_mesh_arrays() builds the shape on the graphics card and reads it back, which stalls for a couple of
+# milliseconds while the game is drawing (a cabin is a few hundred pieces). So each sphere, box and cylinder is read
+# once at a standard size and kept; a piece of any size is that shape stretched to it. The stretch moves the normals
+# exactly as the engine would have made them, since Builder.add turns them by the inverse of the stretch.
+const SHAPE_CACHE_MAX := 1024
+static var shapes := {}
+
+# [arrays, stretch]: the primitive's arrays at a standard size, and the basis that stretches them to its own.
+static func shape_of(prim: PrimitiveMesh) -> Array:
+	var key := []
+	var stretch := Basis.IDENTITY
+	var standard: PrimitiveMesh = null
+	if prim is SphereMesh:
+		var s := prim as SphereMesh
+		if s.radius > 0.0 and s.height > 0.0:
+			var full := 1.0 if s.is_hemisphere else 2.0   # the standard sphere has radius 1
+			key = ["sphere", s.radial_segments, s.rings, s.is_hemisphere, s.flip_faces]
+			stretch = Basis.from_scale(Vector3(s.radius, s.height / full, s.radius))
+			var unit := SphereMesh.new()
+			unit.radius = 1.0
+			unit.height = full
+			unit.radial_segments = s.radial_segments
+			unit.rings = s.rings
+			unit.is_hemisphere = s.is_hemisphere
+			standard = unit
+	elif prim is BoxMesh:
+		var b := prim as BoxMesh
+		if b.size.x > 0.0 and b.size.y > 0.0 and b.size.z > 0.0:
+			key = ["box", b.subdivide_width, b.subdivide_height, b.subdivide_depth, b.flip_faces]
+			stretch = Basis.from_scale(b.size)
+			var unit := BoxMesh.new()
+			unit.subdivide_width = b.subdivide_width
+			unit.subdivide_height = b.subdivide_height
+			unit.subdivide_depth = b.subdivide_depth
+			standard = unit
+	elif prim is CylinderMesh:
+		var c := prim as CylinderMesh
+		var k := maxf(c.top_radius, c.bottom_radius)
+		if k > 0.0 and c.height > 0.0:
+			# Only how much it tapers is kept in the shape; its width and height are the stretch.
+			key = ["cylinder", c.top_radius / k, c.bottom_radius / k, c.radial_segments, c.rings, c.cap_top, c.cap_bottom, c.flip_faces]
+			stretch = Basis.from_scale(Vector3(k, c.height, k))
+			var unit := CylinderMesh.new()
+			unit.top_radius = c.top_radius / k
+			unit.bottom_radius = c.bottom_radius / k
+			unit.height = 1.0
+			unit.radial_segments = c.radial_segments
+			unit.rings = c.rings
+			unit.cap_top = c.cap_top
+			unit.cap_bottom = c.cap_bottom
+			standard = unit
+	if standard == null:
+		return [prim.get_mesh_arrays(), Basis.IDENTITY]
+	if not shapes.has(key):
+		if shapes.size() >= SHAPE_CACHE_MAX:
+			shapes.clear()
+		standard.flip_faces = prim.flip_faces
+		shapes[key] = standard.get_mesh_arrays()
+	return [shapes[key], stretch]
+
 class Builder:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
@@ -117,20 +181,41 @@ class Builder:
 
 	func add(prim: PrimitiveMesh, xf: Transform3D, color: Color) -> void:
 		color = Look.mute(color)   # natural, earthy tones (look.gd)
-		var arrays := prim.get_mesh_arrays()
+		var shape := Flora.shape_of(prim)
+		var arrays: Array = shape[0]
+		xf = Transform3D(xf.basis * (shape[1] as Basis), xf.origin)
 		var v: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 		var n: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
 		var ix: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
 		var base := verts.size()
+		var count := v.size()
+		# Whole arrays at a time: going vertex by vertex here was most of the time it took to build a cabin or a tree.
+		verts.append_array(xf * v)
 		var nb := xf.basis.inverse().transposed()
-		for i in v.size():
-			verts.append(xf * v[i])
-			norms.append((nb * n[i]).normalized())
-			cols.append(color)
-			uvs.append(Vector2.ZERO)
-			uv2s.append(Vector2(0.0, 1.0))   # y = 1 marks a solid part (stem, berry), not a leaf card
-		for i in ix:
-			idx.append(base + i)
+		var s := nb.x.length()
+		var tol := 1e-5 * s * s
+		if absf(nb.y.length_squared() - s * s) < tol and absf(nb.z.length_squared() - s * s) < tol \
+				and absf(nb.x.dot(nb.y)) < tol and absf(nb.x.dot(nb.z)) < tol and absf(nb.y.dot(nb.z)) < tol:
+			norms.append_array(Transform3D(nb * (1.0 / s), Vector3.ZERO) * n)   # only turned (or evenly scaled): still unit length
+		else:
+			var tn := Transform3D(nb, Vector3.ZERO) * n
+			for i in count:
+				tn[i] = tn[i].normalized()
+			norms.append_array(tn)
+		var c := PackedColorArray()
+		c.resize(count)
+		c.fill(color)
+		cols.append_array(c)
+		var u := PackedVector2Array()
+		u.resize(count)
+		uvs.append_array(u)
+		u.fill(Vector2(0.0, 1.0))   # y = 1 marks a solid part (stem, berry), not a leaf card
+		uv2s.append_array(u)
+		if base == 0:
+			idx.append_array(ix)
+		else:
+			for i in ix:
+				idx.append(base + i)
 
 	# A leaf card: a flat square that the shader turns to face the camera. All four corners sit at `centre`;
 	# the corner's picture position (UV) and the card's size (UV2.x) tell the shader where to push it out.
@@ -700,7 +785,7 @@ static func bracket_fungus(b: Builder, pos: Vector3, out: Vector3, size: float, 
 # variant picks a colour (caps) or wood tone.
 
 const LANDMARK_WEIGHTS := [
-	[3.0, 0.0, 2.0, 0.5, 3.0, 1.5, 0.5],   # fallen log
+	[3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # fallen log: forest only
 	[3.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.2],   # hollow stump
 	[1.0, 1.5, 1.0, 1.0, 1.0, 1.5, 1.5],   # bottle cap
 	[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # giant acorn (taken out)
@@ -713,11 +798,15 @@ static func pick_landmark(biome: int, roll: float) -> int:
 	if total <= 0.0:
 		return -1
 	var r := roll * total
+	var last := -1
 	for i in LANDMARK_WEIGHTS.size():
+		if float(LANDMARK_WEIGHTS[i][biome]) <= 0.0:
+			continue
+		last = i
 		r -= float(LANDMARK_WEIGHTS[i][biome])
-		if r <= 0.0 and float(LANDMARK_WEIGHTS[i][biome]) > 0.0:
+		if r <= 0.0:
 			return i
-	return 0
+	return last
 
 static func landmark_material() -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()

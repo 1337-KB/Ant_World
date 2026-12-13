@@ -2,6 +2,7 @@ class_name WoodlandLandmarks
 extends RefCounted
 
 const LogMaker := preload("res://world_content/structures/log_maker.gd")
+const MeshCollision := preload("res://world_content/structures/static_mesh_collision.gd")
 
 # One kind of landmark per forest woodland (woodlands.gd), dotted about every few hundred units, so each
 # forest has something you would only find there:
@@ -55,9 +56,10 @@ static func fairy_ring(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 		var d := R + rng.randf_range(-0.5, 0.5)
 		c.add_flora_instance(buckets, 14 if rng.randf() < 0.7 else 13, x + cos(a) * d, z + sin(a) * d, rng)   # parasols and porcini
 
-# A log lying on the ground (built by log_maker.gd), with a heap of leaves (maple)
-# or moss and ferns (redwood) along its top. It is solid, so you can climb on and walk along it.
+# A climbable fallen log, with scattered maple leaves or ferns round the redwoods.
 static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: RandomNumberGenerator, length: float, radius: float, bark: Color, kind: String) -> void:
+	if not c.forest_log_allowed(x, z):
+		return
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
 	var half := length * 0.5
@@ -72,16 +74,13 @@ static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 			var ang := TAU * float(k) / 9.0
 			var dir := Vector3(0, sin(ang), cos(ang))
 			OakTree.limb(wb, a, a + dir * radius * rng.randf_range(1.6, 2.3) + Vector3(-1.0, 0, 0), radius * 0.35, radius * 0.1, bark.darkened(0.2), 6)
-	# The heap on top.
-	var steps := int(length / 2.2)
-	for i in steps:
-		var t := (float(i) + rng.randf_range(0.0, 0.8)) / float(steps)
-		var p := Vector3(lerpf(-half, half, t), radius * 0.85, rng.randf_range(-radius * 0.5, radius * 0.5))
-		if kind == "maple":
+	if kind == "maple":
+		var steps := int(length / 3.5)
+		for i in steps:
+			var t := (float(i) + rng.randf_range(0.0, 0.8)) / float(steps)
+			var p := Vector3(lerpf(-half, half, t), radius * 0.85, rng.randf_range(-radius * 0.5, radius * 0.5))
 			var pal := [Color(0.5, 0.1, 0.04), Color(0.88, 0.32, 0.06), Color(1.0, 0.7, 0.16)]
-			MoreTrees.raw_card(lb, p, rng.randf_range(1.8, 2.6), MoreTrees.vivid(pal[rng.randi() % 3]), Vector3.UP)
-		else:
-			lb.add_card(p, rng.randf_range(2.4, 3.4), Color(0.12, 0.26, 0.06).lerp(Color(0.26, 0.4, 0.1), rng.randf()), (Vector3.UP + Vector3(0, 0, p.z) * 0.2).normalized())
+			MoreTrees.raw_card(lb, p, radius * rng.randf_range(0.35, 0.65), MoreTrees.vivid(pal[rng.randi() % 3]), Vector3.UP)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
@@ -96,24 +95,20 @@ static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 	log_mi.material_override = LogMaker.material()
 	c.fade_far(log_mi)
 	body.add_child(log_mi)
+	MeshCollision.add(body, log_mi.mesh, log_mi.transform)
 	if kind == "redwood":
 		var wood := MeshInstance3D.new()
 		wood.mesh = wb.build()
 		wood.material_override = OakTree.bark_material()
 		c.fade_far(wood)
 		body.add_child(wood)
-	var leaves := MeshInstance3D.new()
-	leaves.mesh = lb.build()
-	leaves.material_override = FoliageCards.material()
-	c.fade_far(leaves)
-	body.add_child(leaves)
-	var shape := CylinderShape3D.new()
-	shape.radius = radius
-	shape.height = length
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	cs.rotation.z = PI * 0.5
-	body.add_child(cs)
+		MeshCollision.add(body, wood.mesh, wood.transform)
+	if not lb.verts.is_empty():
+		var leaves := MeshInstance3D.new()
+		leaves.mesh = lb.build()
+		leaves.material_override = FoliageCards.material()
+		c.fade_far(leaves)
+		body.add_child(leaves)
 	for k in 3:
 		var off := (body.global_transform.basis * Vector3(lerpf(-half, half, float(k) / 2.0), 0, 0))
 		c.add_obstacle({"pos": Vector3(x + off.x, gy, z + off.z), "radius": radius + half / 3.0})
@@ -146,16 +141,11 @@ static func cones(c: Content, x: float, z: float, rng: RandomNumberGenerator) ->
 		var mi := MeshInstance3D.new()
 		mi.mesh = cone_mesh()
 		mi.scale = Vector3.ONE * length / 5.5
-		mi.position = Vector3(0, -length * 0.5, 0)   # the mesh starts at its base; centre it on the collision capsule
+		mi.position = Vector3(0, -length * 0.5, 0)
 		mi.material_override = cone_mat()
 		c.fade_far(mi)
 		body.add_child(mi)
-		var cs := CollisionShape3D.new()
-		var cap := CapsuleShape3D.new()
-		cap.radius = length * 0.24
-		cap.height = length
-		cs.shape = cap
-		body.add_child(cs)
+		MeshCollision.add(body, mi.mesh, mi.transform)
 		c.add_obstacle({"pos": Vector3(px, c.terrain.ground_height(px, pz), pz), "radius": length * 0.5})
 
 static var cone_cache: ArrayMesh

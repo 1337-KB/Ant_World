@@ -79,7 +79,6 @@ var tube: MeshInstance3D      # the whole body as one smooth tube, bent along th
 var tube_idx := PackedInt32Array()
 var tube_cols := PackedColorArray()
 var tube_uv := PackedVector2Array()
-var tube_skip := 0
 
 const TUBE_RINGS := 96        # rings along the body
 const TUBE_SIDES := 14        # points round each ring
@@ -161,7 +160,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				state = State.CHASE
 			elif bite_cd <= 0.0:
 				bite_cd = BITE_INTERVAL
-				ant.take_damage(BITE_DAMAGE * damage_mult)
+				ant.take_damage(BITE_DAMAGE * damage_mult, global_position)
 
 # ---------- Boss moves ----------
 
@@ -231,9 +230,9 @@ func boss_think(delta: float, to_ant: Vector3, dist: float) -> bool:
 				if absf(along - wave_r) < 1.4:
 					wave_hit = true
 					if off.y < 0.9:
-						ant.take_damage(QUAKE_DAMAGE * damage_mult)
+						ant.take_damage(QUAKE_DAMAGE * damage_mult, global_position)
 					elif off.y < 5.0 and ant.is_on_floor():
-						ant.take_damage(QUAKE_DAMAGE * 0.6 * damage_mult)   # standing on a rock: shaken off
+						ant.take_damage(QUAKE_DAMAGE * 0.6 * damage_mult, global_position)   # standing on a rock: shaken off
 						ant.knock_up(6.0)
 			if wave_r >= QUAKE_MAX:
 				set_wave(0.0, false)
@@ -355,7 +354,7 @@ func slam() -> void:
 	set_ring(target_point, 1.0, false)
 	var off := ant.global_position - target_point
 	if Vector2(off.x, off.z).length() < SLAM_RADIUS and off.y < 2.0:
-		ant.take_damage(SLAM_DAMAGE * damage_mult)
+		ant.take_damage(SLAM_DAMAGE * damage_mult, global_position)
 		ant.knock_up(6.0)
 	state = State.STUN
 	phase_time = 0.0
@@ -366,7 +365,7 @@ func burst() -> void:
 	trail.clear()
 	var off := ant.global_position - target_point
 	if Vector2(off.x, off.z).length() < BURST_RADIUS and off.y < 2.0:
-		ant.take_damage(BURST_DAMAGE * damage_mult)
+		ant.take_damage(BURST_DAMAGE * damage_mult, global_position)
 		ant.knock_up(11.0)
 	state = State.STUN
 	phase_time = 0.0
@@ -458,12 +457,6 @@ static func spline(pts: Array, t: float) -> Vector3:
 func update_tube() -> void:
 	if tube == null or not body_root.visible:
 		return
-	# Far away it need not be redrawn every frame.
-	var cam := get_viewport().get_camera_3d()
-	if cam != null and cam.global_position.distance_to(global_position) > 45.0:
-		tube_skip += 1
-		if tube_skip % 3 != 0:
-			return
 	# The spine: just inside the back of the head, every segment node, then on past the last for the tail.
 	var pts: Array = [head.position + Vector3(0, -0.05, 0.3)]
 	for sd in segs:

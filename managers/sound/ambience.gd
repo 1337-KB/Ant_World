@@ -7,7 +7,7 @@ extends Node
 #   crickets   at night
 #   frogs      near lakes, pools and the river, loudest at dusk and at night
 #   rain       while it rains, heavier in a thunderstorm
-#   wind       in a sandstorm, a thunderstorm, and a little in falling snow
+#   wind       in a sandstorm, a thunderstorm, falling snow, and softly across open desert
 #   thunder    after each lightning bolt (weather.gd), louder and sooner the closer it struck
 #
 # Each layer fades in and out on its own as the time of day, the weather and the place change. Under
@@ -43,6 +43,7 @@ var next_thunder := 0
 var lowpass: AudioEffectLowPassFilter
 var water_near := 0.0             # 0..1: how close the nearest lake, pool or river is
 var water_timer := 0.0
+var desert_wind := 0.0
 
 func setup(main: Main) -> void:
 	m = main
@@ -121,6 +122,13 @@ func _process(delta: float) -> void:
 		water_timer = 0.5
 		var near := m.terrain.near_pool(at.x, at.z, 2.2) or m.terrain.edge_dist(at.x, at.z) < Main.RIVER_WIDTH + 30.0
 		water_near = 1.0 if near else 0.0
+		desert_wind = 0.0
+		if m.atmos.current_biome == Main.DESERT:
+			var woodland := Woodlands.name_at(m.terrain, at.x, at.z, Main.DESERT)
+			if woodland == "Cactus flats":
+				desert_wind = 0.3
+			elif woodland == "Joshua tree desert":
+				desert_wind = 0.1
 	var h := sin(m.atmos.day_time * TAU)
 	var day := smoothstep(-0.12, 0.2, h)
 	var rain: float = m.travel.rain_look.wet
@@ -134,7 +142,7 @@ func _process(delta: float) -> void:
 		"crickets": (1.0 - day) * quiet * (0.15 if b == Main.TUNDRA else 1.0),
 		"frogs": water_near * lerpf(0.35, 1.0, 1.0 - day) * (0.0 if b == Main.DESERT else 1.0),
 		"rain": rain * lerpf(0.75, 1.0, w.storm),
-		"wind": maxf(maxf(w.dust, w.storm * 0.8), w.snow * 0.4),
+		"wind": maxf(maxf(maxf(w.dust, w.storm * 0.8), w.snow * 0.4), desert_wind * minf(m.atmos.openness, m.atmos.rain_open)),
 	}
 	# Under ground or a roof: quieter and duller.
 	var open: float = minf(m.atmos.openness, m.atmos.rain_open)

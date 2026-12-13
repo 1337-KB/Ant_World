@@ -106,8 +106,14 @@ func think(delta: float, _to_ant: Vector3, _dist: float) -> void:
 		return   # still uncurling
 	wander(delta)
 
+func animate_visuals(delta: float) -> void:
+	animate(delta)
+
 func animate(delta: float) -> void:
 	curl = move_toward(curl, 1.0 if curl_t > 0.0 else 0.0, delta * (2.5 if curl_t > 0.0 else 0.6))
+	delta = animation_delta(delta)
+	if delta <= 0.0:
+		return
 	if moving:
 		crawl_phase += delta * 5.0
 	var c := curl * curl * (3.0 - 2.0 * curl)

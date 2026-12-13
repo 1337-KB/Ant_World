@@ -131,6 +131,9 @@ func cast(from: Vector3, to: Vector3) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func _physics_process(delta: float) -> void:
+	delta = sim_delta(delta)
+	if delta <= 0.0:
+		return   # far from you: it moves on a later physics step (creature.gd sim_delta)
 	if shelter_step(delta):
 		return   # gliding down to roost in the grass at dusk, or rising at dawn
 	if not active:
@@ -139,7 +142,7 @@ func _physics_process(delta: float) -> void:
 		# Ridden (creature_rides.gd): it flies where you steer.
 		time += delta
 		fly(ride_dir * ride_speed + Vector3.UP * ride_climb, ACCEL * 2.5, delta, true)
-		animate(delta)
+		animate_visuals(delta)
 		return
 	# Patrolling needs no solid ground (only the height, which is known everywhere), so it keeps
 	# flying even where the ground is not drawn yet. Diving and crashing need it, so those wait.
@@ -189,7 +192,7 @@ func _physics_process(delta: float) -> void:
 			if linger > 0.0:
 				linger -= delta
 				fly(Vector3.ZERO, ACCEL * 2.0, delta, false)   # hovers low, catching its breath
-				animate(delta)
+				animate_visuals(delta)
 				return
 			timer -= delta
 			var off2 := recover_goal - global_position
@@ -199,7 +202,7 @@ func _physics_process(delta: float) -> void:
 		State.CRASHED:
 			crash_fall(delta)
 
-	animate(delta)
+	animate_visuals(delta)
 
 # Hovers and marks where it is about to strike. It aims once, so you can step away.
 func begin_tell() -> void:
@@ -235,7 +238,7 @@ func check_dive_hit() -> void:
 		return
 	if global_position.distance_to(ant.global_position) < DIVE_RADIUS:
 		hit_done = true
-		ant.take_damage(DIVE_DAMAGE * damage_mult)
+		ant.take_damage(DIVE_DAMAGE * damage_mult, global_position)
 		ant.knock_up(4.0)
 
 func end_dive() -> void:
@@ -278,7 +281,7 @@ func go_home(d: Vector3, delta: float) -> void:
 	var goal := d + Vector3(0, 0.5, 0)
 	var off := goal - global_position
 	fly(off.normalized() * PATROL_SPEED * clampf(off.length() / 8.0, 0.3, 1.0), ACCEL * 0.6, delta, true)
-	animate(delta)
+	animate_visuals(delta)
 
 func sink_depth() -> float:
 	return 0.4

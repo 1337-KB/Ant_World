@@ -125,8 +125,7 @@ func turned_on_ant() -> void:
 		timer = WINDUP_TIME * 0.6
 
 func build_model() -> void:
-	# A golden ground beetle (see models/beetle_model.gd). Its shell (the elytra) and head are the
-	# nodes this script lifts, swells, spins and pitches.
+	# The sculpted golden ground beetle keeps movable shell and head pivots for recovery and rolling.
 	body_root = Node3D.new()
 	add_child(body_root)
 	model = BeetleModel.new()
@@ -172,7 +171,7 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 			walk_toward(global_position + charge_dir * 10.0, CHARGE_SPEED * (1.15 if desperate() else 1.0), delta)
 			if not hit_done and dist < HIT_RANGE * size:
 				hit_done = true
-				ant.take_damage(HIT_DAMAGE * damage_mult)
+				ant.take_damage(HIT_DAMAGE * damage_mult, global_position)
 			if not moving:
 				if is_boss:
 					wall_stun()   # ran into something: stunned, and the shell cracks
@@ -210,9 +209,9 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				set_ring(global_position, 1.0, false)
 				var off := ant.global_position - global_position
 				if Vector2(off.x, off.z).length() < SLAM_RADIUS and off.y < 0.9:   # jump over it, or get out
-					ant.take_damage(SLAM_DAMAGE * damage_mult)
+					ant.take_damage(SLAM_DAMAGE * damage_mult, global_position)
 				elif Vector2(off.x, off.z).length() < SLAM_RADIUS and off.y < 5.0 and ant.is_on_floor():
-					ant.take_damage(SLAM_DAMAGE * 0.6 * damage_mult)   # standing on a rock in the ring: shaken off
+					ant.take_damage(SLAM_DAMAGE * 0.6 * damage_mult, global_position)   # standing on a rock in the ring: shaken off
 					ant.knock_up(6.0)
 				state = State.RECOVER
 				timer = boss_rest() if is_boss else RECOVER_TIME
@@ -353,7 +352,7 @@ func roll_think(delta: float, to_ant: Vector3, dist: float) -> void:
 			walk_toward(global_position + roll_dir * 10.0, ROLL_SPEED, delta)
 			if roll_hit_cd <= 0.0 and dist < HIT_RANGE * size * 1.2:
 				roll_hit_cd = ROLL_HIT_GAP
-				ant.take_damage(ROLL_DAMAGE * damage_mult)
+				ant.take_damage(ROLL_DAMAGE * damage_mult, global_position)
 			if moving:
 				roll_blocked = 0.0
 			else:

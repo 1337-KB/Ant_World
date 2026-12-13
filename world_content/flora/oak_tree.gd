@@ -211,6 +211,7 @@ static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float
 	b.uvs.append(Vector2.ZERO)
 	b.uv2s.append(Vector2(0.0, 1.0))
 	# Faces, wound so they point outward.
+	var first_index := b.idx.size()
 	var rows := rings + cap_rings
 	var p0: Vector3 = b.verts[first]
 	var geo := (b.verts[first + segs] - p0).cross(b.verts[first + 1] - p0)
@@ -237,11 +238,26 @@ static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float
 	b.axis_ranges.append([first, b.verts.size() - first, dn])
 	# Limbs thicker than shape_min_r are solid, so the ant can stand and walk on them. Only the thinnest twigs are not, to keep physics cheap.
 	if shape_on and b == shape_wood and maxf(r0, r1) >= shape_min_r:
-		var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
-		var sh := CylinderShape3D.new()
-		sh.radius = maxf((r0 + r1) * 0.5 * 1.05, 0.3)   # thin branches get a slightly fatter collider so you cannot slip through
-		sh.height = len
-		shape_list.append([sh, Transform3D(Basis(q), (a + to) * 0.5)])
+		if minf(a.y, to.y) < thick:
+			# A convex hull bridges root hollows; ground-level wood needs its actual bark surface.
+			var faces := PackedVector3Array()
+			faces.resize(b.idx.size() - first_index)
+			for i in faces.size():
+				faces[i] = b.verts[b.idx[first_index + i]]
+			var sh := ConcavePolygonShape3D.new()
+			sh.backface_collision = true
+			sh.set_faces(faces)
+			shape_list.append([sh, Transform3D.IDENTITY])
+		elif thick >= 0.7:
+			var sh := ConvexPolygonShape3D.new()
+			sh.points = b.verts.slice(first)
+			shape_list.append([sh, Transform3D.IDENTITY])
+		else:
+			var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)
+			var sh := CylinderShape3D.new()
+			sh.radius = maxf((r0 + r1) * 0.5 * 1.05, 0.3)   # thin branches get a slightly fatter collider so you cannot slip through
+			sh.height = len
+			shape_list.append([sh, Transform3D(Basis(q), (a + to) * 0.5)])
 
 # A small bunch of leaf lumps around `p`. The outer shell of the crown catches the light and is
 # yellow-green; the inside is dark, as in a real oak seen against the sky.
