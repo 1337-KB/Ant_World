@@ -15,6 +15,7 @@ const LIFT := 0.1
 const FULL_SPEED := 2.0       # at this speed and above, the steps are full length
 
 var head: Node3D
+var crouch := 0.0             # how far the body is lowered between its feet, in the sculpt's units
 var hind_femurs: Array[Node3D] = []
 var hind_tibiae: Array[Node3D] = []
 
@@ -28,4 +29,10 @@ func build(parent: Node3D) -> void:
 
 # Steps the walking legs along at `speed` (world units a second); they settle back to where they stand when it stops.
 func walk(speed: float, delta: float, moving: bool) -> void:
-	step_legs(speed, delta, moving, STRIDE, DUTY, LIFT, FULL_SPEED)
+	step_legs(speed, delta, moving, STRIDE, DUTY, LIFT, FULL_SPEED, crouch)
+
+# Lowers the body between the walking legs (crouch > 0), their feet staying where they are: the dip before a hop and the
+# squash as it lands.
+func set_crouch(amount: float) -> void:
+	crouch = amount
+	body.position.y = -amount * world

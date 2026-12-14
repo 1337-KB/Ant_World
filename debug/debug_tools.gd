@@ -41,6 +41,16 @@ func build_spots() -> void:
 	var rv: Rival = m.rival
 	var door_xz := Vector2(cos(rv.door), sin(rv.door)) * (RedNest.R + 10.0)
 	spots.append({"name": "Red ant nest", "xz": Vector2(rv.site.x, rv.site.z) + door_xz})
+	var cap: Rival = m.dominion.capital
+	if cap != null:
+		var cap_door := Vector2(cos(cap.door), sin(cap.door)) * (RedNest.R + 10.0)
+		spots.append({"name": "Rufa capital", "xz": Vector2(cap.site.x, cap.site.z) + cap_door})
+	# Every other biome's ant colony (ant_colonies.gd): its capital.
+	for d: Dominion in m.ant_colonies.list:
+		if d == m.dominion or d.capital == null:
+			continue
+		var dc := d.capital
+		spots.append({"name": "%s capital" % d.short(), "xz": Vector2(dc.site.x, dc.site.z) + Vector2(cos(dc.door), sin(dc.door)) * (RedNest.R + 10.0)})
 	# The nearest spot of every biome, found by scanning outward from the start. The Output panel
 	# also prints how much of the scanned world each biome covers.
 	var nearest := {}

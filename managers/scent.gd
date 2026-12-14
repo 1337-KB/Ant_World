@@ -18,6 +18,8 @@ extends Node
 #   gold     a biome relic
 #   red      danger: creatures that are not friendly
 #   violet   home: your queen
+# At a termite mound two more follow the tunnels instead of a straight line (mound_raid.gd), so you can
+# walk them: amber to the queen, and cream to the nearest nursery that is not spoiled yet.
 
 const RANGE := 80.0
 const DURATION := 8.0
@@ -30,6 +32,7 @@ const WIDTH_START := 0.3     # half-width at the source...
 const WIDTH_END := 0.95        # ...spreading to this near you
 const PUFFS := 44             # puffs along each strand, shown only where it runs toward the camera
 const DRIFT := 0.55           # how fast the puffs travel along (gaps between puffs per second)
+const TRAIL_EVERY := 0.6      # seconds between working out a mound trail's way again as you move
 
 const SHADER := """
 shader_type spatial;
@@ -194,6 +197,10 @@ var m: Main
 var time_left := 0.0
 var cool := 0.0
 var sources: Array = []        # [Node3D or null, fixed position, colour]
+var trails: Array = []         # at a termite mound: [place, colour], each drawn along the way there through the tunnels
+var trail_paths: Array = []    # [way (far end first), colour], worked out again every TRAIL_EVERY
+var trail_t := 0.0
+var told_mound := false
 var im: ImmediateMesh
 var ribbon_mat: ShaderMaterial
 var puff_mat: ShaderMaterial
@@ -223,15 +230,20 @@ func smell() -> void:
 		return
 	gather()
 	time_left = DURATION
+	trail_t = 0.0
 	mi.visible = true
 	if not told:
 		told = true
 		m.show_message("You taste the air. Yellow: food. Blue: water. Pale teal: resources. Dye pigments: their own colour. Gold: relic. Red: danger. Violet: home. Follow a streak back to its source.")
-	elif sources.is_empty():
+	elif not trails.is_empty() and not told_mound:
+		told_mound = true
+		m.show_message("In a termite mound the scent follows the tunnels: amber leads to the queen, cream to the nearest nursery that is not spoiled yet.")
+	elif sources.is_empty() and trails.is_empty():
 		m.show_message("You smell nothing interesting nearby.")
 
 func gather() -> void:
 	sources.clear()
+	trails = m.mound_raid.trails() if m.mound_raid != null else []
 	var here := m.ant.global_position
 	var found := {}
 	for k in COLOURS:
@@ -299,6 +311,17 @@ func _process(delta: float) -> void:
 		if node != null and is_instance_valid(node):
 			src = (node as Node3D).global_position
 		list.append([src, src_info[2]])
+	trail_t -= delta
+	if trail_t <= 0.0:
+		trail_t = TRAIL_EVERY
+		trail_paths.clear()
+		for tr in trails:
+			var way := rounded(m.mound_raid.trail(tr[0]))
+			if way.size() >= 2:
+				trail_paths.append([way, tr[1]])
+	for tp in trail_paths:
+		var way: PackedVector3Array = tp[0]
+		list.append([way[0], tp[1], way])
 	draw(list, ant_pos, fade)
 
 func make_mesh() -> void:
@@ -319,7 +342,8 @@ func make_mesh() -> void:
 	mi.visible = false
 	add_child(mi)
 
-# Draws every streak: [source position, colour] each, flowing toward `to`.
+# Draws every streak, flowing toward `to`: [source position, colour] each, or [source, colour, way] for one
+# that follows a way (points from the source toward you) instead of a straight line.
 func draw(list: Array, to: Vector3, fade: float) -> void:
 	im.clear_surfaces()
 	if list.is_empty():
@@ -331,40 +355,65 @@ func draw(list: Array, to: Vector3, fade: float) -> void:
 	for item in list:
 		var src: Vector3 = item[0]
 		var col: Color = item[1]
-		var off := to - src
-		var dist := off.length()
-		if dist < 1.5:
-			continue
-		var dir := off / dist
-		var side := dir.cross(Vector3.UP)
-		if side.length() < 0.01:
-			side = Vector3.RIGHT
-		side = side.normalized()
-		var lift := side.cross(dir).normalized()
-		if lift.y < 0.0:
-			lift = -lift
-		var length := maxf(minf(dist - 4.0, PLUME), 1.5)   # stops a few steps short of you, so it never fills your view
-		# As you close in on the source the streak thins away gently instead of snapping off.
-		var near := smoothstep(4.0, 10.0, dist)
-		if near < 0.001:
-			continue
+		var way: PackedVector3Array = item[2] if item.size() > 2 else PackedVector3Array()
+		var routed := way.size() >= 2
+		var cum := PackedFloat32Array()
+		var dir := Vector3.ZERO
+		var length := 0.0
+		var near := 1.0
+		if routed:
+			cum.append(0.0)
+			for i in range(1, way.size()):
+				cum.append(cum[i - 1] + way[i - 1].distance_to(way[i]))
+			length = cum[cum.size() - 1]
+			if length < 1.5:
+				continue
+		else:
+			var off := to - src
+			var dist := off.length()
+			if dist < 1.5:
+				continue
+			dir = off / dist
+			length = maxf(minf(dist - 4.0, PLUME), 1.5)   # stops a few steps short of you, so it never fills your view
+			# As you close in on the source the streak thins away gently instead of snapping off.
+			near = smoothstep(4.0, 10.0, dist)
+			if near < 0.001:
+				continue
+		var amp := 0.3 if routed else 1.0   # along a tunnel the mist keeps close to the way
+		var side0 := Vector3.RIGHT
 		var phase := src.x * 0.37 + src.z * 0.21
 		for k in STRANDS:
 			var ko := float(k) * PI   # the strands weave on opposite sides
 			var pts := PackedVector3Array()
 			for i in POINTS:
 				var t := float(i) / float(POINTS - 1)
+				var base := src + dir * length * t
+				var d := dir
+				if routed:
+					var at := along(way, cum, length * t)
+					base = at[0]
+					d = at[1]
+				var side := d.cross(Vector3.UP)
+				side = side.normalized() if side.length() >= 0.01 else Vector3.RIGHT
+				if i == 0:
+					side0 = side
+				var lift := side.cross(d).normalized()
+				if lift.y < 0.0:
+					lift = -lift
 				# Rises off the source, then drifts toward you in a slow, wind-blown S, the two strands winding round each other.
-				var curl := sin(t * 4.5 - clock * 0.55 + phase) * (0.2 + 1.0 * t)
+				var curl := sin(t * 4.5 - clock * 0.55 + phase) * (0.2 + 1.0 * t) * amp
 				var twist := t * 4.0 - clock * 0.8 + phase + ko
-				var weave := 0.12 + 0.35 * t
-				var p := src + dir * length * t
-				p += side * (curl + cos(twist) * weave)
+				var weave := (0.12 + 0.35 * t) * amp
+				var p := base + side * (curl + cos(twist) * weave)
 				p += lift * (sin(twist) * weave * 0.6)
-				p.y += 0.3 + 0.9 * smoothstep(0.0, 0.5, t) + 0.35 * sin(t * 4.0 + clock * 0.7 + phase) * t
+				if routed:
+					p.y += 0.15 * sin(t * 4.0 + clock * 0.7 + phase)
+				else:
+					p.y += 0.3 + 0.9 * smoothstep(0.0, 0.5, t) + 0.35 * sin(t * 4.0 + clock * 0.7 + phase) * t
 				pts.append(p)
-			var w0 := WIDTH_START * (1.0 if k == 0 else 0.7)
-			var w1 := WIDTH_END * (1.0 if k == 0 else 0.65)
+			var wk := 0.6 if routed else 1.0
+			var w0 := WIDTH_START * wk * (1.0 if k == 0 else 0.7)
+			var w1 := WIDTH_END * wk * (1.0 if k == 0 else 0.65)
 			var c := Color(col.r, col.g, col.b, fade * near * (1.0 if k == 0 else 0.7))
 			var lid := length + float(k) * 3.1   # UV2.y: length, also a per-strand seed
 			# Turn the ribbon to face the camera point by point. Each point's sideways direction is kept on
@@ -380,7 +429,7 @@ func draw(list: Array, to: Vector3, fade: float) -> void:
 				var sd := tan.cross(to_cam)
 				var l := sd.length()
 				if prev == Vector3.ZERO:
-					prev = side if l < 0.05 else sd / l
+					prev = side0 if l < 0.05 else sd / l
 				if l < 0.05:
 					sd = prev
 				else:
@@ -445,6 +494,31 @@ func puff(p: Vector3, size: float, t: float, sd: float, c: Color) -> void:
 	for corner in [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]:
 		# UV2: x packs the radius (in hundredths) with the seed in its fraction, y is how far along it is.
 		vtx(p, Vector3.UP, corner, Vector2(floorf(size * 100.0) + minf(sd, 0.999), t), c)
+
+# The point `s` along a way (cum: the length up to each of its points), and the direction it runs there.
+static func along(way: PackedVector3Array, cum: PackedFloat32Array, s: float) -> Array:
+	var i := 1
+	while i < way.size() - 1 and cum[i] < s:
+		i += 1
+	var seg := maxf(cum[i] - cum[i - 1], 0.0001)
+	var f := clampf((s - cum[i - 1]) / seg, 0.0, 1.0)
+	return [way[i - 1].lerp(way[i], f), (way[i] - way[i - 1]).normalized()]
+
+# A way with its corners rounded off (two passes of cutting each corner), keeping both ends.
+static func rounded(way: PackedVector3Array) -> PackedVector3Array:
+	var cur := way
+	for _pass in 2:
+		if cur.size() < 3:
+			return cur
+		var out := PackedVector3Array([cur[0]])
+		for i in cur.size() - 1:
+			if i > 0:
+				out.append(cur[i].lerp(cur[i + 1], 0.25))
+			if i < cur.size() - 2:
+				out.append(cur[i].lerp(cur[i + 1], 0.75))
+		out.append(cur[cur.size() - 1])
+		cur = out
+	return cur
 
 func vtx(p: Vector3, tang: Vector3, uv: Vector2, uv2: Vector2, c: Color) -> void:
 	im.surface_set_normal(tang)

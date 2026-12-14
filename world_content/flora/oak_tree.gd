@@ -15,6 +15,7 @@ static var bark_mat: ShaderMaterial
 
 const BARK_SHADER = """
 shader_type spatial;
+#include "res://visuals/appear.gdshaderinc"
 
 varying vec3 lp;   // the point, in the tree's own space (for moss near the ground)
 varying vec3 ap;   // the point turned so the piece of wood it is on runs along y (so furrows follow every bough and root)
@@ -68,6 +69,7 @@ void vertex() {
 }
 
 void fragment() {
+	appear_dither(FRAGCOORD.xy);
 	float birch = step(COLOR.a, 0.9);   // birch bark is marked by a lower vertex alpha (more_trees.gd)
 	float h = mix(bark_h(ap), 0.75, birch * 0.85);   // birch is smooth
 	float moss_n = vnoise(lp * vec3(1.5, 0.6, 1.5));
@@ -238,8 +240,9 @@ static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float
 	b.axis_ranges.append([first, b.verts.size() - first, dn])
 	# Limbs thicker than shape_min_r are solid, so the ant can stand and walk on them. Only the thinnest twigs are not, to keep physics cheap.
 	if shape_on and b == shape_wood and maxf(r0, r1) >= shape_min_r:
-		if minf(a.y, to.y) < thick:
-			# A convex hull bridges root hollows; ground-level wood needs its actual bark surface.
+		if minf(a.y, to.y) < thick or thick >= 0.7:
+			# Ground-level wood needs its actual bark surface (a hull would bridge root hollows), and thick limbs use
+			# it too: as triangles, every piece of a tree melts into one shared shape (trees.gd merge_shapes).
 			var faces := PackedVector3Array()
 			faces.resize(b.idx.size() - first_index)
 			for i in faces.size():
@@ -247,10 +250,6 @@ static func limb(b: Flora.Builder, a: Vector3, to: Vector3, r0: float, r1: float
 			var sh := ConcavePolygonShape3D.new()
 			sh.backface_collision = true
 			sh.set_faces(faces)
-			shape_list.append([sh, Transform3D.IDENTITY])
-		elif thick >= 0.7:
-			var sh := ConvexPolygonShape3D.new()
-			sh.points = b.verts.slice(first)
 			shape_list.append([sh, Transform3D.IDENTITY])
 		else:
 			var q := Quaternion(Vector3.UP, dir) if dir.dot(Vector3.UP) > -0.999 else Quaternion(Vector3.RIGHT, PI)

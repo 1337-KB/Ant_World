@@ -342,6 +342,7 @@ static func finish(P: Parts) -> ArrayMesh:
 const SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/appear.gdshaderinc"
 // UV.x runs along the log, UV.y round it (both in world units). COLOR.a: 1 where there is bark.
 // UV2 (trunk only): how bare (x) and how mossy (y) it is there; the edges are drawn sharp and ragged here.
 // The bark is the same recipe as the trees and the cabin's logs (oak_tree.gd, cabin.gd): grain streaks and
@@ -376,6 +377,7 @@ float cross_cracks(float a, float r) {
 }
 
 void fragment() {
+	appear_dither(FRAGCOORD.xy);
 	float a = UV.x;
 	float r = UV.y;
 	vec3 base = COLOR.rgb;

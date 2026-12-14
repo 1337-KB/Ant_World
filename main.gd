@@ -141,6 +141,12 @@ render_mode cull_disabled;
 // Grass blades that stand still, each a little different from its neighbours, and lean away from you as you pass
 // through them.
 global uniform vec3 ant_pos;
+global uniform vec3 ant_fwd;
+const float BODY_BACK = 0.6;    // how far your body reaches behind and ahead of your middle
+const float BODY_FRONT = 0.7;
+const float PRESS_NEAR = 0.3;   // blades rooted this close to your body lie nearly flat...
+const float PRESS_FAR = 0.9;    // ...easing back up by this far out
+const float PRESS_ANGLE = 1.05; // how far over (radians) a fully pressed blade lies
 uniform float fade_start = 50.0;
 uniform float fade_end = 78.0;
 varying float tip;
@@ -162,22 +168,38 @@ void vertex() {
 	rnd = hash21(origin.xz * 0.7);
 	VERTEX.x *= mix(0.65, 1.35, hash21(origin.xz * 1.9 + 3.0));   // some blades are slimmer than others
 
-	// You push blades aside as you walk through them (not when you are well above them, up a tree).
-	vec3 push_world = vec3(0.0);
-	vec2 away = origin.xz - ant_pos.xz;
-	float d = length(away);
-	float touch = (1.0 - smoothstep(0.6, 3.2, d)) * (1.0 - smoothstep(1.5, 4.0, ant_pos.y - origin.y));
-	if (d > 0.01) {
-		push_world += vec3(away.x, 0.0, away.y) / d * touch * 0.9 * tip * tip;
-	}
-	float droop = touch * 0.5 * tip * tip * 0.3;
-
-	// Turn the world-space push into the blade's own space, because each blade is rotated and stretched.
+	// Blades rooted under or right beside your body are pressed flat, out from under you, so none pokes
+	// through you; blades a little further off lean away as you pass. Neither happens when you are well
+	// above them (up a tree) or below them (in a tunnel).
 	mat3 M = mat3(MODEL_MATRIX);
 	vec3 s2 = vec3(dot(M[0], M[0]), dot(M[1], M[1]), dot(M[2], M[2]));
-	vec3 local = (transpose(M) * push_world) / s2;
-	VERTEX += local;
-	VERTEX.y -= droop * tip / sqrt(s2.y);   // a bent blade is a little lower
+	vec3 w = M * VERTEX;   // this point of the blade, from its root, in world space
+	float level = (1.0 - smoothstep(1.5, 4.0, ant_pos.y - origin.y)) * (1.0 - smoothstep(0.8, 2.0, origin.y - ant_pos.y));
+	// The nearest point of your body: a short line from your tail to your head.
+	vec2 fwd = length(ant_fwd.xz) > 0.01 ? normalize(ant_fwd.xz) : vec2(0.0, -1.0);
+	vec2 rel = origin.xz - ant_pos.xz;
+	float along = clamp(dot(rel, fwd), -BODY_BACK, BODY_FRONT);
+	vec2 off = rel - fwd * along;
+	float d_body = length(off);
+	vec2 out_dir = d_body > 0.01 ? off / d_body : vec2(-fwd.y, fwd.x) * (rnd > 0.5 ? 1.0 : -1.0);
+	float press = (1.0 - smoothstep(PRESS_NEAR, PRESS_FAR, d_body)) * level;
+	if (press > 0.0) {
+		// Tip the whole blade over about its root, away from your body, curling the top a little further.
+		vec3 dir = vec3(out_dir.x, 0.0, out_dir.y);
+		vec3 axis = normalize(cross(vec3(0.0, 1.0, 0.0), dir));
+		float ang = press * (PRESS_ANGLE + 0.2 * tip);
+		w = w * cos(ang) + cross(axis, w) * sin(ang) + axis * dot(axis, w) * (1.0 - cos(ang));
+	}
+	vec2 away = origin.xz - ant_pos.xz;
+	float d = length(away);
+	float touch = (1.0 - smoothstep(0.6, 3.2, d)) * level * (1.0 - press);
+	if (d > 0.01) {
+		w += vec3(away.x, 0.0, away.y) / d * touch * 0.9 * tip * tip;
+	}
+	w.y -= touch * 0.15 * tip * tip * tip;   // a bent blade is a little lower
+
+	// Back into the blade's own space, because each blade is rotated and stretched.
+	VERTEX = (transpose(M) * w) / s2;
 }
 
 void fragment() {
@@ -217,7 +239,9 @@ var progression := Progression.new()   # tiers and goals: see progression.gd
 const JournalUI := preload("res://ui/journal.gd")
 var journal = JournalUI.new()   # the field journal of creatures and plants (opened from the Esc menu): see ui/journal.gd
 var save := SaveGame.new()   # saving and loading: see save_game.gd
-var rival := Rival.new()   # the rival red ant colony: see rival.gd
+var rival := Rival.new()   # the first rival red ant nest you meet: see rival.gd
+var dominion := Dominion.new()   # the forest's ruling red wood ants, the Rufa Thatch, and all their nests: see dominion.gd
+var ant_colonies := AntColonies.new()   # every biome's rival ant colony, the forest's among them: see ant_colonies.gd
 var debug := DebugTools.new()   # test teleports (backslash key) and printouts: see debug_tools.gd
 var stream := Streaming.new()   # loading, meshing and forgetting the world: see streaming.gd
 var disasters := Disasters.new()   # rockfall and other events: see disasters.gd
@@ -229,6 +253,7 @@ var ambience: Ambience     # birds, crickets, frogs, rain, wind and thunder, fro
 var umbrella: Node         # the leaf umbrella you can craft and hold in the rain: see umbrella.gd
 var gathering: Gathering   # [E] to pick up resources and finds: see gathering.gd
 var scent: Scent           # [Z] to smell what is nearby: see scent.gd
+var mound_raid: MoundRaid  # raiding termite mounds: its HUD, termite scent ([Shift+Z]), spoiling nurseries: see mound_raid.gd
 var rafting: Rafting       # leaf rafts on the rivers and the current: see rafting.gd
 var outposts: Outposts     # satellite nests out in the world: see outposts.gd
 var rides: CreatureRides   # riding a tired beetle or a dazed dragonfly: see creature_rides.gd
@@ -328,7 +353,9 @@ func _ready() -> void:
 	ui.setup_hud()
 	ui.setup_map()
 	terrain.setup_noise()
-	rival.setup(self)     # where the red ants' nest stands (needs the terrain's noise)
+	rival.setup(self)     # where the first red ants' nest stands (needs the terrain's noise)
+	dominion.setup(self)  # and where the rest of their nests stand
+	ant_colonies.setup(self)   # and the other biomes' colonies, each a different kind of ant
 	save.load_file()      # reads your save, if there is one
 	save.restore_early()  # destroyed colonies, time of day
 	if save.has_save:
@@ -366,6 +393,9 @@ func _ready() -> void:
 	scent = Scent.new()
 	add_child(scent)
 	scent.setup(self)
+	mound_raid = MoundRaid.new()
+	add_child(mound_raid)
+	mound_raid.setup(self)
 	rafting = Rafting.new()
 	add_child(rafting)
 	rafting.setup(self)
@@ -445,6 +475,7 @@ func _ready() -> void:
 	settings.apply_all()
 	ant.position = storage_pos + Vector3(-6, 15, 0)
 	ant.deposit_requested.connect(_on_deposit)
+	ant.respawned.connect(_on_respawned)
 	ant.water_surface = water.water_surface_at
 	ant.movement_ready = player_movement_ready
 
@@ -455,10 +486,6 @@ func _ready() -> void:
 	if save.has_save:
 		save.restore_ant()
 		save.restore_map()
-	Trees.warm(["oak", "spruce"])   # the forest trees, built now so they do not cause hitches later
-	CreatureKinds.warm(self)        # every spider and dragonfly species, so meeting a new one never stalls
-	stream.preload_world(ant.global_position if save.has_save else Vector3(2, SURFACE_BASE, 8))   # build the ground around you before the game opens
-
 	crafting = Crafting.new()
 	crafting.outposts = outposts
 	crafting.ant = ant
@@ -498,6 +525,8 @@ func _ready() -> void:
 		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
 			show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
 
+	await run_loading()   # last, once everything is set up: the game runs behind the screen while the view fills in
+
 # Draw distance (settings.gd): how many columns of detailed ground are drawn round you. Everything that sits
 # on that ground follows it: the ground's own fade, the trees and rocks, and where the stand-in trees of the
 # middle-distance picture take over (they fade in as the real ones fade out, so there is no gap).
@@ -523,6 +552,117 @@ func retune_fade(n: Node, old_end: float) -> void:
 			g.visibility_range_end = tree_fade_end
 		if ch.get_child_count() > 0:
 			retune_fade(ch, old_end)
+
+# ---------- Opening the game ----------
+# Everything slow that is better done before you play than the first time it is needed, behind a loading screen
+# (ui/loading_screen.gd) that says what is being made and how far along it is: every tree, log and plant (the trees
+# come from their bake on disk after the first launch, content.gd warm_steps), every creature, and the ground
+# around you. The game is paused meanwhile, and the screen hands back to the engine between steps so it keeps
+# being drawn.
+signal loaded
+var loading := true
+func run_loading() -> void:
+	var screen := LoadingScreen.new()
+	add_child(screen)   # under this node, not the root: the root is still busy adding this scene when this runs
+	get_tree().paused = true
+	if settings_menu != null:
+		settings_menu.process_mode = Node.PROCESS_MODE_DISABLED   # no pause menu while it loads
+	await get_tree().process_frame
+	var steps: Array = content.warm_steps()
+	steps.append(["Waking the creatures", func() -> void:
+		CreatureKinds.warm(self)
+		pop.warm_creatures()])
+	# Shares of the bar: the making of things, then the ground (the slowest part).
+	var making := 0.35
+	for i in steps.size():
+		screen.set_stage(str(steps[i][0]), making * float(i) / float(steps.size()))
+		await get_tree().process_frame
+		(steps[i][1] as Callable).call()
+	screen.set_stage("Digging out the world", making)
+	await get_tree().process_frame
+	var start := ant.global_position if save.has_save else Vector3(2, SURFACE_BASE, 8)
+	var ground := 0.65   # the bar at the end of the ground right around you; the rest is everything you can see
+	await stream.preload_world_staged(start, func(f: float) -> void:
+		screen.set_stage("Digging out the world" if f < 0.45 else ("Growing the land" if f < 0.8 else "Shaping the ground"),
+			making + (ground - making) * f))
+	# Then everything in view: the ground out to the draw distance, its trees and grass, the middle and far
+	# pictures, the water. The game runs for this (streaming builds it), with you held still and unhurt behind
+	# the screen, which only lifts once nothing is left to build.
+	get_tree().paused = false
+	await settle_world(func(f: float) -> void: screen.set_stage("Filling in the view", ground + (1.0 - ground) * f))
+	end_loading(screen)
+	loaded.emit()
+
+# Holds you still and safe and keeps building until everything in view is done (world_left() reaches nothing and
+# stays there for a moment), moving the bar from `from` to `to` as the work runs down.
+const SETTLE_QUIET_FRAMES := 20
+const SETTLE_LIMIT_MS := 120000   # never keeps you waiting longer than this, whatever is still going
+func settle_world(report: Callable) -> void:
+	loading = true
+	ant.invuln = 1.0e9
+	ant.velocity = Vector3.ZERO
+	var peak := 1
+	var quiet := 0
+	var began := Time.get_ticks_msec()
+	while quiet < SETTLE_QUIET_FRAMES and Time.get_ticks_msec() - began < SETTLE_LIMIT_MS:
+		await get_tree().process_frame
+		var left := world_left()
+		peak = maxi(peak, left)
+		quiet = quiet + 1 if left == 0 else 0
+		report.call(1.0 - float(left) / float(peak))
+
+# How much is still waiting to be built around you: terrain to generate and draw, scenery squares, grass tiles, the
+# middle and far pictures, and lakes still being drawn.
+func world_left() -> int:
+	# Only what you could see: terrain data and scenery squares inside the drawn ground (the ring of data kept past it
+	# is never drawn, and its squares never show).
+	var here := Vector2(ant.global_position.x, ant.global_position.z)
+	var reach := float(stream.mesh_radius + 1) * Chunk.SIZE
+	var cc := stream.col_of(ant.global_position)
+	var n: int = stream.deep_wanted.size() + stream.remesh_queue.size() + stream.mesh_inflight.size()
+	var cols := float(stream.mesh_radius + 1)
+	for c: Vector2i in stream.data_wanted:
+		if Vector2(c - cc).length() <= cols:
+			n += 1
+	for g: Vector3i in stream.gen_inflight:
+		if Vector2(Vector2i(g.x, g.y) - cc).length() <= cols:
+			n += 1
+	for key: Vector2i in stream.region_queue:
+		if ((Vector2(key) + Vector2(0.5, 0.5)) * REGION_SIZE).distance_to(here) <= reach:
+			n += 1
+	n += 0 if content.region_job.is_empty() else 1
+	n += hill_grass.wanted.size()
+	n += (0 if mid_terrain.job.is_empty() else 1) + (0 if far_terrain.job.is_empty() else 1)
+	for p in water.built_water:
+		if p.get("rebuilding", false):
+			n += 1
+	return n
+
+func end_loading(screen: CanvasLayer) -> void:
+	stream.finish_fades()   # what was built behind the screen is simply there when it lifts
+	ant.invuln = 1.0          # a moment's grace once you can move
+	if settings_menu != null:
+		settings_menu.process_mode = Node.PROCESS_MODE_ALWAYS
+	get_tree().paused = false
+	loading = false
+	screen.call("finish")
+
+# After you die (or fall out of the world) you wake at your spawn, which can be far from where you were. The world
+# blurs and darkens with the Nkyimkyim sign blinking in the corner (ui/death_screen.gd) while the land there is
+# made ready, then clears: you never watch it being built.
+func _on_respawned() -> void:
+	if loading:
+		return
+	stream.stream_update(ant.global_position, stream.mesh_radius + DATA_RADIUS - MESH_RADIUS, stream.mesh_radius)
+	var screen := DeathScreen.new()
+	add_child(screen)
+	if settings_menu != null:
+		settings_menu.process_mode = Node.PROCESS_MODE_DISABLED
+	var began := Time.get_ticks_msec()
+	await settle_world(func(_f: float) -> void: pass)
+	while Time.get_ticks_msec() - began < int(DeathScreen.MIN_TIME * 1000.0):
+		await get_tree().process_frame   # a moment of blur even when there was nothing to build
+	end_loading(screen)
 
 func make_far_terrain(radius: float, step: float, hole: float, sink: float, rebuild: float, tree_skip: float, tree_chance: float, mounds: bool) -> FarTerrain:
 	var ft := FarTerrain.new()
@@ -574,7 +714,7 @@ func _process(delta: float) -> void:
 	perf.add("grass", t_grass)
 	disasters.update(delta)
 	raids.update(delta)
-	rival.update(delta)
+	ant_colonies.update(delta)   # every rival ant nest of every colony, the first (rival) among them
 	atmos.update_biome(delta)
 	pop.process_grey()
 	pop.update_boss(delta)
@@ -799,6 +939,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_Z:
 				if world_map.visible:
 					world_map.cycle_zoom()
+				elif event.shift_pressed:
+					mound_raid.use_scent()   # wear termite scent (mound_raid.gd)
 				else:
 					scent.smell()
 			KEY_U:

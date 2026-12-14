@@ -43,6 +43,10 @@ var m: Main
 var tier := 1                 # the tier you are working on. FINAL_TIER + 1 once the campaign is won.
 var done := {}                # objective id -> true, once reached (it stays done even if you spend the resources)
 var colonies_destroyed := 0
+# Mounds conquered: every MOUND_MILESTONE termite colonies you destroy (the Great Mound counts too) your ant grows
+# tougher by MOUND_HEALTH maximum health, for good (Ant.health_bonus). The count is saved, and the bonus follows from it.
+const MOUND_MILESTONE := 10
+const MOUND_HEALTH := 20.0
 var great_destroyed := false   # true once the Great Mound's queen is dead
 const FARM_YIELD_GOAL := 3
 const FARM_WATER_GOAL := 3
@@ -276,9 +280,36 @@ func farm_progress_text() -> String:
 
 func colony_destroyed(colony: Dictionary) -> void:
 	colonies_destroyed += 1
+	var left := MOUND_MILESTONE - colonies_destroyed % MOUND_MILESTONE
+	if colonies_destroyed % MOUND_MILESTONE == 0:
+		apply_mound_bonus(true)
+		m.show_message("%d mounds conquered! Your ant grows tougher: +%d maximum health (now %d)." \
+				% [colonies_destroyed, int(MOUND_HEALTH), roundi(m.ant.max_health)])
+	else:
+		m.show_message("Mounds conquered: %d. %d more for +%d maximum health." % [colonies_destroyed, left, int(MOUND_HEALTH)])
 	print("[progress] colony destroyed on day %d (great mound: %s)" % [m.atmos.day_count, str(colony.get("great", false))])
 	if colony.get("great", false):
 		great_destroyed = true
+
+# The maximum health the conquered mounds have earned, given to the ant. healed: the new health is added to what
+# you have now (a milestone reached in play), rather than only raising the cap (a game loaded).
+func mound_bonus() -> float:
+	return MOUND_HEALTH * float(colonies_destroyed / MOUND_MILESTONE)
+
+func apply_mound_bonus(healed: bool) -> void:
+	var a: Ant = m.ant
+	var before := a.max_health
+	a.health_bonus = mound_bonus()
+	a.max_health = a.stat("health")
+	if healed:
+		a.health = minf(a.max_health, a.health + (a.max_health - before))
+
+func conquest_text() -> String:
+	var n := colonies_destroyed
+	var line := "Mounds conquered: %d." % n
+	if mound_bonus() > 0.0:
+		line += " Health earned from them: +%d." % int(mound_bonus())
+	return line + " Next +%d maximum health at %d." % [int(MOUND_HEALTH), (n / MOUND_MILESTONE + 1) * MOUND_MILESTONE]
 
 func _process(delta: float) -> void:
 	if m == null or m.ant == null:
@@ -449,13 +480,14 @@ func relic_hint_text() -> String:
 
 func hud_line() -> String:
 	if tier > FINAL_TIER:
-		return "Campaign won   [Tab] goals"
+		return "Campaign won   Mounds conquered: %d   [Tab] goals" % colonies_destroyed
 	var objs: Array = OBJECTIVES[tier]
 	var n := 0
 	for obj in objs:
 		if is_done(obj):
 			n += 1
-	return "Tier %d: %s  (%d/%d)   [Tab] goals" % [tier, TIER_NAMES[tier], n, objs.size()]
+	var mounds := "   Mounds conquered: %d" % colonies_destroyed if colonies_destroyed > 0 else ""
+	return "Tier %d: %s  (%d/%d)%s   [Tab] goals" % [tier, TIER_NAMES[tier], n, objs.size(), mounds]
 
 func refresh() -> void:
 	if built_tier != tier:
@@ -463,7 +495,7 @@ func refresh() -> void:
 	if tier > FINAL_TIER:
 		title_label.text = "Campaign won"
 		sub_label.text = "Colony goals          Tab to close"
-		notes_label.text = "Your colony rules the land. You can keep playing.\n\n" + farm_progress_text()
+		notes_label.text = "Your colony rules the land. You can keep playing.\n\n" + conquest_text() + "\n\n" + m.ant_colonies.progress_text() + "\n\n" + farm_progress_text()
 		refresh_carry()
 		fit_panel.call_deferred()
 		return
@@ -497,6 +529,8 @@ func refresh() -> void:
 		notes.append(next)
 	else:
 		notes.append("Finish this to win the campaign.")
+	notes.append(conquest_text())
+	notes.append(m.ant_colonies.progress_text())
 	notes.append(farm_progress_text())
 	var shown: Array[String] = []
 	for n in notes:

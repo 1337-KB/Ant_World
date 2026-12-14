@@ -111,9 +111,9 @@ func _process(delta: float) -> void:
 				kind = "SPIDER"
 		elif creature is BiomeHunter:
 			var hunter := creature as BiomeHunter
-			if not hunter.dead and hunter.state == BiomeHunter.State.WINDUP and hunter.global_position.distance_to(ant.global_position) <= BiomeHunter.ATTACK_RANGE * 1.5:
-				remaining = hunter.windup
-				duration = BiomeHunter.WINDUP_TIME
+			if not hunter.dead and hunter.attack_left() >= 0.0 and hunter.global_position.distance_to(ant.global_position) <= hunter.reach() * 1.5:
+				remaining = hunter.attack_left()
+				duration = hunter.windup_time()
 				cue = BiomeHunter.DODGE_CUE
 				kind = "MANTIS" if hunter.kind == BiomeHunter.Kind.MANTIS else "PINCER"
 		elif creature is Antlion:

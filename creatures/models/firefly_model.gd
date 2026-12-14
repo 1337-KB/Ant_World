@@ -132,8 +132,8 @@ func _ready() -> void:
 		add_child(w)
 		wings.append(w)
 
-	BugParts.end()
-	# Legs, folded under the body in flight.
+	# Legs, folded under the body in flight. (Built inside the shared-mesh block too: they are the same on every
+	# firefly, and making them afresh for each one was most of the cost of a firefly appearing.)
 	var leg_mat := BugParts.chitin(Color.WHITE, 0.6, 0.0)
 	for i in 3:
 		for side in [-1.0, 1.0]:
@@ -144,6 +144,7 @@ func _ready() -> void:
 			BugParts.place(s1, a, k)
 			var s2 := BugParts.add(self, BugParts.limb(k.distance_to(f), [0.0, 0.02, 1.0, 0.012], BROWN * 1.4), leg_mat)
 			BugParts.place(s2, k, f)
+	BugParts.end()
 
 # One beat of the wings at time t. The hind wings sweep well up and down (faster on the downstroke), and the
 # wing cases, held up and out, rock a little with each beat the way a real firefly's do.

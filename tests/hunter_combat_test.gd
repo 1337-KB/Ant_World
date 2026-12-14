@@ -406,10 +406,12 @@ func run() -> void:
 	grasshopper.position = Vector3.ZERO
 	ant.position = Vector3(3, 0, 0)
 	grasshopper.think(0.1, ant.position - grasshopper.position, 3.0)
+	check(grasshopper.hop == Grasshopper.Hop.CROUCH, "A startled grasshopper did not crouch before it leapt.")
+	grasshopper.think(Grasshopper.CROUCH_TIME, ant.position - grasshopper.position, 3.0)
 	grasshopper.think(0.1, ant.position - grasshopper.position, 3.0)
 	grasshopper.animate(0.1)
-	check(grasshopper.hop_time > 0.0 and grasshopper.last_goal.x < 0.0 and grasshopper.body_root.position.y > 0.0 and ant.damage_taken == 0.0, "A startled grasshopper did not leap harmlessly away.")
-	grasshopper.hop_time = 0.0
+	check(grasshopper.hop == Grasshopper.Hop.FLIGHT and grasshopper.last_goal.x < 0.0 and grasshopper.body_root.position.y > 0.0 and ant.damage_taken == 0.0, "A startled grasshopper did not leap harmlessly away.")
+	grasshopper.hop = Grasshopper.Hop.NONE
 	grasshopper.moving = true
 	grasshopper.cur_speed = 1.0
 	var first_foot: Vector3 = grasshopper.walking_legs[0]["foot"]
@@ -805,12 +807,12 @@ func run() -> void:
 			check(hunter.pincer_model.kind == "Pseudoscorpion" and absf(hunter.pincer_model.fingers[0].rotation.y) > 0.2,
 				"The pseudoscorpion did not open its claws as it threatened.")
 		ant.invuln = 0.3
-		hunter.think(BiomeHunter.WINDUP_TIME, Vector3.RIGHT, 1.0)
+		finish_strike(hunter)
 		check(is_zero_approx(ant.damage_taken) and hunter.state == BiomeHunter.State.RECOVER, "Dodging a biome predator strike failed.")
 		ant.invuln = 0.0
 		hunter.state = BiomeHunter.State.CHASE
 		hunter.think(0.01, Vector3.RIGHT, 1.0)
-		hunter.think(BiomeHunter.WINDUP_TIME, Vector3.RIGHT, 1.0)
+		finish_strike(hunter)
 		check(ant.damage_taken > 0.0, "Biome predator strike did not deal damage.")
 		hunter.state = BiomeHunter.State.WINDUP
 		hunter.windup = 0.5
@@ -1171,3 +1173,9 @@ func run() -> void:
 	else:
 		print("[hunter-combat-test] PASS")
 		quit(0)
+
+# Runs a biome predator's attack to the end: the wind-up, then for the mantis its near-instant strike.
+func finish_strike(hunter: BiomeHunter) -> void:
+	hunter.think(hunter.windup + 0.001, Vector3.RIGHT, 1.0)
+	if hunter.state == BiomeHunter.State.STRIKE:
+		hunter.think(BiomeHunter.MANTIS_STRIKE, Vector3.RIGHT, 1.0)

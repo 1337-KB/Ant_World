@@ -651,9 +651,25 @@ func sway(offset: Vector3, turn: Vector3) -> void:
 	var b := Basis.from_euler(turn)
 	torso.transform = Transform3D(b, hub + offset - b * hub)
 
+# Where a foot goes in the air. rise: how fast the body is going up, as a share of a jump's speed (1 as it springs,
+# 0 at the top, below 0 falling). lift: how far the body has risen from where it left the ground, in model units.
+# Springing off, each foot stays where it pushed until its leg is straight, so the body goes up over legs trailing
+# below it; as the jump slows they draw up into nearly the standing stance, lifted a little, at the top, and keep it
+# coming down. Only a fall longer than a jump draws them in to hang.
+func air_foot(leg: Dictionary, rise: float, lift: float) -> Vector3:
+	var hip: Vector3 = leg["hip"]
+	var rest: Vector3 = leg["rest"]
+	var hang := hip.lerp(rest, 0.75) + Vector3(0, 0.12, 0)   # a long fall
+	var tuck := hip.lerp(rest, 0.92) + Vector3(0, 0.04, 0)   # the top: almost as it stands
+	if rise <= 0.0:
+		return tuck.lerp(hang, clampf(-rise - 1.0, 0.0, 1.0))
+	var pushed := rest - Vector3(0, minf(lift, 0.8), 0)     # the ground it pushed off, left behind (the leg goes straight)
+	return tuck.lerp(pushed, smoothstep(0.3, 0.75, rise))
+
 # speed: signed share of walking speed (negative walks backward, above 1 is a sprint).
 # turn: turning speed in radians per second (positive turns left). grounded: feet on a surface.
-func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: bool) -> void:
+# air_rise and air_lift: the jump's progress, in the air (see air_foot). The default hangs the legs ready to land.
+func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: bool, air_rise := -1.0, air_lift := 0.0) -> void:
 	time += delta
 	var drive := maxf(absf(speed), minf(absf(turn) * 0.35, 0.6))
 	var dir := signf(speed) if absf(speed) > 0.05 else 1.0
@@ -674,8 +690,7 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		var c := fposmod(walk_phase / TAU + float(leg["phase"]), 1.0)
 		var foot := rest
 		if not grounded and not swimming:
-			# In the air: legs draw in a little and hang.
-			foot = leg["hip"].lerp(rest, 0.75) + Vector3(0, 0.12, 0)
+			foot = air_foot(leg, air_rise, air_lift)
 		elif drive > 0.01:
 			var dz := 0.0
 			var lift := 0.0
@@ -695,9 +710,11 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 			foot += Vector3(0.0, 0.05 * lunge, -0.14 * sin(dig_k * TAU) - 0.05 * lunge)
 		if not grounded or swimming:
 			foot = torso.transform * foot   # nothing to stand on: the legs go where the body goes
-		# Ease toward the target so changes of state never snap.
+		# Ease toward the target so changes of state never snap (springing off, the feet keep exactly to the ground they
+		# pushed, which moves smoothly anyway).
 		var cur: Vector3 = leg["foot"]
-		cur = cur.lerp(foot, clampf(delta * 30.0, 0.0, 1.0)) if delta > 0.0 else foot
+		var rate := 60.0 if not grounded and not swimming and air_rise > 0.75 else 30.0
+		cur = cur.lerp(foot, clampf(delta * rate, 0.0, 1.0)) if delta > 0.0 else foot
 		leg["foot"] = cur
 		solve_leg(leg, cur)
 

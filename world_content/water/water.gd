@@ -149,6 +149,19 @@ func is_water_cell(x: int, z: int, level: float, support: int) -> bool:
 			return true
 	return false
 
+# How many of the columns under a lake's bound have their ground generated (for drawing a big lake bit by bit).
+func lake_loaded_cols(p: Dictionary) -> int:
+	var seed_v: Vector2 = p["seed"]
+	var bound: Vector2 = p["bound"]
+	var lo := m.stream.col_of(Vector3(seed_v.x - bound.x, 0, seed_v.y - bound.y))
+	var hi := m.stream.col_of(Vector3(seed_v.x + bound.x, 0, seed_v.y + bound.y))
+	var n := 0
+	for cx in range(lo.x, hi.x + 1):
+		for cz in range(lo.y, hi.y + 1):
+			if m.stream.col_data.has(Vector2i(cx, cz)):
+				n += 1
+	return n
+
 # True once the ground around a lake's whole bound has been generated.
 func water_ground_ready(p: Dictionary) -> bool:
 	var seed_v: Vector2 = p["seed"]
@@ -245,11 +258,20 @@ func _rebuild_water(p: Dictionary) -> void:
 		p["cells"] = {}
 		return
 
-	if p.get("lake", false) and not water_ground_ready(p):
-		body.mesh = quick_lake_mesh(p, level)
-		p["cells"] = {}
-		p["dirty"] = true
-		return
+	# A lake bigger than the ground generated around you (the far shore can be 300 units off) is drawn exactly where
+	# its ground exists and as a plain sheet over the rest, and redrawn as more ground arrives. Waiting for the whole
+	# lake's ground left you standing at the shore of an empty bed.
+	var partial: bool = p.get("lake", false) and not water_ground_ready(p)
+	var outline := PackedVector2Array()
+	if partial:
+		var loaded := lake_loaded_cols(p)
+		p["built_cols"] = loaded
+		p["dirty"] = true   # look again as the rest of the ground arrives (refresh_water)
+		if loaded == 0:
+			body.mesh = quick_lake_mesh(p, level)
+			p["cells"] = {}
+			return
+		outline = m.terrain.lake_outline(p)
 
 	var bound: Vector2 = p["bound"]
 	var seed_v: Vector2 = p["seed"]
@@ -273,6 +295,29 @@ func _rebuild_water(p: Dictionary) -> void:
 			seen[c] = true
 			if not marsh_channel(c.x, c.y) and is_water_cell(c.x, c.y, body_level_at(p, c.x, c.y), support):
 				queue.append(c)
+	elif partial:
+		# The middle may not be generated yet, so every wet cell inside the shore in generated ground starts the fill.
+		var lo := m.stream.col_of(Vector3(seed_v.x - bound.x, 0, seed_v.y - bound.y))
+		var hi := m.stream.col_of(Vector3(seed_v.x + bound.x, 0, seed_v.y + bound.y))
+		var n_try := 0
+		for qx in range(lo.x, hi.x + 1):
+			for qz in range(lo.y, hi.y + 1):
+				if not m.stream.col_data.has(Vector2i(qx, qz)):
+					continue
+				for ix in Chunk.SIZE:
+					for iz in Chunk.SIZE:
+						var c := Vector2i(qx * Chunk.SIZE + ix, qz * Chunk.SIZE + iz)
+						if absi(c.x - cx) > bx or absi(c.y - cz) > bz:
+							continue
+						n_try += 1
+						if n_try % 64 == 0:
+							slice = await _yield_if_late(slice)
+							p["slice"] = slice
+						if not Geometry2D.is_point_in_polygon(Vector2(c), outline):
+							continue
+						seen[c] = true
+						if is_water_cell(c.x, c.y, level, support):
+							queue.append(c)
 	else:
 		for dx in range(-1, 2):
 			for dz in range(-1, 2):
@@ -306,6 +351,10 @@ func _rebuild_water(p: Dictionary) -> void:
 
 	if not is_instance_valid(body) or p.get("mesh") != body:
 		return   # the water was put away while it was being built
+	if queue.is_empty() and partial:
+		body.mesh = quick_lake_mesh(p, level)   # nothing wet in the ground generated so far
+		p["cells"] = {}
+		return
 	if queue.is_empty():
 		body.mesh = null    # the floor was dug out, or the ground is not loaded yet
 		p["cells"] = {}
@@ -387,6 +436,31 @@ func _rebuild_water(p: Dictionary) -> void:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var idx := PackedInt32Array()
+	if partial:
+		# Over the ground not generated yet, a plain sheet inside the shore (drawn a hair lower, so where it meets
+		# the exact water the exact water wins). It is replaced square by square as the ground arrives.
+		var inner := PackedVector2Array()
+		for q in outline:
+			inner.append(Vector2(cx, cz) + (q - Vector2(cx, cz)) * 0.97)
+		var lo := m.stream.col_of(Vector3(seed_v.x - bound.x, 0, seed_v.y - bound.y))
+		var hi := m.stream.col_of(Vector3(seed_v.x + bound.x, 0, seed_v.y + bound.y))
+		for qx in range(lo.x, hi.x + 1):
+			for qz in range(lo.y, hi.y + 1):
+				if m.stream.col_data.has(Vector2i(qx, qz)):
+					continue
+				slice = await _yield_if_late(slice)
+				p["slice"] = slice
+				for ix in range(0, Chunk.SIZE, 2):
+					for iz in range(0, Chunk.SIZE, 2):
+						var x0 := float(qx * Chunk.SIZE + ix)
+						var z0 := float(qz * Chunk.SIZE + iz)
+						if not Geometry2D.is_point_in_polygon(Vector2(x0 + 1.0, z0 + 1.0), inner):
+							continue
+						var b0 := verts.size()
+						for corner: Vector2 in [Vector2(0, 0), Vector2(2, 0), Vector2(2, 2), Vector2(0, 2)]:
+							verts.append(Vector3(x0 + corner.x - 0.5, level - 0.03, z0 + corner.y - 0.5))
+							norms.append(Vector3.UP)
+						idx.append_array([b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3])
 	for c in surface:
 		tick += 1
 		if tick % 256 == 0:
@@ -498,6 +572,8 @@ func mark_water_dirty(point: Vector3, radius: float) -> void:
 			continue
 		p["dirty"] = true
 
+const LAKE_REDRAW_COLS := 6   # a big lake drawn in part is redrawn when this many more of its columns exist
+
 # Redraws flagged water a few times a second, not every frame.
 func refresh_water(delta: float) -> void:
 	water_timer -= delta
@@ -510,8 +586,9 @@ func refresh_water(delta: float) -> void:
 	# One water body per tick, so several never rebuild in the same frame.
 	for p in built_water:
 		if p["dirty"]:
-			if p.get("lake", false) and not water_ground_ready(p):
-				continue   # already showing its quick sheet; wait for the ground
+			if p.get("lake", false) and not water_ground_ready(p) \
+					and lake_loaded_cols(p) - int(p.get("built_cols", 0)) < LAKE_REDRAW_COLS:
+				continue   # drawn as far as its ground goes; redrawn once a few more columns of it exist
 			rebuild_water(p)
 			return
 

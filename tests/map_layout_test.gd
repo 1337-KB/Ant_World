@@ -13,7 +13,7 @@ func check(condition: bool, message: String) -> void:
 func populate(map: WorldMap, span: float) -> void:
 	map.start_pos = Vector2.ZERO
 	map.queen_pos = Vector2.ZERO
-	map.rival_pos = Vector2(-0.15, -0.13) * span
+	map.rival_nests = [{"pos": Vector2(-0.15, -0.13) * span, "kind": "rival", "text": "Rufa nest (level 1)"}]
 	map.cabins = [Vector2(-0.13, 0.10) * span]
 	map.farms = [Vector2(0.13, 0.10) * span]
 	map.outposts = [Vector2(0.15, -0.13) * span]
@@ -71,8 +71,10 @@ func run() -> void:
 				check(rect.grow(-4).encloses(bounds), context + ": stamps must stay within the map.")
 				for obstacle in map.marker_obstacles(rect):
 					check(not bounds.intersects(obstacle), context + ": stamps must avoid headings and controls.")
+				check(marker["screen"] == marker["anchor"], context + ": every stamp must sit on its true spot.")
 				for j in range(i):
-					check(not bounds.intersects(markers[j]["bounds"]), context + ": stamps must not overlap.")
+					if marker["priority"] > 4:   # key landmarks are always drawn on their spot, even over each other
+						check(not bounds.intersects(markers[j]["bounds"]), context + ": stamps must not overlap.")
 				if marker["kind"] == "player":
 					check(marker["screen"] == rect.get_center() and marker["screen"] == marker["anchor"], context + ": player must stay at the true position.")
 					check(float(marker["radius"]) < previous_radius, context + ": wider zooms must use smaller stamps.")

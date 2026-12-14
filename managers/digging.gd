@@ -86,6 +86,7 @@ func handle_dig(delta: float) -> void:
 		var pressed := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 		if pressed and dig_hold < 0.0 and not m.ant.controls_locked and not m.ant.swimming:
 			excavate_chamber()
+			heard()
 		dig_hold = 0.0 if pressed else -1.0
 		has_last_dig = false
 		return
@@ -138,6 +139,7 @@ func handle_dig(delta: float) -> void:
 			if leveling_now:
 				dig_cooldown = 0.6
 		return
+	heard()
 
 	# Deep ground is made a moment after the ground near the surface. If you are about to dig into some that
 	# is not made yet, make it now, so digging never opens a hole into nothing.
@@ -202,6 +204,11 @@ func handle_dig(delta: float) -> void:
 	clear_decor_near(point, clear_radius)
 	m.content.wake_pickups(point, clear_radius)
 	m.water.mark_water_dirty(point, clear_radius)
+
+# Digging, filling or smoothing at a termite mound gives you away through termite scent (mound_raid.gd).
+func heard() -> void:
+	if m.mound_raid != null:
+		m.mound_raid.loud("termites hear digging that is not their own")
 
 # Coalesce missed updates into one carve rather than replaying terrain work after a slow frame.
 func run_jobs(delta: float) -> void:

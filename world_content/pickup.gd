@@ -21,6 +21,8 @@ const KINDS := {
 	"charcoal": {"label": "Charcoal", "color": Color(0.12, 0.11, 0.11), "size": 0.28, "slow": 0.08},
 	"henna":    {"label": "Henna", "color": Color(0.95, 0.5, 0.08), "size": 0.26, "slow": 0.02},
 	"ash":      {"label": "Ash", "color": Color(0.55, 0.53, 0.5), "size": 0.3, "slow": 0.05},
+	# Dropped by termite workers. Wear it (Shift+Z) to pass for one of them inside a mound (mound_raid.gd).
+	"scent":    {"label": "Termite scent", "color": Color(0.93, 0.83, 0.58), "size": 0.24, "slow": 0.0},
 }
 
 signal depleted   # emitted when the last of it is taken

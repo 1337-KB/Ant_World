@@ -48,7 +48,7 @@ static func site_at(c: Content, key: Vector2i) -> Dictionary:
 	var yaw := rng.randf() * TAU
 	var biome := c.terrain.biome_at(x, z)
 	var kind := ""
-	if biome == Main.FOREST:
+	if biome == Main.FOREST and c.forest_log_allowed(x, z, 15.0):
 		kind = "hollow_log"
 	elif biome == Main.TUNDRA:
 		kind = "antler"

@@ -39,6 +39,8 @@ const HINTS := {
 	"rain": [[], "Each drop hits like a rock. Get under a bush, a roof or into a tunnel."],
 	"lightning": [[], "Lightning! A leaf umbrella will not stop it. Get under real cover."],
 	"hungry": [["eat"], "You are hungry: your queen cannot heal you. Eat sugar before you starve."],
+	"mound": [[], "Guards see only ahead. Kill a drumming guard in 3 s or the alarm sounds."],
+	"scent": [["=Shift+Z"], "Wear termite scent: termites take you for one of them for 30 s"],
 }
 # Pressing one of these keys means you did what the hint says.
 const DONE_BY := {"walk": ["forward", "left", "back", "right"], "jump": ["jump"], "sprint": ["sprint"], "drink": ["drink"],
@@ -120,6 +122,8 @@ func next_due() -> String:
 			"rain": due = m.travel.rain_time > 0.0 and open > 0.6
 			"lightning": due = m.weather.kind == "storm" and open > 0.6
 			"hungry": due = ant.hungry()
+			"mound": due = m.mound_raid != null and not m.mound_raid.col.is_empty()
+			"scent": due = int(ant.inventory.get("scent", 0)) > 0
 		if due:
 			return name
 	return ""

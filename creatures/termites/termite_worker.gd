@@ -7,16 +7,21 @@ extends Crawler
 #     on the heap there (you can follow one and watch the heap grow), then go back out.
 #   - nurses stay inside: they carry eggs from the queen's cell to the nurseries, take food from the
 #     larder to the queen, and tend the fungus gardens, walking the tunnels between the rooms.
-# Inside, they find their way along the tunnels (mound_nav.gd). It is weak and runs from ants, but
-# it raises the alarm, so the soldiers come. If the queen dies, workers wander lost and soon fade.
+# Inside, they find their way along the tunnels (mound_nav.gd). It is weak and runs from ants. While the
+# mound is calm, one that sees you runs to the nearest soldier to warn it, and that soldier drums the
+# alarm (mound_defense.gd): catch it on the way and nobody hears. It takes no notice of an ant wearing
+# termite scent, and dying it leaves some behind (population.gd). If the queen dies, workers wander lost
+# and soon fade.
 
-enum State { SEEK, FETCH, HAUL, FLEE, STORE, LEAVE, CHORE, WORK }
+enum State { SEEK, FETCH, HAUL, FLEE, STORE, LEAVE, CHORE, WORK, WARN }
 
 const FETCH_SPEED := 4.0
 const HAUL_SPEED := 3.6
 const FLEE_SPEED := 5.6
 const FORAGE_RANGE := 60.0     # looks for resources this far from the mound
 const FLEE_RANGE := 9.0
+const WARN_REACH := 3.0        # this close to a soldier, it has told it
+const WARN_GIVE_UP := 25.0     # seconds before a worker that cannot reach a soldier gives up
 const FOOD := ["sugar", "pebble", "fiber"]
 
 var colony: Dictionary
@@ -30,6 +35,9 @@ var chore := {}                # nurse: {"from": Vector3, "to": Vector3, "carry"
 var work_time := 0.0
 var search_cd := 0.0
 var flee_time := 0.0
+var warn_to: TermiteSoldier     # the soldier it is running to warn
+var warn_at := Vector3.INF      # where it saw you
+var warn_time := 0.0
 var fade_after := -1.0         # after the queen dies, seconds until it fades away
 var carry_mesh: MeshInstance3D
 var model: TermiteModel
@@ -40,6 +48,7 @@ func _ready() -> void:
 	body_radius = 0.35
 	bar_height = 1.0
 	wander_speed = 3.0
+	wall_climber = true   # termites climb walls and ceilings like the ant (creature.gd)
 	super()
 
 func loot_kind() -> String:
@@ -71,14 +80,33 @@ func build_model() -> void:
 func now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
-func raise_alarm() -> void:
-	colony["alarm_until"] = now() + 25.0
+# It takes no notice of an ant wearing termite scent.
+func spots_ant() -> bool:
+	return ant.disguise <= 0.0 and can_see_ant()
 
-func on_hurt() -> void:
-	raise_alarm()
-	if state != State.FLEE:
+# It has seen you (or been bitten). While the mound is calm it runs to warn the nearest soldier; once the
+# alarm sounds, or with no soldier left, it just runs.
+func startled() -> void:
+	warn_at = ant.global_position
+	var s: TermiteSoldier = null
+	if MoundDefense.is_mound(colony) and not MoundDefense.alarmed(colony):
+		s = MoundDefense.nearest_soldier(colony, global_position)
+	if s != null:
+		warn_to = s
+		warn_time = 0.0
+		state = State.WARN
+	else:
 		state = State.FLEE
 		flee_time = 3.0
+	nav().clear()
+
+func on_hurt() -> void:
+	if health <= 0.0:
+		return   # caught before it could tell anyone
+	if state == State.FLEE:
+		flee_time = 3.0
+	elif state != State.WARN:
+		startled()
 
 func set_carrying(kind: String) -> void:
 	carrying = kind
@@ -142,10 +170,8 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 		wander(delta)
 		return
 
-	if state != State.FLEE and dist < FLEE_RANGE and can_see_ant():
-		raise_alarm()
-		state = State.FLEE
-		flee_time = 3.0
+	if state != State.FLEE and state != State.WARN and dist < FLEE_RANGE and spots_ant():
+		startled()
 
 	if state == State.SEEK:
 		if nurse:
@@ -229,6 +255,27 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				else:
 					set_carrying("")
 					new_chore()
+		State.WARN:
+			warn_time += delta
+			if not is_instance_valid(warn_to) or warn_to.dead or warn_time > WARN_GIVE_UP or MoundDefense.alarmed(colony):
+				state = State.FLEE   # too late, or nobody left to tell: it just runs
+				flee_time = 2.0
+				nav().clear()
+			elif global_position.distance_to(warn_to.global_position) < WARN_REACH:
+				warn_to.warned(warn_at)
+				state = State.FLEE
+				flee_time = 2.0
+				nav().clear()
+			else:
+				var to_s := warn_to.global_position
+				if MoundNav.inside(colony, global_position):
+					nav().go(to_s, FLEE_SPEED, delta, 1.0)
+				elif MoundNav.inside(colony, to_s) and global_position.distance_to(colony["entrance_out"]) > 3.5:
+					walk_toward(colony["entrance_out"], FLEE_SPEED, delta)   # outside: round to the door first
+				elif MoundNav.inside(colony, to_s):
+					nav().go(to_s, FLEE_SPEED, delta, 1.0)
+				else:
+					walk_toward(to_s, FLEE_SPEED, delta)
 		State.FLEE:
 			flee_time -= delta
 			if MoundNav.inside(colony, global_position):

@@ -398,7 +398,7 @@ static func to_world(site: Dictionary, lx: float, lz: float) -> Vector2:
 	var yaw: float = site["yaw"]
 	return Vector2(float(site["x"]) + lx * cos(yaw) + lz * sin(yaw), float(site["z"]) - lx * sin(yaw) + lz * cos(yaw))
 
-static func build(c: Content, site: Dictionary) -> void:
+static func build(c: Content, site: Dictionary, job := {}) -> void:
 	var terrain: Terrain = c.terrain
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector2i(int(site["x"]), int(site["z"])))
@@ -433,7 +433,12 @@ static func build(c: Content, site: Dictionary) -> void:
 		var lx4 := cos(a) * (W * 0.5 + 8.0 + rng.randf_range(0.0, 4.0))
 		var lz4 := sin(a) * (D * 0.5 + 8.0 + rng.randf_range(0.0, 4.0)) + 2.0
 		var wp3 := to_world(site, lx4, lz4)
-		c.add_shrub(wp3.x, wp3.y, rng)
+		if job.is_empty():
+			c.add_shrub(wp3.x, wp3.y, rng)
+		else:
+			# Each bush is its own later step (content.gd spawn_later), so the cabin and its yard do not all go up in
+			# one frame. They still use the cabin's own dice, in the same order.
+			c.spawn_later(job, func() -> void: c.add_shrub(wp3.x, wp3.y, rng))
 
 static func _flat_sphere() -> SphereMesh:
 	var sm := SphereMesh.new()

@@ -786,8 +786,8 @@ static func bracket_fungus(b: Builder, pos: Vector3, out: Vector3, size: float, 
 
 const LANDMARK_WEIGHTS := [
 	[3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # fallen log: forest only
-	[3.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.2],   # hollow stump
-	[1.0, 1.5, 1.0, 1.0, 1.0, 1.5, 1.5],   # bottle cap
+	[3.0, 0.0, 2.0, 0.0, 1.0, 0.5, 0.0],   # hollow stump (none on the plains)
+	[1.0, 1.5, 1.0, 1.0, 1.0, 1.5, 0.0],   # bottle cap (none on the plains)
 	[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],   # giant acorn (taken out)
 ]
 

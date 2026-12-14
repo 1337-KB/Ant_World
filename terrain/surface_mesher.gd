@@ -37,7 +37,7 @@ static func block_color(id: int) -> Color:
 		Blocks.CHALK: return Color(0.86, 0.85, 0.80)
 		Blocks.SNOW: return Color(0.93, 0.96, 1.0)
 		Blocks.DRY_GRASS: return Color(0.80, 0.66, 0.28)
-		Blocks.MOUND: return Color(0.55, 0.34, 0.20)
+		Blocks.MOUND: return Color(0.60, 0.31, 0.16)   # laterite: iron-red chewed earth
 		Blocks.DEAD_MOUND: return Color(0.50, 0.50, 0.52)
 	return Color(1, 0, 1)  # magenta = unknown material
 

@@ -77,7 +77,12 @@ static func decorate(col: Dictionary, parent: Node3D, world) -> void:
 			col["larder_shown"] = -1
 			update_larder(col)
 		elif role == "nursery":
-			eggs(parent, floor_of(world, chm), chm["r"], rng)
+			var clutch := eggs(parent, floor_of(world, chm), chm["r"], rng)
+			if not col.has("egg_nodes"):
+				col["egg_nodes"] = {}
+			col["egg_nodes"][ci] = clutch   # mound_raid.gd clears it away when you spoil the nursery
+			if MoundDefense.is_spoiled(col, ci):
+				clutch.queue_free()   # made all the same, so the rooms after it come out as they always do
 		elif role == "fungus" or role == "store" and ci != larder_i:
 			combs(parent, floor_of(world, chm), chm["r"], rng)
 
@@ -146,7 +151,7 @@ static func update_larder(col: Dictionary) -> void:
 			if k == "fiber":
 				mi.rotation = Vector3(PI * 0.5 + rng.randf_range(-0.3, 0.3), rng.randf() * TAU, 0.0)   # strands lie down
 
-static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGenerator) -> void:
+static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGenerator) -> Node3D:
 	var root := Node3D.new()
 	parent.add_child(root)
 	root.global_position = at
@@ -186,6 +191,7 @@ static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGener
 				seg.material_override = mat("larva")
 				root.add_child(seg)
 				seg.position = lc + Vector3(cos(ang), 0.0, sin(ang)) * 0.12 + Vector3(0, sm.radius * 0.9, 0)
+	return root
 
 static func combs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGenerator) -> void:
 	# Fungus combs: pale, crumbly, brain-like lumps. Each is a cluster of smaller swellings.

@@ -87,9 +87,9 @@ func _process(delta: float) -> void:
 		phase += moved * BOB_STEP * TAU
 		bob_amp = BOB_HEIGHT * (1.6 if ant.sprinting else 1.0)
 	if not ant.attached and not ant.swimming:
-		fall_speed = maxf(0.0, -ant.velocity.y)
+		fall_speed = maxf(0.0, -ant.air_vel.y)   # how fast it falls before anything stops it
 	if ant.attached and not was_attached:
-		if fall_speed > 7.0:
+		if fall_speed > 8.7:   # a plain jump comes down at about 7: only a drop of about 2 units or more dips the view
 			dip = -clampf(fall_speed * 0.012, 0.0, 0.22)
 			if grounded:
 				dust_burst(p, biome, open)

@@ -12,6 +12,7 @@ const LABELS := {
 	"crystal": "Cave crystal", "relic": "Biome relic", "glow": "Firefly glow", "shell": "Pearl shell",
 	"berry": "Elderberries (purple dye)", "petal": "Buttercup petals (yellow dye)", "ochre": "Red ochre (red dye)",
 	"woad": "Woad (blue dye)", "chalk": "Chalk (white dye)", "charcoal": "Charcoal (black dye)", "henna": "Henna (orange dye)", "ash": "Wood ash (feeds a garden bed)",
+	"scent": "Termite scent (Shift+Z to wear it in a mound)",
 }
 
 var m: Main

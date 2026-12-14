@@ -58,7 +58,7 @@ static func fairy_ring(c: Content, job: Dictionary, x: float, z: float, rng: Ran
 
 # A climbable fallen log, with scattered maple leaves or ferns round the redwoods.
 static func fallen_log(c: Content, job: Dictionary, x: float, z: float, rng: RandomNumberGenerator, length: float, radius: float, bark: Color, kind: String) -> void:
-	if not c.forest_log_allowed(x, z):
+	if not c.forest_log_allowed(x, z, length * 0.5 + 2.0):
 		return
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()

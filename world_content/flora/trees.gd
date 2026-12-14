@@ -48,16 +48,97 @@ static func make_variant(kind: String, rng: RandomNumberGenerator, leaf: Color) 
 		_: return MoreTrees.make(kind, rng)   # the woodland trees: birch, maple, redwood... (more_trees.gd)
 
 # Builds the shared variants of these kinds now, so no tree ever causes a hitch when it first appears in play.
-# Called while the game is opening, for the kinds the start area uses.
-static func warm(kinds: Array) -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 777
+# Called while the game is opening. Each kind has its own dice, so a kind looks the same however many others were
+# built (or loaded from the bake) before it.
+static func warm(kinds: Array, leaf := Color.WHITE) -> bool:
+	var built := false
 	for kind in kinds:
-		var key: String = str(kind) + Color.WHITE.to_html()
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([777, str(kind), leaf.to_html()])
+		var key: String = str(kind) + leaf.to_html()
 		var list: Array = cache.get(key, [])
 		while list.size() < int(VARIANTS.get(kind, 4)):
-			list.append(make_variant(str(kind), rng, Color.WHITE))
+			var v := make_variant(str(kind), rng, leaf)
+			merge_shapes(v)
+			list.append(v)
+			built = true
 		cache[key] = list
+	return built
+
+# ---------- The bake: the built trees kept on disk between launches ----------
+# Building every variant of every kind takes seconds (hundreds of little meshes and shapes each). The finished
+# variants are saved once to the user folder and loaded on every later launch, in a fraction of a second. The file
+# remembers which version of the tree code made it; when the code changes the bake is thrown away and made again.
+# (In an exported game the scripts' text is not available, so BAKE_VERSION alone decides: raise it when the trees
+# change in a release.)
+const BAKE_PATH := "user://tree_bake.res"
+const BAKE_VERSION := 1
+const BAKE_SOURCES := ["res://world_content/flora/trees.gd", "res://world_content/flora/oak_tree.gd",
+	"res://world_content/flora/more_trees.gd", "res://world_content/flora/flora.gd"]
+
+static func bake_key() -> int:
+	var parts: Array = [BAKE_VERSION]
+	for path: String in BAKE_SOURCES:
+		var sc := load(path) as Script
+		parts.append(sc.source_code.hash() if sc != null else 0)
+	return hash(parts)
+
+# The leaf materials are shared by every tree and made in code, so the bake names them instead of saving copies.
+static func shared_materials() -> Dictionary:
+	var out := {"cards": FoliageCards.material(), "conifer": FoliageCards.conifer_material(),
+		"willow": FoliageCards.willow_material()}
+	for k in ["spike", "frond", "blossom"]:
+		out["card:" + k] = MoreTrees.card_material(k)
+	for k in MoreTrees.mats:
+		out["card:" + str(k)] = MoreTrees.mats[k]
+	return out
+
+# Loads the bake into the cache. Returns how many kinds came from it.
+static func load_bake() -> int:
+	if not ResourceLoader.exists(BAKE_PATH):
+		return 0
+	var res := ResourceLoader.load(BAKE_PATH, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if res == null or not res.has_meta("bake") or int(res.get_meta("key", 0)) != bake_key():
+		return 0
+	var named := shared_materials()
+	var loaded := 0
+	var bake: Dictionary = res.get_meta("bake")
+	for key: String in bake:
+		var list: Array = []
+		for d: Dictionary in bake[key]:
+			var v := d.duplicate()
+			if v.get("leaf_mat") is String:
+				v["leaf_mat"] = named.get(v["leaf_mat"])
+			if v.has("extra"):
+				v["extra"] = (v["extra"] as Array).map(func(e: Array) -> Array: return [e[0], named.get(e[1]) if e[1] is String else e[1]])
+			list.append(v)
+		cache[key] = list
+		loaded += 1
+	return loaded
+
+# Saves every built variant, its leaf materials by name.
+static func save_bake() -> void:
+	var names := {}
+	var named := shared_materials()
+	for n: String in named:
+		names[named[n]] = n
+	var out := {}
+	for key: String in cache:
+		var list: Array = []
+		for v: Dictionary in cache[key]:
+			var d := v.duplicate()
+			if d.get("leaf_mat") != null:
+				d["leaf_mat"] = names.get(d["leaf_mat"], d["leaf_mat"])
+			if d.has("extra"):
+				d["extra"] = (d["extra"] as Array).map(func(e: Array) -> Array: return [e[0], names.get(e[1], e[1])])
+			list.append(d)
+		out[key] = list
+	var res := Resource.new()
+	res.set_meta("key", bake_key())
+	res.set_meta("bake", out)
+	var err := ResourceSaver.save(res, BAKE_PATH, ResourceSaver.FLAG_COMPRESS)
+	if err != OK:
+		push_warning("Could not save the tree bake (%d)" % err)
 
 static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> Node3D:
 	var key := kind + leaf.to_html()
@@ -93,7 +174,9 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		body.add_child(mi)
 	if v.get("no_collide", false):
 		return body   # knee-high scrub: you walk through it
-	for pair: Array in v["shapes"]:
+	if not v.has("merged"):
+		merge_shapes(v)
+	for pair: Array in v["merged"]:
 		var cs := CollisionShape3D.new()
 		cs.shape = pair[0]
 		cs.transform = pair[1]
@@ -105,6 +188,48 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		body.add_child(tcs)
 	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4))})
 	return body
+
+# A tree's wood is solid in up to two hundred pieces (a cylinder or a hull for each limb thick enough to stand on).
+# Giving every tree that many collision shapes made each one cost 10 to 20 ms to put into the world, a stutter
+# every time a wood came into view. So each variant's pieces are melted once into a single shape of triangles
+# (the cylinders as 8-sided tubes), and every tree of that variant shares it.
+# Shapes that cannot be turned into triangles here are kept as they are.
+const TUBE_SIDES := 8
+
+static func merge_shapes(v: Dictionary) -> void:
+	var faces := PackedVector3Array()
+	var kept: Array = []
+	for pair: Array in v["shapes"]:
+		var sh: Shape3D = pair[0]
+		var xf: Transform3D = pair[1]
+		if sh is ConcavePolygonShape3D:
+			for p in (sh as ConcavePolygonShape3D).get_faces():
+				faces.append(xf * p)
+		elif sh is CylinderShape3D:
+			tube_faces(faces, xf, (sh as CylinderShape3D).radius, (sh as CylinderShape3D).height)
+		else:
+			kept.append(pair)
+	var merged: Array = kept.duplicate()
+	if not faces.is_empty():
+		var one := ConcavePolygonShape3D.new()
+		one.backface_collision = true
+		one.set_faces(faces)
+		merged.append([one, Transform3D.IDENTITY])
+	v["merged"] = merged
+
+# A closed tube along local y, centred on the origin, as triangles.
+static func tube_faces(faces: PackedVector3Array, xf: Transform3D, r: float, h: float) -> void:
+	var lo := -h * 0.5
+	var hi := h * 0.5
+	for i in TUBE_SIDES:
+		var a0 := TAU * float(i) / TUBE_SIDES
+		var a1 := TAU * float(i + 1) / TUBE_SIDES
+		var p0 := Vector3(cos(a0) * r, lo, sin(a0) * r)
+		var p1 := Vector3(cos(a1) * r, lo, sin(a1) * r)
+		var q0 := Vector3(p0.x, hi, p0.z)
+		var q1 := Vector3(p1.x, hi, p1.z)
+		faces.append_array([xf * p0, xf * q0, xf * p1, xf * p1, xf * q0, xf * q1])
+		faces.append_array([xf * Vector3(0, lo, 0), xf * p0, xf * p1, xf * Vector3(0, hi, 0), xf * q1, xf * q0])
 
 # Turn the finished wood and leaves into shareable resources.
 static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, shapes: Array, radial: bool = false) -> Dictionary:

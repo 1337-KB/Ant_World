@@ -4,7 +4,9 @@ extends Creature
 # The termite queen: a huge, swollen, pale body that cannot move, deep in the royal cell at the
 # bottom of the mound. She lays the colony's workers and soldiers, up to a limit. If she is
 # killed (acid spray or fire), the colony is finished: no more termites, the mound turns grey,
-# and what the workers stored spills out. Hurting her raises the alarm.
+# and what the workers stored spills out. Hurting her sounds the alarm at once (mound_defense.gd).
+# While the alarm sounds she lays a soldier every few seconds, beyond her usual number; every
+# nursery you spoil slows her laying, and with all of them spoiled she lays no more.
 
 const SPAWN_INTERVAL := 22.0
 const WORKER_CAP := 10
@@ -45,6 +47,7 @@ func loot_kind() -> String:
 
 func on_hurt() -> void:
 	colony["alarm_until"] = Time.get_ticks_msec() / 1000.0 + 40.0
+	MoundDefense.raise_alarm(colony, global_position, MoundDefense.now())
 
 const MODEL_SCALE := 1.95   # about 9 units long, most of it her swollen abdomen
 
@@ -66,16 +69,26 @@ func _physics_process(delta: float) -> void:
 	if elapsed > 0.0:
 		model.animate(elapsed, 0.0)
 	timer -= delta
+	MoundDefense.tick(colony, MoundDefense.now())   # the alarm runs its course even with no soldiers left
+	var alarmed := MoundDefense.alarmed(colony)
+	if alarmed:
+		timer = minf(timer, MoundDefense.lay_interval(colony, SPAWN_INTERVAL))   # the alarm hurries her on
 	if timer <= 0.0:
-		timer = SPAWN_INTERVAL * randf_range(0.8, 1.2)
+		var interval := MoundDefense.lay_interval(colony, SPAWN_INTERVAL)
+		if interval == INF:
+			timer = SPAWN_INTERVAL   # every nursery spoiled: she has no brood left to raise
+			return
+		timer = interval if alarmed else interval * randf_range(0.8, 1.2)
 		var w := int(colony["workers"])
 		var s := int(colony["soldiers"])
 		var want := ""
-		if float(s) / SOLDIER_CAP < float(w) / WORKER_CAP:
+		if alarmed:
+			want = "soldier" if s < MoundDefense.soldier_cap(colony, SOLDIER_CAP) else ""
+		elif float(s) / SOLDIER_CAP < float(w) / WORKER_CAP:
 			want = "soldier" if s < SOLDIER_CAP else ""
 		else:
 			want = "worker" if w < WORKER_CAP else ""
-		if want == "" and w < WORKER_CAP:
+		if want == "" and w < WORKER_CAP and not alarmed:
 			want = "worker"
 		if want != "" and spawn_cb.is_valid():
 			spawn_cb.call(colony, want)

@@ -182,6 +182,16 @@ static func build(kind: String, biome: int, s: float, seed_v: int) -> Dictionary
 				var b := BugParts.add(root, bit, Pigments.mat("powder"), Vector3(rng.randf_range(-0.5, 0.5) * s, ground + s * 0.35, rng.randf_range(-0.5, 0.5) * s), Vector3(rng.randf(), rng.randf() * TAU, 0))
 				b.scale = Vector3.ONE * s * 0.25
 				pieces.append(b)
+		"scent":
+			# Waxy cream beads of termite scent where a worker fell. They smell of its colony, and glow
+			# faintly so they can be found in a dark tunnel.
+			BugParts.begin("res_scent")
+			var bead := BugParts.ellipsoid(0.5, 0.36, 0.5, Color.WHITE, 12, 8)
+			BugParts.end()
+			for p in pile_spots(6, s * 0.7, s * 0.3, rng):
+				var sb := BugParts.add(root, bead, mat("scent"), Vector3(p.x, ground + p.y + s * 0.12, p.z), Vector3(0, rng.randf() * TAU, 0))
+				sb.scale = Vector3.ONE * s * rng.randf_range(0.35, 0.55)
+				pieces.append(sb)
 		_:
 			# Leaf fiber.
 			BugParts.begin("res_fiber_%d" % biome)
@@ -304,6 +314,11 @@ static func mat(name: String) -> Material:
 			m.emission_enabled = true
 			m.emission = Color(0.6, 0.95, 0.15)
 			m.emission_energy_multiplier = 2.0
+		"scent":
+			m = BugParts.soft(Color(0.95, 0.86, 0.62), 0.3, 0.55, 0.6)
+			m.emission_enabled = true
+			m.emission = Color(0.55, 0.42, 0.18)
+			m.emission_energy_multiplier = 0.35
 		"mussel":
 			m = BugParts.chitin(Color.WHITE, 0.45, 0.4)
 		"nacre":

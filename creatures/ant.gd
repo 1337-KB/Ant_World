@@ -3,6 +3,7 @@ extends CharacterBody3D
 
 signal deposit_requested
 signal died
+signal respawned   # after respawn() has moved you (main.gd covers the land with the loading screen if it is not built)
 signal plate_broke   # a shell plate wore out and fell off
 
 const BODY_SCALE := 0.65     # overall ant size. Lower = smaller ant (1.0 was the old size)
@@ -52,12 +53,28 @@ const OVERSHOOT_LEAN := 1.2     # how far the body tips for each model unit it r
 const SWIVEL := 8.0             # push that swings the body round to the side (about 18 degrees at most)
 const SWIVEL_FREQ := 14.0       # a little slower than the run-on, so the swivel peaks just after the stop
 const SWIVEL_DAMP := 0.3
+# Jumping: Space crouches the body you see over its planted feet for JUMP_WINDUP, then the ant springs off the ground
+# over straight legs, which draw up as it rises into nearly their standing stance at the top (AntModel.air_foot). Coming down it lands as its feet reach the ground (LAND_REACH), and the body sinks over its feet,
+# deeper the harder it lands, then rises back to rest with a small overshoot. Both crouches tip the body a little nose
+# up, which loads the gaster and keeps a soldier's big, low head clear of the ground. A loss of grip shorter than
+# LAND_AFTER, as over bumpy ground, still finds the ground from further, so you do not fall off.
+const JUMP_WINDUP := 0.1        # seconds of crouch before a jump leaves the ground (0: jump at once, no crouch)
+const CROUCH_DEPTH := 0.075     # how low the body sinks before a jump (model units: it stands about 0.2 up)
+const CROUCH_MAX := 0.09        # however hard you land, it sinks no further than this
+const LAND_GIVE := 0.25         # push down on the body for each unit of landing speed (a plain jump sinks it about 0.06)
+const CROUCH_FREQ := 16.0       # how quickly the body springs back up (radians a second)
+const CROUCH_DAMP := 0.5        # how quickly it settles (it rises past its rest once, a little)
+const WINDUP_FREQ := 30.0       # how quickly it sinks into a jump's crouch
+const WINDUP_DAMP := 0.7
+const CROUCH_TIP := 0.5         # nose-up tilt for each model unit the body sinks (radians)
+const LAND_REACH := 0.1         # coming down, you land when your feet are this close to the ground...
+const LAND_AFTER := 0.1         # ...once you have been in the air this long (seconds)
 const ROCK_SLOW := 0.12        # slowdown when carrying a full load of rocks
 const ROCK_CAP := 12          # soldiers can carry this many rocks
 const WORKER_ROCK_CAP := 3    # workers can make and carry a few, so they are not defenseless
 # A soldier carries only a little: enough to found a queen, build a campfire, make a leaf umbrella and light
 # fires with resin. Anything not listed here a soldier cannot carry at all (workers carry CAPACITY of each).
-const SOLDIER_CARRY := {"sugar": 30, "fiber": 30, "pebble": 10, "silk": 10, "resin": 10}
+const SOLDIER_CARRY := {"sugar": 30, "fiber": 30, "pebble": 10, "silk": 10, "resin": 10, "scent": 10}
 var carry_max := 30            # how much of each resource you can carry. Rises from 30 to 80 as you upgrade (upgrades.gd)
 # The other upgrade paths (upgrades.gd). These start a new ant weaker than the class's own stats and grow past them.
 var speed_k := 0.85            # walking and sprinting speed
@@ -141,6 +158,14 @@ var run_on_vel := Vector3.ZERO
 var swivel := 0.0              # how far the body has swivelled round from the ant's heading (see SWIVEL)
 var swivel_vel := 0.0
 var last_eased := 1.0          # how far the dash had eased off last frame (dash_eased)
+var jump_windup := 0.0         # seconds left of the crouch before a jump (JUMP_WINDUP)
+var crouch := 0.0              # how far the body has sunk over its feet, in model units (see JUMP_WINDUP)
+var crouch_vel := 0.0
+var land_impact := 0.0         # how fast you came down on your last landing, until the body takes it (update_crouch)
+var air_time := 0.0            # seconds since you last stood on something
+var air_vel := Vector3.ZERO    # your velocity in the air last tick, before you hit anything
+var ground_pos := Vector3.ZERO # where you last stood, for how high a jump has taken you (update_model)
+var swayed := false            # the body was left swayed off its rest (sway_body)
 var invuln := 0.0              # no damage while above zero
 var sand_pull := Vector3.ZERO
 var dash_key_down := false
@@ -192,6 +217,7 @@ var umbrella_open := false     # holding the leaf umbrella over your head (manag
 var umbrella_wear := 0.0       # how much of its rain life the umbrella has used (saved)
 var umbrella_age := 0.0        # seconds since it was made: it wilts after a while (saved)
 var hidden := false          # standing quietly inside a bush (see hiding.gd): creatures that are not close cannot see you
+var disguise := 0.0          # seconds left of termite scent: termites take you for one of their own (mound_raid.gd)
 const LOCK_BREAKAWAY := 99.0   # the lock always holds the enemy in sight (lower this, in radians, to let it release when you turn far away)
 const LOCK_TURN_RATE := 10.0   # how firmly the camera follows the enemy (lower = looser)
 var cam_yaw := 0.0             # how far the camera is turned from the body's facing while locked on
@@ -222,7 +248,8 @@ var controls_locked := false   # true while a menu is open: no walking, jumping,
 var look_locked := false       # true while the hotbar ring is open: the mouse picks a slot instead of looking
 var inventory := {"sugar": 0, "pebble": 0, "fiber": 0, "glow": 0, "silk": 0, "resin": 0, "crystal": 0, "relic": 0, "shell": 0,
 	"berry": 0, "petal": 0, "ochre": 0, "woad": 0, "chalk": 0, "charcoal": 0, "henna": 0,   # those seven are dye pigments
-	"ash": 0}   # wood ash from burnt-out fires, which feeds a garden bed (farm.gd)
+	"ash": 0,    # wood ash from burnt-out fires, which feeds a garden bed (farm.gd)
+	"scent": 0}  # termite scent from termite workers, to pass as one of them in a mound (mound_raid.gd)
 var soil := 0.0              # filled by digging
 var water := 0.0             # filled by drinking at pools
 var poison_time := 0.0        # seconds of poison left. Eating sugar cures it.
@@ -381,6 +408,8 @@ func set_xray(node: Node, mat: Material) -> void:
 
 func update_model(delta: float) -> void:
 	update_follow_through(delta)
+	update_crouch(delta)
+	sway_body()
 	# The legs step at the speed the ant really moves: forward, backward, or turning on the spot.
 	var forward_speed := velocity.dot(-global_transform.basis.z) / SPEED
 	var ground_speed := (velocity - global_transform.basis.y * velocity.dot(global_transform.basis.y)).length() / SPEED
@@ -388,7 +417,11 @@ func update_model(delta: float) -> void:
 	if dash_time > 0.0:
 		var stepping := 1.0 - dash_eased()
 		signed *= stepping * stepping   # as a dash brakes, the feet soon stop stepping and dig in: the body skids on over them
-	model.animate(delta, signed, key_turn, attached, swimming)
+	# In the air the legs follow the jump: how fast you still rise, and how far you have come up (AntModel.air_foot).
+	var up := global_transform.basis.y
+	var rise: float = velocity.dot(up) / JUMP_SPEED
+	var lift: float = maxf(0.0, (global_position - ground_pos).dot(up)) / model.scale.y
+	model.animate(delta, signed, key_turn, attached, swimming, rise, lift)
 
 	# Show the load, sized by how full the inventory is, tinted by the main resource.
 	var total := 0
@@ -413,7 +446,7 @@ func dash_eased() -> float:
 	return smoothstep(DASH_HOLD, 1.0, clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0))
 
 # The dash's follow-through (see OVERSHOOT): each bit of speed the dash loses as it eases off kicks the springs, so
-# they get the same push in total at any frame rate; and the springs sway the body over its planted feet.
+# they get the same push in total at any frame rate (sway_body shows them).
 func update_follow_through(delta: float) -> void:
 	var eased := dash_eased()
 	var kick := maxf(0.0, eased - last_eased)
@@ -437,7 +470,40 @@ func update_follow_through(delta: float) -> void:
 		run_on_vel = Vector3.ZERO
 		swivel = 0.0
 		swivel_vel = 0.0
-	model.sway(run_on, Vector3(run_on.z * OVERSHOOT_LEAN, swivel, -run_on.x * OVERSHOOT_LEAN))   # it tips the way it runs on
+
+# The jump's crouch (see JUMP_WINDUP), a damped spring: while a jump winds up it pulls the body down to CROUCH_DEPTH,
+# otherwise back to rest, and a landing kicks it down by how fast you came down.
+func update_crouch(delta: float) -> void:
+	if land_impact > 0.0:
+		crouch_vel += land_impact * LAND_GIVE
+		land_impact = 0.0
+	var winding := jump_windup > 0.0
+	if not winding and crouch == 0.0 and crouch_vel == 0.0:
+		return   # at rest
+	var target := CROUCH_DEPTH if winding else 0.0
+	var freq := WINDUP_FREQ if winding else CROUCH_FREQ
+	var damp := WINDUP_DAMP if winding else CROUCH_DAMP
+	var steps := maxi(1, ceili(delta / 0.004))
+	var h := delta / float(steps)
+	for i in steps:
+		crouch_vel += ((target - crouch) * freq * freq - crouch_vel * 2.0 * damp * freq) * h
+		crouch += crouch_vel * h
+		if crouch > CROUCH_MAX:
+			crouch = CROUCH_MAX   # bottomed out
+			crouch_vel = minf(crouch_vel, 0.0)
+	if not winding and absf(crouch) + absf(crouch_vel) * 0.05 < 0.0003:
+		crouch = 0.0   # settled
+		crouch_vel = 0.0
+
+# Sways the body you see over its planted feet (AntModel.sway) by the dash's follow-through and the jump's crouch, and
+# leaves it alone once both are at rest.
+func sway_body() -> void:
+	var offset := run_on + Vector3(0.0, -crouch, 0.0)
+	var turn := Vector3(run_on.z * OVERSHOOT_LEAN + crouch * CROUCH_TIP, swivel, -run_on.x * OVERSHOOT_LEAN)   # it tips the way it runs on
+	if offset == Vector3.ZERO and turn == Vector3.ZERO and not swayed:
+		return
+	model.sway(offset, turn)
+	swayed = offset != Vector3.ZERO or turn != Vector3.ZERO
 
 # ---------- Input and per-frame ----------
 
@@ -565,6 +631,8 @@ func _physics_process(delta: float) -> void:
 	if riding != null:
 		swimming = false
 		attached = false
+		jump_windup = 0.0
+		air_time = 0.0
 		return   # on a leaf raft: rafting.gd moves you
 
 	# Walk relative to where the ant is facing (always along its surface).
@@ -646,6 +714,8 @@ func _physics_process(delta: float) -> void:
 	if swimming:
 		flung = false
 		momentum = 0.0
+		jump_windup = 0.0
+		air_time = 0.0
 		swim(delta, depth)
 		return
 
@@ -658,6 +728,8 @@ func _physics_process(delta: float) -> void:
 		if n != null:
 			attached = true
 			target_up = n
+	var flew := air_time   # how long you were in the air, if you have just landed
+	air_time = 0.0 if attached else air_time + delta
 
 	# 2. Swing our up direction toward the surface normal.
 	rotate_up_toward(target_up, minf(1.0, TURN_RATE * delta))
@@ -667,12 +739,17 @@ func _physics_process(delta: float) -> void:
 	if attached:
 		flung = false
 		var forward := input.z < 0.0 and dash_time <= 0.0 and webbed_time <= 0.0
+		var sink := 0.0
+		ground_pos = global_position
 		if not was_attached:
 			# Landing: keep most of the speed you had in the air.
 			var keep := air_speed * LAND_KEEP - speed
 			if keep > momentum:
 				momentum = minf(MOMENTUM_MAX, keep)
 				mom_dir = Vector3(velocity.x, 0.0, velocity.z)
+			if flew > LAND_AFTER:
+				land_impact = maxf(0.0, -air_vel.dot(target_up))   # the body sinks over its feet (update_crouch)
+				sink = maxf(0.0, land_impact - STICK_FORCE)          # and you come down the last bit at that speed
 		if walk_dir != Vector3.ZERO and forward:
 			mom_dir = walk_dir
 			momentum += (maxf(0.0, -walk_dir.y) * SLOPE_GAIN - maxf(0.0, walk_dir.y) * SLOPE_LOSS) * delta   # downhill speeds you up, uphill slows you
@@ -688,13 +765,26 @@ func _physics_process(delta: float) -> void:
 				move += slide * momentum
 		if dash_burst >= 0.0:
 			move = move.lerp(dash_vec * DASH_SPEED, dash_burst)
-		velocity = move - basis.y * STICK_FORCE
-		if Settings.held(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
+		velocity = move - basis.y * STICK_FORCE - target_up * sink
+		# Jump: crouch for JUMP_WINDUP (update_crouch), then spring.
+		var launch := false
+		if jump_windup > 0.0:
+			jump_windup -= delta
+			if controls_locked or webbed_time > 0.0:
+				jump_windup = 0.0   # in a menu or held fast: no jump
+			elif jump_windup <= delta * 0.5:
+				jump_windup = 0.0
+				launch = true
+		elif Settings.held(KEY_SPACE) and not controls_locked and webbed_time <= 0.0:
+			jump_windup = JUMP_WINDUP
+			launch = JUMP_WINDUP <= 0.0
+		if launch:
 			if sprinting and forward and momentum < HOP_CAP:
 				momentum += HOP_BONUS   # sprint-hopping builds speed
 			velocity = move + (dir * HOP_BONUS if sprinting and forward else Vector3.ZERO) + basis.y * JUMP_SPEED
 			detach_timer = 0.25
 	else:
+		jump_windup = 0.0   # lost the ground before it sprang: no jump
 		velocity.y -= GRAVITY * delta
 		var flat := Vector3(velocity.x, 0.0, velocity.z)
 		if dash_burst >= 0.0:
@@ -725,6 +815,8 @@ func _physics_process(delta: float) -> void:
 
 	if attached:
 		velocity += pull - basis.y * pull.dot(basis.y)
+	else:
+		air_vel = velocity   # before anything stops it, for how hard you land
 	move_when_ready(delta)
 	collect_nearby()
 
@@ -833,8 +925,13 @@ func find_surface(dir: Vector3) -> Variant:
 		if not wall.is_empty():
 			return wall["normal"]
 
-	# B: ground directly beneath us.
-	var ground := cast_ray(center, center - up * 1.0)
+	# B: ground directly beneath us. Coming down from a jump or a fall, only once your feet are about to touch it, so
+	# you do not stop in mid-air and sink the last bit (see LAND_REACH). Touching something already (a steep slope the
+	# short ray would miss), it reaches as far as ever.
+	var reach := 1.0
+	if air_time > LAND_AFTER and get_slide_collision_count() == 0:
+		reach = 0.4 * BODY_SCALE + LAND_REACH
+	var ground := cast_ray(center, center - up * reach)
 	if not ground.is_empty():
 		return ground["normal"]
 
@@ -874,13 +971,20 @@ func keep_camera_in_open(delta: float) -> void:
 # a small square, about the width of the old probe), and the camera stops short of the nearest hit.
 const ARM_PROBE := 0.35
 const ARM_MARGIN := 0.4
+# Sprinting draws the camera in a little behind you, so the run feels close and urgent; it eases back when you slow.
+const SPRINT_ZOOM := 0.18        # how much closer, as a share of the usual distance
+const SPRINT_ZOOM_IN := 0.45     # seconds to ease in once you start sprinting
+const SPRINT_ZOOM_OUT := 0.8     # and to ease back out when you stop
+var sprint_zoom := 0.0
 
 func keep_arm_in_open(delta: float) -> void:
 	var t := cam_arm.global_transform
 	var back := t.basis.z.normalized()
 	var side := t.basis.x.normalized() * ARM_PROBE
 	var lift := t.basis.y.normalized() * ARM_PROBE
-	var want := CAMERA_DISTANCE
+	var going := sprinting and Vector2(velocity.x, velocity.z).length() > 1.0
+	sprint_zoom = move_toward(sprint_zoom, 1.0 if going else 0.0, delta / (SPRINT_ZOOM_IN if going else SPRINT_ZOOM_OUT))
+	var want := CAMERA_DISTANCE * (1.0 - SPRINT_ZOOM * smoothstep(0.0, 1.0, sprint_zoom))
 	for off in [Vector3.ZERO, side + lift, side - lift, -side + lift, -side - lift]:
 		var from: Vector3 = t.origin + off * 0.999
 		var query := PhysicsRayQueryParameters3D.create(from, from + back * (CAMERA_DISTANCE + ARM_MARGIN))
@@ -930,13 +1034,15 @@ func collect_nearby() -> void:
 
 # ---------- Classes ----------
 
+var health_bonus := 0.0   # maximum health earned by conquering termite mounds (progression.gd)
+
 func stat(key: String) -> float:
 	var v := float((ROLES[role] as Dictionary)[key])
 	match key:   # the upgrade paths (upgrades.gd)
 		"speed": v *= speed_k
 		"spray_dmg": v *= acid_dmg_k
 		"spray_range": v *= acid_range_k
-		"health": v *= health_k
+		"health": v = v * health_k + health_bonus
 	return v
 
 func rock_cap() -> int:
@@ -985,6 +1091,7 @@ func apply_role_look() -> void:
 	if xray_mat != null:
 		set_xray(model, xray_mat)   # the rebuilt body needs its see-through-bushes outline again
 	model.scale = Vector3.ONE * BODY_SCALE * (1.18 if soldier else 1.0)
+	model.position = Vector3(0, -AntModel.GROUND * model.scale.x, 0)   # feet on the ground at either size
 
 # Total slowdown from everything you're carrying.
 func load_slow() -> float:
@@ -1137,6 +1244,8 @@ func respawn() -> void:
 	velocity = Vector3.ZERO
 	flung = false
 	riding = null
+	jump_windup = 0.0   # no jump started before you fell carries over
+	respawned.emit()
 
 # How much of a kind of thing you carry: sugar, pebble, fiber, soil, or water.
 func carried(kind: String) -> float:

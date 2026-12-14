@@ -40,8 +40,16 @@ render_mode cull_disabled;
 #include "res://visuals/region_tint.gdshaderinc"
 uniform float handover = 186.0;   // real trees are gone by here
 uniform float band = 14.0;        // over how far the stand-ins fade in
+// Which 32-unit squares already show their real trees (streaming.gd, update_ready_mask): 1 shown, 0 still loading.
+// Where the real trees are still loading, the stand-in stays, even inside the hand-over, so you never see the woods
+// ahead empty and then fill in.
+uniform sampler2D ready_mask : filter_nearest, repeat_disable;
+uniform vec2 mask_origin = vec2(0.0);
+uniform float mask_span = 1.0;
+uniform bool use_mask = false;
 varying float dist;
 varying vec2 pxz;
+varying float loading;
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
 	p += dot(p, p + 45.32);
@@ -50,9 +58,14 @@ float hash21(vec2 p) {
 void vertex() {
 	dist = length(MODEL_MATRIX[3].xyz - INV_VIEW_MATRIX[3].xyz);
 	pxz = MODEL_MATRIX[3].xz;
+	loading = 0.0;
+	vec2 muv = (pxz - mask_origin) / mask_span;
+	if (use_mask && all(greaterThanEqual(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0)))) {
+		loading = 1.0 - textureLod(ready_mask, muv, 0.0).r;
+	}
 }
 void fragment() {
-	if (hash21(FRAGCOORD.xy) > smoothstep(handover - band, handover, dist)) {
+	if (hash21(FRAGCOORD.xy) > max(smoothstep(handover - band, handover, dist), loading)) {
 		discard;
 	}
 	if (!FRONT_FACING) {
@@ -156,19 +169,29 @@ func lathe(points: Array, segments: int) -> ArrayMesh:
 					st.add_vertex(tri[k * 2])
 	return st.commit()
 
+# A far mound: the broad base (its height is the mound's H) with the main chimney rising out of it to
+# Terrain.TOWER_HEIGHT times that, as terrain.gd builds them up close. Heights in units of H, radii of R.
 func mound_mesh() -> ArrayMesh:
 	var pts := []
-	for i in 9:
-		var t := float(i) / 8.0
-		pts.append(Vector2(pow(1.0 - t, Terrain.MOUND_TAPER) * (1.0 if i < 8 else 0.0), t))
+	var n := 16
+	for i in n + 1:
+		var y := Terrain.TOWER_HEIGHT * float(i) / float(n)
+		var body := pow(maxf(1.0 - y, 0.0), Terrain.MOUND_TAPER) if y < 1.0 else 0.0
+		var t := 1.0 - y / Terrain.TOWER_HEIGHT
+		var tower := Terrain.TOWER_WIDTH * pow(t, Terrain.TOWER_TAPER) * (0.82 + 0.18 * t)
+		pts.append(Vector2(0.0 if i == n else maxf(body, tower), y))
 	return lathe(pts, 14)
+
+# Stand-ins are made from at least this close (or the edge of the picture's hole), so they can stand in for real trees
+# that are still loading, not only for the ones past the hand-over.
+const LOADING_COVER := 110.0
 
 # Where the real trees hand over to the stand-ins (Main.apply_draw_distance). Stand-ins are made from a
 # little inside it, so the fade has trees to fade in, and the picture is rebuilt to match.
 func set_handover(d: float) -> void:
 	if tree_mat != null:
 		tree_mat.set_shader_parameter("handover", d)
-	var skip := maxf(d - 40.0, hole)
+	var skip := maxf(minf(d - 40.0, LOADING_COVER), hole)
 	if absf(skip - tree_skip) > 1.0:
 		tree_skip = skip
 		center = Vector2(INF, INF)

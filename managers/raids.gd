@@ -177,8 +177,8 @@ func choose_raiders(q: Vector3) -> void:
 			mode = "mixed"
 		elif randf() < 0.5:
 			mode = "termite"
-	if m.rival.raid_ready() and randf() < m.rival.raid_chance():
-		mode = "red"   # the rival red ants come for your queen (rival.gd)
+	if m.ant_colonies.raid_ready() and randf() < m.ant_colonies.raid_chance():
+		mode = "red"   # the nearest rival ant colony comes for your queen (ant_colonies.gd)
 	kinds.clear()
 	for i in n:
 		if mode == "red":
@@ -314,7 +314,7 @@ func spawn_raider(kind: String, pos: Vector3, champion: bool) -> Creature:
 			c = ce
 		"redant":
 			var ra := RedAnt.new()
-			ra.rival = m.rival
+			ra.rival = m.ant_colonies.raid_nest()
 			ra.role = RedAnt.Role.SOLDIER
 			ra.queen_getter = func(): return m.queen
 			c = ra

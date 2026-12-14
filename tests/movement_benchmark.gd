@@ -74,7 +74,7 @@ func on_physics_frame() -> void:
 
 func busy() -> bool:
 	var st := game.stream
-	return (not st.data_wanted.is_empty() or not st.gen_inflight.is_empty() or not st.region_queue.is_empty()
+	return (bool(game.get("loading")) or not st.data_wanted.is_empty() or not st.gen_inflight.is_empty() or not st.region_queue.is_empty()
 		or not st.remesh_queue.is_empty() or not st.mesh_inflight.is_empty() or not game.content.region_job.is_empty()
 		or not game.hill_grass.wanted.is_empty() or not game.mid_terrain.job.is_empty() or not game.far_terrain.job.is_empty())
 

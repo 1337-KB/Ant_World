@@ -51,8 +51,8 @@ var pool_cells := {}      # Vector2i -> pools in that square (made the first tim
 var pool_shapes := {}     # Vector2i -> the same pools frozen as they were made, for worker threads (see pools_at)
 var pocket_cells := {}    # same for underground pockets
 var mound_cells := {}     # same for termite mounds ({} when a square has none)
-var rival_prims: Array = []     # the red ants' tunnels and chambers under their nest (rival.gd), carved like a mound's
-var rival_xz := Vector2.INF     # the middle of that nest
+var rival_prims: Array = []     # the red ants' tunnels and chambers under their nests (rival.gd, dominion.gd), carved like a mound's
+var rival_sites: Array = []     # the middle of each of those nests (Vector2)
 # A chunk that is solid all through, and so are all its neighbors, has no surface to draw. Most of
 # the deep ground is like this, so it is never meshed. Digging into it clears the mark.
 var solid_chunks := {}
@@ -60,6 +60,7 @@ var solid_chunks := {}
 # Just where a mound stands and how big it is, without its inside. The far view uses this to draw
 # every mound out to the horizon. It follows gen_mound_cell's first rolls exactly, so they agree.
 var mound_sites: Dictionary = {}
+var mound_noise := mound_lump_noise()   # the lumps and drips of chewed earth on a mound's outside (mound_lumps)
 
 
 func setup_noise() -> void:
@@ -664,8 +665,10 @@ func shallow_layer(col: Vector2i, cache: Dictionary) -> int:
 	var ms := mound_site(Vector2i(floori(mx / Main.MOUND_CELL), floori(mz / Main.MOUND_CELL)))
 	if not ms.is_empty() and Vector2(mx - float(ms["x"]), mz - float(ms["z"])).length() < float(ms["R"]) + 60.0:
 		margin = Main.DEEP_NEAR_MOUND
-	if rival_xz != Vector2.INF and Vector2(mx, mz).distance_to(rival_xz) < 60.0:
-		margin = Main.DEEP_NEAR_MOUND   # the red ants live down there too
+	for rs: Vector2 in rival_sites:
+		if Vector2(mx, mz).distance_to(rs) < 60.0:
+			margin = Main.DEEP_NEAR_MOUND   # the red ants live down there too
+			break
 	return clampi(floori((float(cache["min"]) - margin) / Chunk.SIZE), Main.CY_MIN, Main.HEIGHT_CHUNKS - 1)
 
 # Filling a chunk from the height function is split in three so the heavy middle part can run on a worker thread:
@@ -746,11 +749,14 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 				var y := origin.y + ly
 				var depth := h - y
 				var in_mound := false
+				var md_best := -INF
 				for cn in cones:
-					var md := cone_depth(cn, x, y, z)
-					if md > depth:
-						depth = md
-						in_mound = true
+					md_best = mound_join(md_best, cone_depth(cn, x, y, z))
+				if md_best > -3.0 and md_best < 3.0:
+					md_best += mound_lumps(x, y, z)   # only near the surface: deeper in or farther out they change nothing
+				if md_best > depth:
+					depth = md_best
+					in_mound = true
 				if depth <= -1.0:
 					all_solid = false
 					continue   # open air; a new chunk already starts as air
@@ -868,7 +874,24 @@ func is_buried_solid(cpos: Vector3i) -> bool:
 # number the first time anything looks there. A mound is a tapered tower of mound earth,
 # hollowed out inside by tunnels and chambers, with the queen's cell deep underground.
 # The shapes are worked out here as simple solids and hollows; fill_chunk builds them in.
-const MOUND_TAPER := 0.5
+#
+# The outside is rolled from its own dice (dress_mound), so every mound's inside is laid out exactly as before. It is
+# modelled on the cathedral mounds of Macrotermes: a broad, buttressed base (the old dome, which the rooms are sized
+# to, so it never comes in) out of which rises a tall main chimney, a little off centre, with a few lesser spires
+# fused round it on the shoulders. Everything is fluted with vertical ridges and grooves where the rain runs down,
+# and ringed with the bulges of each season's building (MOUND_RINGS); the parts melt into each other (mound_join)
+# instead of meeting in creases, and the foot spreads into buttresses and a skirt of spoil. Lumps and drips of
+# chewed earth cover it all (mound_lumps). The tips are rounded: termites close their chimneys.
+const MOUND_TAPER := 0.5        # the main body's dome
+const SPIRE_TAPER := 1.3        # (older mounds' spires; kept for the far view of saved worlds)
+const TOWER_TAPER := 0.8        # the main chimney and the spires: thick for most of their height, then rounding off
+const TOWER_HEIGHT := 2.0       # the main chimney's top, in the old dome's heights above its buried foot
+const TOWER_WIDTH := 0.46       # its radius at the foot, as a share of the body's
+const MOUND_RINGS := 0.1        # how far the bulges of each season's building stand out, as a share of the radius
+const MOUND_BLEND := 3.0        # how far apart two parts start to melt into each other
+const RIDGE_SPACING := 6.5      # how far apart the main body's ridges are where it leaves the ground
+const MOUND_LUMP := 1.3         # how far the lumps of chewed earth stand out
+const MOUND_LOOK_SALT := 7121
 
 func mound_at_cell(cell: Vector2i) -> Dictionary:
 	if not mound_cells.has(cell):
@@ -907,21 +930,69 @@ func mounds_near_chunk(cpos: Vector3i) -> Dictionary:
 func aabb_hits(a_lo: Vector3, a_hi: Vector3, b_lo: Vector3, b_hi: Vector3) -> bool:
 	return a_lo.x <= b_hi.x and a_hi.x >= b_lo.x and a_lo.y <= b_hi.y and a_hi.y >= b_lo.y and a_lo.z <= b_hi.z and a_hi.z >= b_lo.z
 
-# How far inside a tapered tower this point is (negative outside, -2 for "not near").
+# How far inside a mound's body or one of its spires this point is (negative outside, -2 for "not near").
 func cone_depth(cn: Dictionary, x: float, y: float, z: float) -> float:
 	var yr := y - float(cn["y0"])
 	var hh := float(cn["H"])
 	if yr < 0.0 or yr > hh:
 		return -2.0
-	var dx := x - float(cn["x"])
-	var dz := z - float(cn["z"])
+	var lean: Vector2 = cn.get("lean", Vector2.ZERO)
+	var dx := x - float(cn["x"]) - lean.x * yr
+	var dz := z - float(cn["z"]) - lean.y * yr
 	var rr2 := dx * dx + dz * dz
-	var rmax := float(cn["R"]) * 1.12
+	var rmax := float(cn["rmax"])
 	if rr2 > rmax * rmax:
 		return -2.0
-	var t := 1.0 - yr / hh
-	var rad := float(cn["R"]) * pow(t, MOUND_TAPER) * (1.0 + 0.08 * sin(0.45 * x + 0.35 * z + yr * 0.12))
+	var t := 1.0 - yr / hh   # 1 at the foot, 0 at the top
+	var r0 := float(cn["R"])
+	var spire: bool = cn.get("spire", false)
+	var rad: float
+	if cn.get("tower", false):
+		# A chimney: nearly straight-sided low down, then rounding over to a closed, blunt top.
+		rad = r0 * pow(t, TOWER_TAPER) * (0.82 + 0.18 * t)
+		rad = maxf(rad, 2.0 * sqrt(clampf(t * 5.0, 0.0, 1.0)))   # never thinner than the ground can show, rounded off
+		var ph := float(cn.get("phase", 0.0))
+		rad *= 1.0 + MOUND_RINGS * (0.6 * sin(yr * 0.42 + ph * 3.0) + 0.4 * sin(yr * 0.97 + ph * 7.0))   # a season's building each
+	elif spire:
+		var rim := float(cn.get("rim", 0.0))
+		rad = rim + (r0 - rim) * pow(t, SPIRE_TAPER)
+	else:
+		rad = r0 * pow(t, MOUND_TAPER)
+	var n := int(cn.get("ridges", 0))
+	if n > 0:
+		var phase := float(cn["phase"])
+		var ang := atan2(dz, dx) + 0.2 * sin(yr * 0.19 + phase)   # the ridges wander a little on their way down
+		var ridge := absf(sin(ang * float(n) * 0.5 + phase))      # round-backed ridges between sharp grooves
+		var grow := rad * float(cn["ridge_k"]) * (0.35 + 0.65 * t) * ridge
+		if not spire:
+			grow += r0 * float(cn["lobe_k"]) * t * t * (0.5 + 0.5 * sin(ang * float(cn["lobes"]) + phase * 2.3))   # buttresses
+			grow += float(cn["flare"]) * (1.0 - smoothstep(0.0, 4.5, yr - 8.0))   # the skirt of spoil at the ground
+		rad += grow
 	return rad - sqrt(rr2)
+
+# Lumps and drips of chewed earth on a mound's outside, as extra depth: always outward, so no room inside comes any
+# nearer the air. Read by the chunk workers; the noise is only ever read.
+func mound_lumps(x: float, y: float, z: float) -> float:
+	var lump := mound_noise.get_noise_3d(x, y, z)
+	var drip := mound_noise.get_noise_3d(x * 2.1 + 57.0, y * 0.4, z * 2.1)   # stretched up and down
+	return MOUND_LUMP * clampf(0.45 + 0.6 * lump + 0.35 * drip, 0.0, 1.0)
+
+static func mound_lump_noise() -> FastNoiseLite:
+	var n := FastNoiseLite.new()
+	n.seed = 9191
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = 0.15
+	n.fractal_octaves = 2
+	n.fractal_gain = 0.4
+	return n
+
+# The union of two parts of a mound, melted together where they meet instead of meeting in a crease. -2 means
+# "not near this part" (cone_depth), which must not swell the other.
+static func mound_join(a: float, b: float) -> float:
+	if a <= -1.9 or b <= -1.9:
+		return maxf(a, b)
+	var h := maxf(MOUND_BLEND - absf(a - b), 0.0) / MOUND_BLEND
+	return maxf(a, b) + h * h * MOUND_BLEND * 0.25
 
 # Distance to a hollow (negative inside it): an egg-shaped chamber or a round tunnel.
 func prim_sdf(p: Dictionary, x: float, y: float, z: float) -> float:
@@ -948,8 +1019,18 @@ func make_tunnel(a: Vector3, b: Vector3, rad: float) -> Dictionary:
 		"hi": Vector3(maxf(a.x, b.x), maxf(a.y, b.y), maxf(a.z, b.z)) + Vector3.ONE * pad}
 
 func make_cone(x: float, z: float, y0: float, rad: float, height: float) -> Dictionary:
-	return {"x": x, "z": z, "y0": y0, "R": rad, "H": height,
-		"lo": Vector3(x - rad * 1.2, y0 - 1.0, z - rad * 1.2), "hi": Vector3(x + rad * 1.2, y0 + height + 1.0, z + rad * 1.2)}
+	var cn := {"x": x, "z": z, "y0": y0, "R": rad, "H": height}
+	cone_bounds(cn)
+	return cn
+
+# The reach and box of a body or spire, with room for everything that grows out of it.
+func cone_bounds(cn: Dictionary) -> void:
+	var widest := maxf(float(cn["R"]), float(cn.get("rim", 0.0)))
+	var reach := widest * (1.0 + float(cn.get("ridge_k", 0.0)) + float(cn.get("lobe_k", 0.0))) + float(cn.get("flare", 0.0)) + MOUND_LUMP + 1.0
+	var lean: Vector2 = cn.get("lean", Vector2.ZERO) * float(cn["H"])
+	cn["rmax"] = reach
+	cn["lo"] = Vector3(float(cn["x"]) + minf(lean.x, 0.0) - reach, float(cn["y0"]) - 1.0, float(cn["z"]) + minf(lean.y, 0.0) - reach)
+	cn["hi"] = Vector3(float(cn["x"]) + maxf(lean.x, 0.0) + reach, float(cn["y0"]) + float(cn["H"]) + 1.0, float(cn["z"]) + maxf(lean.y, 0.0) + reach)
 
 func mound_biome_allowed(x: float, z: float, radius: float) -> bool:
 	for off: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN,
@@ -1103,8 +1184,11 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 	var cones := [make_cone(x, z, y0, rad, height)]
 	for i in rng.randi_range(2, 5):   # a few smaller spires leaning against the main tower
 		var a := rng.randf() * TAU
-		cones.append(make_cone(x + cos(a) * rad * rng.randf_range(0.5, 0.75), z + sin(a) * rad * rng.randf_range(0.5, 0.75), y0,
-				rad * rng.randf_range(0.3, 0.5), height * rng.randf_range(0.4, 0.75)))
+		var sx := x + cos(a) * rad * rng.randf_range(0.5, 0.75)
+		var sz := z + sin(a) * rad * rng.randf_range(0.5, 0.75)
+		var sr := rad * rng.randf_range(0.3, 0.5)
+		var tall := rng.randf_range(0.4, 0.75)   # the same rolls in the same order as ever, so the rooms come out the same
+		cones.append(make_cone(sx, sz, y0, sr, height * lerpf(0.72, 0.9, (tall - 0.4) / 0.35)))
 
 	# The layout inside. Every mound is different: how deep it goes, how far it spreads, how many
 	# rooms it has, and how they join. Rooms sit on several levels. They are linked by winding
@@ -1314,6 +1398,7 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 			prims.append(make_chamber(sp, sr))
 			break
 
+	dress_mound(cell, cones, prims, x, z, rad, height, y0, a0)
 	return {
 		"kind": "mound", "great": great, "x": x, "z": z, "gh": gh, "R": rad, "H": height, "royal_r": royal_r,
 		"center": Vector3(x, gh, z), "cones": cones, "prims": prims,
@@ -1325,6 +1410,61 @@ func gen_mound_cell(cell: Vector2i) -> Dictionary:
 		"nurseries": nurseries, "sleepers": sleepers, "posts": posts,
 		"chambers": chambers,   # every room with its role, for the life inside (creatures/termites/mound_life.gd)
 	}
+
+# The outside of a mound (see the notes at the top of this section), from its own dice. The spires keep where they
+# stand and how wide their feet are; the crown of turrets and the chimneys come after the rooms, so they never move one.
+func dress_mound(cell: Vector2i, cones: Array, prims: Array, x: float, z: float, rad: float, height: float, y0: float, door: float) -> void:
+	var look := cell_rng(cell, MOUND_LOOK_SALT)
+	var body: Dictionary = cones[0]
+	var r_ground := rad * sqrt(maxf(0.05, 1.0 - 8.0 / height))   # the dome's radius where it leaves the ground
+	body["ridges"] = clampi(roundi(TAU * r_ground / RIDGE_SPACING), 7, 24)
+	body["phase"] = look.randf() * TAU
+	body["ridge_k"] = look.randf_range(0.11, 0.15)
+	body["lobes"] = look.randi_range(3, 5)
+	body["lobe_k"] = look.randf_range(0.06, 0.1)
+	body["flare"] = rad * look.randf_range(0.06, 0.09)
+	cone_bounds(body)
+	var top := minf(y0 + height * TOWER_HEIGHT, 100.0 - 2.0)
+	# The main chimney, a little off centre (never over the doorway).
+	var ta := door + PI + look.randf_range(-1.2, 1.2)
+	var td := rad * look.randf_range(0.06, 0.16)
+	var tower := make_cone(x + cos(ta) * td, z + sin(ta) * td, y0, rad * TOWER_WIDTH * look.randf_range(0.92, 1.1), top - y0)
+	tower["tower"] = true
+	tower["spire"] = true
+	tower["ridges"] = look.randi_range(9, 13)
+	tower["phase"] = look.randf() * TAU
+	tower["ridge_k"] = look.randf_range(0.14, 0.19)
+	tower["lean"] = Vector2(cos(ta), sin(ta)) * look.randf_range(0.0, 0.025)
+	tower["rim"] = 0.0
+	cone_bounds(tower)
+	# The lesser spires on the shoulders: fatter and taller than the old ones, each its own height, all below the
+	# chimney, leaning out a little.
+	for i in range(1, cones.size()):
+		var sp: Dictionary = cones[i]
+		var out := Vector2(float(sp["x"]) - x, float(sp["z"]) - z)
+		var pull := look.randf_range(0.65, 0.85)   # drawn in toward the chimney, so they rise as one cluster
+		sp["x"] = x + out.x * pull
+		sp["z"] = z + out.y * pull
+		sp["R"] = float(sp["R"]) * look.randf_range(0.75, 0.95)
+		sp["H"] = minf((top - y0) * look.randf_range(0.5, 0.78), top - y0 - 3.0)
+		dress_spire(sp, out.normalized(), look)
+		sp["tower"] = true
+		cone_bounds(sp)
+	cones.append(tower)
+
+func dress_spire(sp: Dictionary, out: Vector2, look: RandomNumberGenerator) -> void:
+	sp["spire"] = true
+	sp["ridges"] = look.randi_range(5, 8)
+	sp["phase"] = look.randf() * TAU
+	sp["ridge_k"] = look.randf_range(0.1, 0.16)
+	sp["lean"] = out * look.randf_range(0.02, 0.06)    # leaning out a little, away from the body
+	sp["vent"] = false
+	sp["rim"] = 0.0
+	cone_bounds(sp)
+
+# The height of a mound's old dome this far from its middle.
+func mound_dome_y(y0: float, rad: float, height: float, d: float) -> float:
+	return y0 + height * (1.0 - minf(1.0, d * d / (rad * rad)))
 
 # True when a new room at c with radii r fits without touching the rooms already there.
 func mound_place(chambers: Array, c: Vector3, r: Vector3, gap: float) -> bool:
@@ -1637,95 +1777,129 @@ func ready_pools(col: Vector2i) -> void:
 	pools_at(x0, z0 + s)
 	pools_at(x0 + s, z0 + s)
 
-# A big, deep forest lake with grassy banks. The square holding the start always gets one, a short walk away.
-# It has to sit well inside its square, because ground_height() only looks at the square's own water.
-func try_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
-	if try_old_lake(cell, origin, list):
-		dress_lake(cell, list[list.size() - 1])
-		return true
-	if try_new_lake(cell, origin, list):
-		dress_lake(cell, list[list.size() - 1])
-		return true
+# ---------- Lakes ----------
+# Lakes are few and big. The world is split into LAKE_CELL squares (four pool squares across); each may hold one
+# lake, LAKE_RADIUS across (its outline has bays and fingers down to 35% of that), so a lake is a real landmark
+# you can see across rather than a pond every few hundred units. A lake is made once, with its square, and handed
+# to every pool square its banks reach into, so ground_height() and everything else that asks pools_at() finds it
+# wherever you stand by it.
+# Lakes are never in the desert or the frozen tundra, nor on their borders: the lake and all its banks must be clear
+# of both. The water stands LAKE_FREEBOARD below the bank, so you can walk straight in from a low, gently sloping
+# shore; the bank's height is the lowest ground round the shore, so the lake sits in a hollow instead of on a mound.
+# The square holding the start always gets one, a short walk away.
+# Ground you have already dug is never put under a lake (dug_near): saved ground keeps the shape it was made with.
+const LAKE_CELL := 1024
+const LAKE_CHANCE := 0.4                         # chance a square in a lake biome holds a lake
+const LAKE_RADIUS := Vector2(85.0, 150.0)
+const LAKE_FREEBOARD := 0.7                      # how far below its bank the water stands
+const LAKE_BIOME_CHANCE := [1.0, 0.0, 0.7, 0.0, 0.9, 0.6, 0.8]   # forest, desert, highlands, tundra, swamp, savanna, plains
+var lake_cells := {}                             # Vector2i -> the lake in that LAKE_CELL square, or {} for none
+
+func lake_in(lcell: Vector2i) -> Dictionary:
+	if not lake_cells.has(lcell):
+		lake_cells[lcell] = make_lake(lcell)
+	return lake_cells[lcell]
+
+# Puts every lake whose banks reach into this pool square into its list. True if there was one.
+func add_lakes_touching(cell: Vector2i, list: Array) -> bool:
+	var rect := Rect2(Vector2(cell) * float(Main.POOL_CELL), Vector2.ONE * float(Main.POOL_CELL))
+	var lc := Vector2i(floori(rect.get_center().x / LAKE_CELL), floori(rect.get_center().y / LAKE_CELL))
+	var found := false
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var lake := lake_in(lc + Vector2i(dx, dz))
+			if lake.is_empty():
+				continue
+			var c := Vector2(float(lake["x"]), float(lake["z"]))
+			var reach := float(lake["radius"]) * 1.9 + 4.0
+			var nearest := Vector2(clampf(c.x, rect.position.x, rect.end.x), clampf(c.y, rect.position.y, rect.end.y))
+			if nearest.distance_to(c) < reach:
+				list.append(lake)
+				found = true
+	return found
+
+# Is there desert or frozen tundra at, or around, a lake of this size here?
+func lake_too_dry_or_cold(x: float, z: float, radius: float) -> bool:
+	for ring in [0.0, radius, radius * 2.1]:
+		var n := 1 if ring == 0.0 else 12
+		for k in n:
+			var a := TAU * float(k) / float(n)
+			var w := biome_weights(x + cos(a) * ring, z + sin(a) * ring)
+			if w[0] > 0.02 or w[2] > 0.02:
+				return true
 	return false
 
-# The lakes the world always had: the same dice in the same order, so each stands where it always stood.
-func try_old_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
-	var rng := cell_rng(cell, 4242)
-	var is_start := cell == Vector2i(0, 0)
-	if not is_start and rng.randf() > Main.LAKE_CHANCE:
-		return false
-	for t in 10:
-		var radius := rng.randf_range(50.0, 60.0)
-		var margin := radius * 1.9 + 4.0
-		if margin > Main.POOL_CELL * 0.5 - 6.0:
-			radius = (Main.POOL_CELL * 0.5 - 10.0 - 4.0) / 1.9
-			margin = radius * 1.9 + 4.0
-		var x := origin.x + rng.randf_range(margin, Main.POOL_CELL - margin)
-		var z := origin.y + rng.randf_range(margin, Main.POOL_CELL - margin)
+func make_lake(lcell: Vector2i) -> Dictionary:
+	var rng := cell_rng(lcell, 4246)
+	var origin := Vector2(lcell) * float(LAKE_CELL)
+	var start := Rect2(origin, Vector2.ONE * float(LAKE_CELL)).has_point(Main.STORAGE_XZ)
+	var mid := origin + Vector2.ONE * float(LAKE_CELL) * 0.5
+	var roll := rng.randf()
+	if not start and roll > LAKE_CHANCE * float(LAKE_BIOME_CHANCE[clampi(biome_at(mid.x, mid.y), 0, 6)]):
+		return {}
+	for t in 14:
+		var radius := rng.randf_range(LAKE_RADIUS.x, LAKE_RADIUS.y)
+		# The lake and its banks stay inside its own square, so two lakes never meet whatever order they are made in.
+		var margin := radius * 1.9 + 20.0
+		var x := origin.x + rng.randf_range(margin, LAKE_CELL - margin)
+		var z := origin.y + rng.randf_range(margin, LAKE_CELL - margin)
+		if start:
+			# A smaller one a short walk from the start (which sits at this square's corner): the start stays dry ground.
+			radius = rng.randf_range(LAKE_RADIUS.x, LAKE_RADIUS.x + 25.0)
+			margin = radius * 1.9 + 20.0
+			x = origin.x + rng.randf_range(margin, margin + 200.0)
+			z = origin.y + rng.randf_range(margin, margin + 200.0)
 		if edge_dist(x, z) < Main.RIVER_WIDTH + radius * 1.9 + 10.0:
 			continue
 		if streams != null and streams.near(x, z, radius * 1.9 + 30.0):
 			continue   # lakes keep clear of the long rivers
-		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius * 1.5 + 60.0:
+		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius * 1.9 + 30.0:
 			continue
-		var wb := biome_weights(x, z)
-		var wet_total := wb[0] + wb[1] + wb[2] + wb[3] + wb[4]
-		if wet_total > 0.5 and not (is_start and t >= 6):
-			continue   # lakes belong in the forest (the start square falls back to any biome after a few tries)
-		var depth := rng.randf_range(13.0, 16.0)   # water about 10 to 12 deep in the middle: the big fish swim well under the surface
-		var rim := base_height(x, z)
-		var bound := radius * 1.12 + 2.0   # the water never reaches past the radius, and the ground around it has to be loaded to draw it
-		var p := {
-			"kind": "pool", "lake": true, "x": x, "z": z, "radius": radius, "depth": depth, "rim": rim,
-			"wob": make_lake_wobble(rng),
+		if lake_too_dry_or_cold(x, z, radius):
+			continue
+		if dug_near(x, z, radius * 1.9 + 16.0):
+			continue
+		var wob := make_lake_wobble(rng)
+		var p := {"kind": "pool", "lake": true, "x": x, "z": z, "radius": radius, "wob": wob}
+		# The bank: the lowest ground just outside the shore, all the way round, so the lake lies in a hollow.
+		var rim := INF
+		for k in 24:
+			var a := TAU * float(k) / 24.0
+			var rr := radius * lake_reach(p, a) * 1.15
+			rim = minf(rim, base_height(x + cos(a) * rr, z + sin(a) * rr))
+		rim = minf(rim, base_height(x, z))
+		var kind := LakeTypes.pick(biome_at(x, z), rng)
+		p["type"] = kind
+		var dp: Array = LakeTypes.of(p)["depth"]
+		var depth := rng.randf_range(float(dp[0]), float(dp[1])) * 1.2
+		var bound := radius * 1.12 + 2.0
+		p.merge({
+			"depth": depth, "rim": rim,
 			"stock": radius * radius * 10.0, "stock_max": radius * radius * 10.0,
 			"floor": rim - depth,
-			"level0": rim - 0.25 * depth,
+			"level0": rim - LAKE_FREEBOARD,
 			"bound": Vector2(bound, bound), "seed": Vector2(x, z),
 			"built": false, "dirty": false,
-		}
-		list.append(p)
+		})
+		if rng.randf() < float(LakeTypes.of(p)["island"]):
+			var ia := rng.randf() * TAU
+			var id := rng.randf_range(0.05, 0.25)
+			p["island"] = Vector3(x + cos(ia) * radius * id, radius * rng.randf_range(0.08, 0.14), z + sin(ia) * radius * id)
 		water.unbuilt_water.append(p)
-		return true
+		return p
+	return {}
+
+# Is a lake's middle here (within a unit)? For the map, to drop lakes charted before the lakes were remade.
+func lake_center_at(pos: Vector2) -> bool:
+	for p in pools_at(pos.x, pos.y):
+		if p.get("lake", false) and Vector2(float(p["x"]), float(p["z"])).distance_to(pos) < 1.0:
+			return true
 	return false
 
-# Lakes in the biomes that had none (desert oases, savanna waterholes, mountain lakes, frozen lakes, swamp
-# lakes), with their own dice. Never where you have already dug, so saved ground and new water never clash.
-func try_new_lake(cell: Vector2i, origin: Vector2, list: Array) -> bool:
-	var rng := cell_rng(cell, 4244)
-	var mid := origin + Vector2.ONE * float(Main.POOL_CELL) * 0.5
-	var biome := biome_at(mid.x, mid.y)
-	if rng.randf() > float(LakeTypes.NEW_LAKE_CHANCE[clampi(biome, 0, 6)]):
-		return false
-	for t in 6:
-		var radius := rng.randf_range(30.0, 50.0)
-		var margin := radius * 1.9 + 4.0
-		var x := origin.x + rng.randf_range(margin, Main.POOL_CELL - margin)
-		var z := origin.y + rng.randf_range(margin, Main.POOL_CELL - margin)
-		if edge_dist(x, z) < Main.RIVER_WIDTH + radius * 1.9 + 10.0:
-			continue
-		if streams != null and streams.near(x, z, radius * 1.9 + 30.0):
-			continue
-		if Vector2(x, z).distance_to(Main.STORAGE_XZ) < radius * 1.5 + 60.0:
-			continue
-		if biome_at(x, z) != biome or dug_near(x, z, radius * 1.9 + 16.0):
-			continue
-		var depth := rng.randf_range(10.0, 13.0)
-		var rim := base_height(x, z)
-		var bound := radius * 1.12 + 2.0
-		var p := {
-			"kind": "pool", "lake": true, "x": x, "z": z, "radius": radius, "depth": depth, "rim": rim,
-			"wob": make_lake_wobble(rng),
-			"stock": radius * radius * 10.0, "stock_max": radius * radius * 10.0,
-			"floor": rim - depth,
-			"level0": rim - 0.25 * depth,
-			"bound": Vector2(bound, bound), "seed": Vector2(x, z),
-			"built": false, "dirty": false, "new": true,
-		}
-		list.append(p)
-		water.unbuilt_water.append(p)
-		return true
-	return false
+# Is a termite mound's middle here (within a unit)? For the map, likewise.
+func mound_center_at(pos: Vector2) -> bool:
+	var mnd := mound_near(pos.x, pos.y)
+	return not mnd.is_empty() and Vector2(float(mnd["x"]), float(mnd["z"])).distance_to(pos) < 1.0
 
 # Is there ground you have dug (saved in your game) within `reach` of (x, z)?
 func dug_near(x: float, z: float, reach: float) -> bool:
@@ -1737,39 +1911,6 @@ func dug_near(x: float, z: float, reach: float) -> bool:
 		if Vector2((float(cp.x) + 0.5) * cs - x, (float(cp.z) + 0.5) * cs - z).length() < reach + cs:
 			return true
 	return false
-
-# Gives a lake its kind (lake_types.gd), and, where nobody has dug beside it, its kind's size and depth
-# and sometimes an island. The lake's middle stays put.
-func dress_lake(cell: Vector2i, p: Dictionary) -> void:
-	var rng := cell_rng(cell, 4343)
-	var x: float = p["x"]
-	var z: float = p["z"]
-	var kind := LakeTypes.pick(biome_at(x, z), rng)
-	p["type"] = kind
-	var t := LakeTypes.of(p)
-	var size_roll := rng.randf()
-	var depth_roll := rng.randf()
-	var island_roll := rng.randf()
-	var ia := rng.randf() * TAU
-	var id := rng.randf_range(0.05, 0.25)
-	var ir := rng.randf_range(0.12, 0.2)
-	if dug_near(x, z, float(p["radius"]) * 1.9 + 16.0):
-		return   # you have dug here: the lake keeps the shape your saved ground was made with
-	var sz: Array = t["size"]
-	var dp: Array = t["depth"]
-	var radius := minf(lerpf(float(sz[0]), float(sz[1]), size_roll), float(p["radius"]) if not p.get("new", false) else 60.0)
-	var depth := lerpf(float(dp[0]), float(dp[1]), depth_roll)
-	p["radius"] = radius
-	p["depth"] = depth
-	p["floor"] = float(p["rim"]) - depth
-	p["level0"] = float(p["rim"]) - 0.25 * depth
-	var bound := radius * 1.12 + 2.0
-	p["bound"] = Vector2(bound, bound)
-	p["stock"] = radius * radius * 10.0
-	p["stock_max"] = radius * radius * 10.0
-	if island_roll < float(t["island"]):
-		# An island off-centre, its top a little above the water.
-		p["island"] = Vector3(x + cos(ia) * radius * id, radius * ir, z + sin(ia) * radius * id)
 
 func gen_pool_cell(cell: Vector2i) -> void:
 	gen_pool_cell_inner(cell)
@@ -1845,8 +1986,8 @@ func gen_pool_cell_inner(cell: Vector2i) -> void:
 	pool_cells[cell] = list
 	var rng := cell_rng(cell, 777)
 	var origin := Vector2(cell) * float(Main.POOL_CELL)
-	if try_lake(cell, origin, list):
-		return
+	if add_lakes_touching(cell, list):
+		return   # a lake reaches into this square: no small pool beside it
 	if rng.randf() > Main.POOL_CHANCE:
 		return
 	for t in 8:

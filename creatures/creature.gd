@@ -1194,8 +1194,14 @@ var up := Vector3.UP
 var forward := Vector3.FORWARD
 var fall_speed := 0.0
 var can_climb := true
-var climbing := false        # currently on a trunk
+var climbing := false        # currently on a trunk (or, for a wall climber, any wall or ceiling)
 var climb_ok := false        # this frame trunks count as walkable instead of as walls
+# A wall climber (termites) climbs any surface the way the ant does, not just tree trunks: walls, the sides and roofs
+# of tunnels and chambers, rocks. When you are above it and it is after you, it heads for the nearest wall, goes up
+# it, over onto the ceiling if that is where you are, and comes back down when it has nothing to chase up there.
+var wall_climber := false
+var wall_aim := Vector3.INF       # the wall it is heading for to start a climb
+var wall_aim_time := 0.0
 
 # Trees carry a "climbable" tag (set where they are built in content.gd).
 # Banks of earth (the sides of a ditch, a dug trench, a steep little rise): bugs scramble up these
@@ -1232,7 +1238,11 @@ func watch_stuck(delta: float) -> void:
 
 func is_tree(hit: Dictionary) -> bool:
 	var c = hit.get("collider")
-	return is_instance_valid(c) and c is Node and (c as Node).has_meta("climbable")
+	if not (is_instance_valid(c) and c is Node):
+		return false
+	if wall_climber:
+		return true   # any solid surface will do
+	return (c as Node).has_meta("climbable")
 
 # Called at the start of walk_toward. Decides whether trunks are walkable this frame and, when
 # already up a tree with nothing to chase, turns the goal into "go back down".
@@ -1240,16 +1250,47 @@ func plan_climb(point: Vector3) -> Vector3:
 	climb_ok = false
 	if not can_climb or ant == null:
 		return point
-	var chasing := point.distance_to(ant.global_position) < 3.0
+	var chasing := point.distance_to(ant.global_position) < (6.0 if wall_climber else 3.0)
 	var ant_y := ant.global_position.y
 	if climbing:
 		climb_ok = true
+		if wall_climber and up.y < 0.2 and (not chasing or ant_y < global_position.y - 2.0):
+			climbing = false   # on a ceiling with nothing up here to chase, or you are below: it lets go and drops
+			return point
+		if wall_climber and chasing:
+			return ant.global_position   # on the wall or the ceiling: straight for you, whichever way that is
 		if chasing and ant_y > global_position.y - 1.5:
 			return point   # you are level with it or higher: keep going toward you
 		return global_position + Vector3.DOWN * 8.0
 	if chasing and ant_y > global_position.y + 2.5:
 		climb_ok = true
+		if wall_climber:
+			var flat := Vector2(ant.global_position.x - global_position.x, ant.global_position.z - global_position.z)
+			if flat.length() < 3.0 or (wall_aim != Vector3.INF and flat.length() < 9.0):
+				return nearest_wall()   # you are overhead: it makes for a wall to go up (and keeps to it once chosen)
+			return ant.global_position
+	wall_aim = Vector3.INF
 	return point
+
+# The nearest wall round it (for a wall climber to go up), looked for every so often; where it is now if none.
+func nearest_wall() -> Vector3:
+	var now := Time.get_ticks_msec() * 0.001
+	if wall_aim != Vector3.INF and now - wall_aim_time < 1.5:
+		return wall_aim
+	wall_aim_time = now
+	var from := global_position + Vector3.UP * (0.8 * maxf(size, 1.0))
+	var best := INF
+	wall_aim = global_position + forward * 4.0
+	for k in 12:
+		var a := TAU * float(k) / 12.0
+		var hit: Dictionary = call("cast", from, from + Vector3(cos(a), 0.0, sin(a)) * 16.0)
+		if hit.is_empty() or (hit["normal"] as Vector3).y > 0.5:
+			continue
+		var d := from.distance_to(hit["position"])
+		if d < best:
+			best = d
+			wall_aim = hit["position"]
+	return wall_aim
 
 # Steps onto a trunk when one is right in front and we want to go up it.
 func try_mount() -> void:

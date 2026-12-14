@@ -21,6 +21,8 @@ var fire_cd := 0.0
 var splash_t := 0.0
 var douse_splash_t := 0.0
 var acid_recovery_wait := 0.0
+var spray_on := false          # acid is spraying this frame (mound_raid.gd spoils nurseries with it)
+var spray_hit := Vector3.INF   # where it lands, or INF
 
 func setup(main: Main) -> void:
 	m = main
@@ -62,6 +64,8 @@ func handle_spray(delta: float) -> void:
 	var aim := -cam.global_transform.basis.z
 	var origin := jet_origin()
 	var end := spray.update(delta, spraying, origin, aim, m.ant.basis.y, m.get_world_3d().direct_space_state, [m.ant.get_rid()])
+	spray_on = spraying
+	spray_hit = end
 	# Where the spray lands: drops spatter and fizz over the patch it covers, and leave wet, etched spots.
 	splash_t -= delta
 	wet_t -= delta
@@ -74,6 +78,7 @@ func handle_spray(delta: float) -> void:
 
 	if not spraying:
 		return
+	give_away("acid smells of nothing a termite makes")
 
 	var spray_reach := Main.SPRAY_RANGE * m.ant.stat("spray_range")
 	var cone_cos := minf(0.96, 0.88 + 0.04 * (m.ant.stat("spray_range") - 1.0))
@@ -113,6 +118,11 @@ func recover_acid(delta: float) -> void:
 	var waiting := minf(delta, acid_recovery_wait)
 	acid_recovery_wait -= waiting
 	m.ant.acid = minf(m.ant.acid_max, m.ant.acid + Main.ACID_REGEN * (delta - waiting))
+
+# Something no termite would do: at a mound it gives you away through termite scent (mound_raid.gd).
+func give_away(why: String) -> void:
+	if m.mound_raid != null:
+		m.mound_raid.loud(why)
 
 # ---------- Ant classes ----------
 # Press E next to your queen to pick a class. Worker: fast, carries a lot. Soldier: tough,
@@ -274,6 +284,7 @@ func throw_ammo() -> void:
 	bomb.velocity = (aim + Vector3(0, 0.12, 0)).normalized() * Main.ROCK_SPEED
 	m.add_child(bomb)
 	bomb.global_position = m.ant.global_position + m.ant.basis.y * 0.9 + aim * 1.2
+	give_away("termites never throw things")
 
 func convert_soil_to_rock() -> void:
 	if m.building.build_mode or m.ant.controls_locked:
@@ -308,6 +319,7 @@ func throw_rock() -> void:
 	rock.velocity = (aim + Vector3(0, 0.12, 0)).normalized() * Main.ROCK_SPEED
 	m.add_child(rock)
 	rock.global_position = m.ant.global_position + m.ant.basis.y * 0.9 + aim * 1.2
+	give_away("termites never throw things")
 
 # ---------- Fire ----------
 # Fires only start when the ant lights one with resin (H). They burn, spread over grass,
@@ -444,6 +456,7 @@ func finish_line() -> void:
 	if lit > 0:
 		m.ant.inventory["resin"] = int(m.ant.inventory["resin"]) - cost
 		m.show_message("A line of fire, %d units long (%d resin). Creatures will not cross it." % [roundi(length), cost])
+		give_away("termites never light fires")
 	elif ground_problem != "":
 		m.show_message(ground_problem)
 
@@ -467,6 +480,7 @@ func light_fire() -> void:
 	if spawn_fire(pos, 7.0):
 		m.ant.inventory["resin"] = int(m.ant.inventory["resin"]) - 1
 		m.show_message("Fire lit. Hold J to put it out with water.")
+		give_away("termites never light fires")
 
 func fire_ground_problem(pos: Vector3) -> String:
 	if m.terrain.biome_at(pos.x, pos.z) == Main.SWAMP:

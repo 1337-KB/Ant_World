@@ -11,6 +11,7 @@ extends RefCounted
 const SHADER_CODE := """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://visuals/appear.gdshaderinc"
 #include "res://visuals/region_tint.gdshaderinc"
 
 global uniform vec3 ant_pos;
@@ -77,6 +78,7 @@ void vertex() {
 }
 
 void fragment() {
+	appear_dither(FRAGCOORD.xy);
 	if (fade_far > 0.0 && hash21(FRAGCOORD.xy) > 1.0 - smoothstep(fade_near, fade_far, dist)) {
 		discard;
 	}

@@ -500,6 +500,7 @@ func add_rock(x: float, z: float, r: float, rng: RandomNumberGenerator, biome: i
 #               brown-black crust on the faces turned to the sky and the sun, chipped in places
 const ROCK_SHADER := """
 shader_type spatial;
+#include "res://visuals/appear.gdshaderinc"
 uniform vec3 tint = vec3(0.7);
 uniform float speck = 0.5;      // how strongly it is speckled with mineral grains
 uniform float strata = 0.3;     // how strongly layered
@@ -563,6 +564,7 @@ void vertex() {
 }
 
 void fragment() {
+	appear_dither(FRAGCOORD.xy);
 	vec3 p = lp;
 	// The stone: the mesh's own shading, the rock's colour, mineral specks and broad mottling.
 	float mott = fbm(p * 0.9);
@@ -1021,8 +1023,8 @@ func nearest_relic(from: Vector2) -> Dictionary:
 func inland(x: float, z: float) -> bool:
 	if terrain.edge_dist(x, z) < float(Main.HALF - Main.LAND):
 		return false
-	if m.rival.blocks(x, z):
-		return false   # the red ants' nest stands in its own clearing (rival.gd)
+	if m.ant_colonies.blocks(x, z):
+		return false   # each red ant nest stands in its own clearing (dominion.gd)
 	return terrain.streams == null or not terrain.streams.near(x, z, 1.6)   # keep the river water clear; grass grows to the edge
 
 func region_step(budget_ms: float) -> void:
@@ -1040,6 +1042,9 @@ func region_step(budget_ms: float) -> void:
 		var item: Array = items.pop_front()
 		var t_item := m.perf.mark()
 		run_region_item(region_job, item)
+		var shown_node: Node3D = m.stream.region_nodes.get(region_job["key"])
+		if shown_node != null and shown_node.visible:
+			m.stream.fade_in_new(shown_node)   # what this step put up fades in, rather than popping (streaming.gd)
 		var spawns: Array = region_job.get("spawns", [])
 		if not spawns.is_empty():
 			region_job.erase("spawns")
@@ -1064,14 +1069,15 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	for i in ceili(Main.GRASS_CLUMPS_PER_REGION / 40.0):
 		items.append(["grass", 40])
 	items.append(["build_grass"])
-	for i in ceili(Main.PEBBLES_PER_REGION / 60.0):
-		items.append(["pebbles", 60])
+	for i in ceili(Main.PEBBLES_PER_REGION / 20.0):
+		items.append(["pebbles", 20])   # in short steps: 60 at once could take a whole frame's building time
 	items.append(["pavement"])
 	items.append(["build_pebbles"])
 	for i in ceili(Main.FLORA_PATCHES_PER_REGION / 6.0):
 		items.append(["flora", 10])   # 6 before woodlands; each try is now kept in proportion to the woodland's undergrowth
 	items.append(["shore", 90])
-	items.append(["glade", 60])
+	for part in 3:
+		items.append(["glade", 20, part])   # in short steps, like the pebbles
 	items.append(["cabin"])
 	items.append(["cornfield"])
 	items.append(["features"])
@@ -1122,7 +1128,7 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 		"shore":
 			region_shore(job, item[1])
 		"glade":
-			region_glade(job, item[1])
+			region_glade(job, item[1], item[2] if item.size() > 2 else 0)
 		"cabin":
 			region_cabin(job)
 		"cornfield":
@@ -1158,7 +1164,7 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 		"colony":
 			m.pop.region_colony(job)
 		"rival":
-			m.rival.region(job)   # the red ants' nest, if it stands here (rival.gd)
+			m.ant_colonies.region(job)   # the rival ants' nests that stand here (ant_colonies.gd)
 		"planted":
 			m.planting.region(job)   # what you planted here (planting.gd)
 		"thicket":
@@ -1220,6 +1226,7 @@ func region_antlion(job: Dictionary) -> void:
 # Spring grass blades (spring_grass.gd) in the grassy biomes: bent over by a dew drop, they fling the ant.
 const SPRING_TRIES := 3
 const SPRING_CHANCE := 0.55
+const PLAINS_SPRING_KEEP := 0.3   # the share of the plains' spring grass blades kept
 const SPRING_BIOMES := [Main.FOREST, Main.HIGHLANDS, Main.SWAMP, Main.SAVANNA, Main.PLAINS]
 
 func region_springs(job: Dictionary) -> void:
@@ -1231,6 +1238,8 @@ func region_springs(job: Dictionary) -> void:
 		var biome := terrain.biome_at(p.x, p.y)
 		if not SPRING_BIOMES.has(biome) or not inland(p.x, p.y) or terrain.near_pool(p.x, p.y, 2.5):
 			continue
+		if biome == Main.PLAINS and spot_roll(p.x, p.y, 4471) > PLAINS_SPRING_KEEP:
+			continue   # far fewer on the open plains
 		if near_obstacle(p.x, p.y, 3.0) or Vector2(p.x, p.y).distance_to(Main.STORAGE_XZ) < 8.0:
 			continue
 		var k := terrain.surface_kind(p.x, p.y)
@@ -1851,10 +1860,74 @@ func build_pebbles(job: Dictionary) -> void:
 		m.stream.decor_sets.append({"mm": mm, "pos": b["pos"], "hidden": hidden, "bodies": b["bodies"], "rect": m.stream.region_rect(key)})
 		recheck_dug_decor(m.stream.decor_sets[m.stream.decor_sets.size() - 1])
 
-func forest_log_allowed(x: float, z: float) -> bool:
-	return terrain.biome_at(x, z) == Main.FOREST
+# A fallen log only lies in the forest, and its whole length too: one lying at the edge of the woods used to reach
+# out over the open grass of the plains.
+func forest_log_allowed(x: float, z: float, reach := 9.0) -> bool:
+	if terrain.biome_at(x, z) != Main.FOREST:
+		return false
+	for i in 8:
+		var a := TAU * float(i) / 8.0
+		if terrain.biome_at(x + cos(a) * reach, z + sin(a) * reach) == Main.PLAINS:
+			return false
+	return true
 
-# One big solid thing now and then: a fallen log, a hollow stump or a half-buried bottle cap.
+# Everything that is built once and then shared, built now while the game opens, so none of it is first built the
+# moment it comes into view (each took 10 to 500 ms, a stutter as you walked into a new kind of land): every tree
+# kind's variants and their merged collision (trees.gd), the fallen logs, the landmarks, and every flower, mushroom and
+# bush with its material, and the rare finds.
+const PINE_LEAVES := [Color(0.60, 0.76, 0.74), Color(0.08, 0.28, 0.14)]   # add_plant's frosted and highland pines (add_pine)
+func warm_caches() -> void:
+	for step: Array in warm_steps():
+		(step[1] as Callable).call()
+
+# The same work as warm_caches, in steps the loading screen (main.gd) can show between: [what it is, the work].
+# The trees come from the bake on disk when there is one (trees.gd), and only the kinds missing from it are built,
+# then the bake is saved again.
+var trees_built := false
+func warm_steps() -> Array:
+	var steps: Array = []
+	steps.append(["Unpacking the trees", func() -> void:
+		Trees.load_bake()
+		trees_built = false])
+	for kind: String in Trees.VARIANTS:
+		steps.append(["Growing the trees: " + kind.replace("_", " "), func() -> void:
+			trees_built = Trees.warm([kind]) or trees_built])
+	steps.append(["Growing the pines", func() -> void:
+		for leaf: Color in PINE_LEAVES:
+			trees_built = Trees.warm(["pine"], leaf) or trees_built
+		if trees_built:
+			Trees.save_bake()])
+	steps.append(["Felling logs", func() -> void:
+		for variant in 2:
+			var bark := Color(0.36, 0.25, 0.16) if variant == 0 else Color(0.46, 0.4, 0.32)
+			for look in 15:
+				var mesh := LogMaker.get_mesh(7.0, 0.9, bark, 11 + variant * 7 + look % 3, look % 5 < 3)
+				if not mesh.has_meta("_static_collision_shape"):
+					var shape := mesh.create_trimesh_shape()
+					shape.backface_collision = true
+					mesh.set_meta("_static_collision_shape", shape)
+		for kind in range(1, 4):
+			for variant in (3 if kind == 2 else 2):
+				var lm := Flora.get_landmark_mesh(kind, variant)
+				if not lm.has_meta("_static_collision_shape"):
+					var shape := lm.create_trimesh_shape()
+					shape.backface_collision = true
+					lm.set_meta("_static_collision_shape", shape)
+		if landmark_mat == null:
+			landmark_mat = Flora.landmark_material()
+		CornField.stalk_meshes()
+		CornField.material()
+		RareFinds.load_log()
+		RareFinds.load_antler()])
+	steps.append(["Planting flowers", func() -> void:
+		for species in Flora.NAMES.size():
+			Flora.get_mesh(species)
+			if not flora_mats.has(species):
+				flora_mats[species] = Flora.make_material(species, Main.GRASS_FADE_START, Main.GRASS_FADE_END)])
+	return steps
+
+# One big solid thing now and then: a fallen log, a hollow stump or a half-buried bottle cap. None on the plains
+# (flora.gd LANDMARK_WEIGHTS), and no log reaching onto them.
 func region_landmark(job: Dictionary) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	if rng.randf() > Main.LANDMARK_CHANCE:
@@ -1870,6 +1943,8 @@ func region_landmark(job: Dictionary) -> void:
 	if kind < 0:
 		return
 	var variant := rng.randi() % (3 if kind == 2 else 2)
+	if kind == 0 and not forest_log_allowed(x, z, 5.0):
+		return
 	var gy := terrain.ground_height(x, z)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
@@ -2039,7 +2114,7 @@ func region_cabin(job: Dictionary) -> void:
 			if site.is_empty() or not site.get("cabin", false):
 				continue
 			if m.stream.region_key(float(site["x"]), float(site["z"])) == key:
-				Cabin.build(self, site)
+				Cabin.build(self, site, job)
 
 # Plants the part of any corn field that falls inside this square (see corn_field.gd).
 func region_cornfield(job: Dictionary) -> void:
@@ -2054,15 +2129,19 @@ func region_cornfield(job: Dictionary) -> void:
 		for dz in range(-1, 2):
 			var site := terrain.farm_site(Vector2i(cx + dx, cz + dz))
 			if not site.is_empty():
-				CornField.build_region(self, site, key)
+				CornField.build_region(self, site, key, job)
 
-func region_glade(job: Dictionary, tries: int) -> void:
-	var mid := region_spot(job, Main.REGION_SIZE * 0.5 - 0.01)
-	var near := terrain.glade_at(mid.x, mid.y)
-	var half := Main.REGION_SIZE * 0.5
-	for o in [Vector2(-half, -half), Vector2(half, -half), Vector2(-half, half), Vector2(half, half)]:
-		near = maxf(near, terrain.glade_at(mid.x + o.x, mid.y + o.y))
-	if near <= 0.0:
+func region_glade(job: Dictionary, tries: int, part := 0) -> void:
+	# The first step looks whether any glade reaches this square; the later steps only carry on its tries, so the
+	# square's dice are used exactly as when it was one step.
+	if part == 0:
+		var mid := region_spot(job, Main.REGION_SIZE * 0.5 - 0.01)
+		var near := terrain.glade_at(mid.x, mid.y)
+		var half := Main.REGION_SIZE * 0.5
+		for o in [Vector2(-half, -half), Vector2(half, -half), Vector2(-half, half), Vector2(half, half)]:
+			near = maxf(near, terrain.glade_at(mid.x + o.x, mid.y + o.y))
+		job["glade_near"] = near
+	if float(job.get("glade_near", 0.0)) <= 0.0:
 		return   # no glade anywhere in this square
 	var rng: RandomNumberGenerator = job["rng"]
 	var buckets: Dictionary = job["flora"]

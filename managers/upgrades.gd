@@ -232,7 +232,7 @@ func set_values() -> void:
 	a.energy_max = ENERGY[level("speed")]
 	a.acid_dmg_k = ACID_DMG[level("acid")]
 	a.acid_range_k = ACID_RANGE[level("acid")]
-	a.acid_max = ACID_TANK[level("acid")]
+	a.acid_max = ACID_TANK[level("acid")] * m.dominion.acid_tank_k()
 	a.health_k = HEALTH_K[level("health")]
 	a.regen = REGEN[level("health")]
 
@@ -248,7 +248,7 @@ func apply_stats(drop: bool = true) -> void:
 	var al := level("acid")
 	a.acid_dmg_k = ACID_DMG[al]
 	a.acid_range_k = ACID_RANGE[al]
-	a.acid_max = ACID_TANK[al]
+	a.acid_max = ACID_TANK[al] * m.dominion.acid_tank_k()   # conquering the forest's red wood ants adds to it
 	a.acid = minf(a.acid, a.acid_max)
 	# Health keeps its share of the bar when the most you can have changes.
 	var hl := level("health")

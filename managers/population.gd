@@ -26,8 +26,9 @@ func live_colony_state() -> Array:
 		var stocked := int(stock.get("sugar", 0)) + int(stock.get("pebble", 0)) + int(stock.get("fiber", 0)) > 0
 		var max_hp := 1500.0 if col.get("great", false) else 400.0
 		var hurt: bool = col.has("saved_qhp") and float(col["saved_qhp"]) < max_hp - 0.5
-		if stocked or hurt:
-			out.append({"cell": cell, "stock": stock.duplicate(), "qhp": float(col.get("saved_qhp", max_hp))})
+		var spoiled := MoundDefense.spoiled_list(col)
+		if stocked or hurt or not spoiled.is_empty():
+			out.append({"cell": cell, "stock": stock.duplicate(), "qhp": float(col.get("saved_qhp", max_hp)), "spoiled": spoiled})
 	return out
 
 # When a queen is unloaded (you walked away), remember how hurt she was.
@@ -44,6 +45,8 @@ func restore_live_state(list: Array) -> void:
 		for k in e["stock"]:
 			stock[k] = int(e["stock"][k])
 		col["saved_qhp"] = float(e["qhp"])
+		for i in e.get("spoiled", []):
+			MoundDefense.spoil(col, int(i))
 
 # ---------- Dens ----------
 # Each creature home gets one den a few steps away (den.gd), kept while its land is loaded, so a
@@ -82,6 +85,23 @@ func den_for(home: Vector3, kind: String, size: float) -> Vector3:
 	d.global_position = p + Vector3(0, 0.02, 0)
 	dens[key] = d
 	return p
+
+# The first of each sculpted animal to appear loads its body and makes its materials: 60 to 650 ms (the grasshopper,
+# the pseudoscorpion and the dung beetle are the slowest), a hard stutter the first time you meet one. So one of each
+# is made and thrown away while the game opens, far below the world; after that each new one costs a few ms.
+func warm_creatures() -> void:
+	var holder := Node3D.new()
+	holder.position = Vector3(0, -5000, 0)
+	m.add_child(holder)
+	var mantis := BiomeHunter.new()
+	mantis.kind = BiomeHunter.Kind.MANTIS
+	var scorpion := BiomeHunter.new()
+	scorpion.kind = BiomeHunter.Kind.PSEUDOSCORPION
+	for c: Node in [TermiteWorker.new(), TermiteSoldier.new(), TermiteQueen.new(), Beetle.new(), DungBeetle.new(),
+			Grasshopper.new(), Centipede.new(), mantis, scorpion]:
+		holder.add_child(c)
+		c.free()
+	holder.free()
 
 func spawn_firefly(pos: Vector3, vary := true) -> void:
 	var f := Firefly.new()
@@ -259,6 +279,13 @@ func _on_creature_died(c: Creature) -> void:
 		p.amount = randi_range(1, 3)
 		m.add_child(p)
 		p.global_position = c.global_position
+	if c is TermiteWorker and not (c as TermiteWorker).colony.get("dead", false):
+		# Its scent stays on what is left of it: wear it to pass for one of the colony (mound_raid.gd).
+		var sc := Pickup.new()
+		sc.kind = "scent"
+		sc.amount = 1
+		m.add_child(sc)
+		sc.global_position = c.global_position + Vector3(0.5, 0.2, 0.3)
 	if not c.respawns:
 		return
 	var home := c.home
@@ -380,7 +407,12 @@ func spawn_termite(col: Dictionary, kind: String) -> void:
 		var s := TermiteSoldier.new()
 		s.colony = col
 		var posts: Array = col["posts"]
-		pos = posts[randi() % posts.size()]
+		# Posts are kept in a fixed order (mound_defense.gd), so the same mound is always guarded the same way.
+		var slot := MoundDefense.next_post(col)
+		s.post = slot[0]
+		s.post_slot = slot[1]
+		s.royal = MoundDefense.is_royal_post(col, s.post)
+		pos = posts[s.post]
 		col["soldiers"] = int(col["soldiers"]) + 1
 		c = s
 	else:
@@ -406,6 +438,9 @@ func spawn_termite(col: Dictionary, kind: String) -> void:
 	c.died.connect(_on_creature_died)
 	rn.add_child(c)
 	c.global_position = pos + Vector3(randf_range(-1.0, 1.0), 0.6, randf_range(-1.0, 1.0))
+	if c is TermiteSoldier and not (c as TermiteSoldier).royal and MoundDefense.alarmed(col) \
+			and MoundDefense.hunters_alive(col) < MoundDefense.RESPONDERS:
+		MoundDefense.enlist(col, c)   # laid during the alarm: it makes up the hunters' numbers
 
 func colony_destroyed(col: Dictionary) -> void:
 	if col["dead"]:

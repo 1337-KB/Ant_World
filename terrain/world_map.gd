@@ -9,14 +9,10 @@ extends Control
 # Up on the map is the -Z direction of the world; right is +X.
 
 const SIZE := 384                 # the map picture is SIZE x SIZE pixels for the whole world
-const DENSITY_SIZE := SIZE / 2
 const REVEAL_RADIUS := 1000.0     # world units around you that become explored
 const FOG_ALPHA := 0.6            # how dark the unexplored land is (the biomes still show)
 const ZOOMS := [1500.0, 4000.0, 14400.0, 24000.0]   # world units across the map window (the last is the whole world)
-const Engraving := preload("res://terrain/map_engraving.gd")
 const Symbols := preload("res://terrain/map_symbols.gd")
-const MAP_FONT := preload("res://ui/fonts/Lora.ttf")
-const LABEL_FONT := preload("res://ui/fonts/Lora-Italic.ttf")
 const BIOME_COLORS := [
 	Color(0.25, 0.60, 0.22),   # forest
 	Color(0.90, 0.78, 0.45),   # desert
@@ -31,15 +27,13 @@ const WATER_COLOR := Color(0.2, 0.45, 0.75)
 
 var half := Main.HALF * 1.0
 var biome_fn: Callable         # (x, z) -> biome index
-var biome_weights_fn: Callable # six terrain blend weights, with forest as the remainder
-var vegetation_fn: Callable    # generated vegetation density, normalized to 0..1
+var biome_weights_fn: Callable # (set by the HUD; the map paints whole biomes from biome_fn)
+var vegetation_fn: Callable    # (set by the HUD; not drawn)
 var edge_fn: Callable          # (x, z) -> distance to the world's edge
 var river_width := 17.0
 
 var base_img: Image
 var base_tex: ImageTexture
-var vegetation_img: Image
-var vegetation_tex: ImageTexture
 var fog_img: Image
 var fog_tex: ImageTexture
 var next_row := 0              # the biome picture is painted a few rows per frame
@@ -63,9 +57,8 @@ var rafts: Array = []          # world (x, z) of leaf rafts you have seen
 var pigments: Array = []       # {"pos": Vector2, "kind": String} for dye stones you have come near (pigments.gd)
 var relics: Array = []         # {"pos": Vector2, "biome": int} for biome relics you have seen
 var bosses: Array = []         # {"pos": Vector2 (where you saw it), "name": String, "node": Node}
-var rival_pos := Vector2.INF   # the red ants' nest, once you have found it (rival.gd)
-var rival_level := 1
-var rival_dead := false
+var rival_nests: Array = []    # the red ants' nests you have found: {pos, kind ("rival" or "outpost" once yours), text} (dominion.gd)
+const TITLE := "SPAWN POINT"
 const RELIC_NAMES := {1: "Desert rose", 2: "Amethyst geode", 3: "Ice crystals", 4: "Amber relic", 5: "Ammonite fossil"}
 # Each kind's marker size relative to the zoom's base marker size; unlisted kinds are 1.
 const STAMP_SIZES := {"player": 1.25, "spawn": 1.15, "queen": 1.1, "rival": 1.1, "boss": 1.1, "lake": 0.85, "waterfall": 0.85, "pigment": 0.75, "raft": 0.75}
@@ -78,24 +71,21 @@ var backdrop: Control
 var land: Control
 var land_mat: ShaderMaterial
 var map_rect := Rect2()
-var paper_rect := Rect2()
 var view_min := Vector2.ZERO
 var view_span := 1500.0
 
 const INK := Color(0.20, 0.14, 0.07)
 const PAPER := Color(0.93, 0.87, 0.70)
-const RIVER_INK := Color(0.34, 0.43, 0.39, 0.85)
+const RIVER_INK := Color(0.22, 0.40, 0.56, 0.85)
 
 const LAND_SHADER := """
 shader_type canvas_item;
 uniform sampler2D fog : filter_linear, repeat_disable;
-uniform sampler2D vegetation_map : filter_linear, repeat_disable;
 uniform vec2 vmin;
 uniform float span;
 uniform float half_w;
 uniform float fog_alpha;
 uniform bool preview_unexplored = false;
-uniform vec4 chart_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
 float h21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -121,8 +111,7 @@ float fbm(vec2 p) {
 }
 
 void fragment() {
-	vec2 map_uv = (UV - chart_rect.xy) / chart_rect.zw;
-	vec2 w = vmin + map_uv * span;
+	vec2 w = vmin + UV * span;
 	vec2 tuv = (w + half_w) / (2.0 * half_w);
 	// The paper: a warm sheet with slow tone changes, fibres and a few faint stains.
 	float tone = fbm(UV * 3.0 + 1.3);
@@ -132,8 +121,7 @@ void fragment() {
 	vec2 c = UV - 0.5;
 	paper *= 1.0 - 0.22 * smoothstep(0.32, 0.72, length(c) * 1.1);   // edges of the sheet a little darker
 	vec3 col = paper;
-	if (all(greaterThanEqual(map_uv, vec2(0.0))) && all(lessThanEqual(map_uv, vec2(1.0))) &&
-		all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0)))) {
+	if (all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0)))) {
 		float seen = 1.0 - clamp(texture(fog, tuv).a / fog_alpha, 0.0, 1.0);
 		if (preview_unexplored) {
 			seen = 1.0;
@@ -147,27 +135,22 @@ void fragment() {
 		vec2 tx = 1.0 / vec2(textureSize(TEXTURE, 0));
 		vec2 bend = vec2(fbm(w / 90.0 + 3.1), fbm(w / 90.0 - 7.7)) - 0.5;
 		vec2 suv = tuv + bend * tx * 2.2;
-		vec3 b = texture(TEXTURE, suv).rgb * 0.25;
-		for (int x = -1; x <= 1; x++) {
-			for (int y = -1; y <= 1; y++) {
-				if (x != 0 || y != 0) {
-					float weight = (x == 0 || y == 0) ? 0.125 : 0.0625;
-					b += texture(TEXTURE, suv + vec2(float(x), float(y)) * tx * 2.5).rgb * weight;
-				}
-			}
-		}
+		vec3 b = texture(TEXTURE, suv).rgb * 0.4;
+		b += texture(TEXTURE, suv + vec2(0.5, 0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(-0.5, 0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(0.5, -0.5) * tx).rgb * 0.15;
+		b += texture(TEXTURE, suv + vec2(-0.5, -0.5) * tx).rgb * 0.15;
 		float l = dot(b, vec3(0.3, 0.59, 0.11));
-		vec3 tint = mix(vec3(1.0), mix(vec3(l), b, 0.45), 0.60);
+		vec3 tint = mix(vec3(1.0), mix(vec3(l), b, 0.65), 0.68);
 		float gran = 0.5 * vn(w / 16.0) + 0.5 * vn(w / 6.0);   // pigment settling into the paper
 		vec3 inked = paper * tint * (0.93 + 0.1 * gran);
-		// Broad, world-fixed planting washes leave the original paper fibres intact.
-		vec2 dv = 1.0 / vec2(textureSize(vegetation_map, 0));
-		float vegetation = texture(vegetation_map, tuv).r * 0.4;
-		vegetation += texture(vegetation_map, tuv + vec2(dv.x, 0.0)).r * 0.15;
-		vegetation += texture(vegetation_map, tuv - vec2(dv.x, 0.0)).r * 0.15;
-		vegetation += texture(vegetation_map, tuv + vec2(0.0, dv.y)).r * 0.15;
-		vegetation += texture(vegetation_map, tuv - vec2(0.0, dv.y)).r * 0.15;
-		inked *= 1.0 - smoothstep(0.15, 0.9, vegetation) * 0.34;
+		// Biome borders as a thin ink line, only once the picture is fine enough on screen for it.
+		vec2 px = fwidth(tuv) * 1.2;
+		float fine = 1.0 - smoothstep(1.5, 4.0, tx.x / fwidth(tuv).x);
+		float diff = length(texture(TEXTURE, suv + vec2(px.x, 0.0)).rgb - texture(TEXTURE, suv - vec2(px.x, 0.0)).rgb)
+			+ length(texture(TEXTURE, suv + vec2(0.0, px.y)).rgb - texture(TEXTURE, suv - vec2(0.0, px.y)).rgb);
+		float line = smoothstep(0.05, 0.25, diff) * fine;
+		inked = mix(inked, vec3(0.30, 0.22, 0.12), line * 0.4);
 		col = mix(paper, inked, wash);
 		col *= 1.0 - rim * 0.3;   // the wash pools darker at its edge as it dries
 	}
@@ -183,11 +166,8 @@ func _ready() -> void:
 			preview_unexplored = false
 	)
 	base_img = Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
-	base_img.fill(Color(0.1, 0.1, 0.1, 0.0))
+	base_img.fill(Color(0.1, 0.1, 0.1))
 	base_tex = ImageTexture.create_from_image(base_img)
-	vegetation_img = Image.create(DENSITY_SIZE, DENSITY_SIZE, false, Image.FORMAT_R8)
-	vegetation_img.fill(Color.BLACK)
-	vegetation_tex = ImageTexture.create_from_image(vegetation_img)
 	fog_img = Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 	fog_img.fill(Color(0.02, 0.02, 0.03, FOG_ALPHA))
 	fog_tex = ImageTexture.create_from_image(fog_img)
@@ -206,7 +186,7 @@ func _ready() -> void:
 	land_mat = ShaderMaterial.new()
 	land_mat.shader = sh
 	land.material = land_mat
-	land.draw.connect(func() -> void: land.draw_texture_rect(base_tex, paper_rect, false))
+	land.draw.connect(func() -> void: land.draw_texture_rect(base_tex, map_rect, false))
 	add_child(land)
 
 ## True where you have been near enough for the map to be inked in.
@@ -238,29 +218,11 @@ func paint_step(rows: int = 4) -> void:
 			var c: Color
 			if edge_fn.call(wx, wz) < river_width + 20.0:
 				c = WATER_COLOR
-				c.a = 0.0
 			else:
-				if biome_weights_fn.is_valid():
-					var weights: PackedFloat32Array = biome_weights_fn.call(wx, wz)
-					var forest := 1.0
-					c = Color(0, 0, 0, 0)
-					for i in weights.size():
-						c += BIOME_COLORS[i + 1] * weights[i]
-						forest -= weights[i]
-					c += BIOME_COLORS[Main.FOREST] * maxf(0.0, forest)
-				else:
-					c = BIOME_COLORS[int(biome_fn.call(wx, wz))]
+				c = BIOME_COLORS[int(biome_fn.call(wx, wz))]
 			base_img.set_pixel(px, py, c)
-			if px % 2 == 0 and py % 2 == 0:
-				var dx := (float(px / 2) + 0.5) / DENSITY_SIZE * half * 2.0 - half
-				var dz := (float(py / 2) + 0.5) / DENSITY_SIZE * half * 2.0 - half
-				var density := 0.0
-				if vegetation_fn.is_valid() and float(edge_fn.call(dx, dz)) >= river_width + 20:
-					density = clampf(float(vegetation_fn.call(dx, dz)), 0, 1)
-				vegetation_img.set_pixel(px / 2, py / 2, Color(density, 0, 0))
 		next_row += 1
 	base_tex.update(base_img)
-	vegetation_tex.update(vegetation_img)
 
 func world_to_px(x: float, z: float) -> Vector2:
 	return Vector2((x + half) / (half * 2.0), (z + half) / (half * 2.0)) * SIZE
@@ -358,18 +320,15 @@ func _process(_delta: float) -> void:
 	if visible:
 		var side := minf(size.x, size.y) * 0.84
 		map_rect = Rect2((size - Vector2(side, side)) * 0.5, Vector2(side, side))
-		paper_rect = map_rect.grow_individual(18, minf(62, map_rect.position.y - 4), 18, minf(64, size.y - map_rect.end.y - 4))
 		view_span = ZOOMS[zoom_index]
 		var vc := Vector2(player_pos.x, player_pos.z) if view_span < half * 2.0 else Vector2.ZERO
 		view_min = vc - Vector2(view_span, view_span) * 0.5
 		land_mat.set_shader_parameter("fog", fog_tex)
-		land_mat.set_shader_parameter("vegetation_map", vegetation_tex)
 		land_mat.set_shader_parameter("vmin", view_min)
 		land_mat.set_shader_parameter("span", view_span)
 		land_mat.set_shader_parameter("half_w", half)
 		land_mat.set_shader_parameter("fog_alpha", FOG_ALPHA)
 		land_mat.set_shader_parameter("preview_unexplored", preview_unexplored)
-		land_mat.set_shader_parameter("chart_rect", Vector4((map_rect.position.x - paper_rect.position.x) / paper_rect.size.x, (map_rect.position.y - paper_rect.position.y) / paper_rect.size.y, map_rect.size.x / paper_rect.size.x, map_rect.size.y / paper_rect.size.y))
 		queue_redraw()
 		land.queue_redraw()
 		backdrop.queue_redraw()
@@ -379,13 +338,27 @@ func compass(v: Vector2) -> String:
 	var names := ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
 	return names[int(roundf(a / 45.0)) % 8]
 
-## Double ink rules and small engraved corners, leaving the original textured paper exposed.
+## The frame: a wine band with a row of gold teeth, like the edge of a stamped cloth.
 func draw_border(rect: Rect2) -> void:
-	draw_rect(rect.grow(9), Color(0.46, 0.33, 0.18), false, 1.2)
-	draw_rect(rect.grow(5), Color(0.65, 0.49, 0.28), false, 0.8)
-	draw_rect(rect.grow(-3), Color(INK, 0.4), false, 0.8)
-	for corner: Vector2 in [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]:
-		draw_arc(corner, 5, 0, TAU, 16, Color(0.49, 0.34, 0.19), 1.0, true)
+	var band := 9.0
+	draw_rect(rect.grow(band * 0.5), MapIcons.WINE[1], false, band)
+	draw_rect(rect.grow(band + 1.0), MapIcons.GOLD[0], false, 2.0)
+	draw_rect(rect, MapIcons.GOLD[0], false, 1.5)
+	var gold: Color = MapIcons.GOLD[0]
+	var step := 14.0
+	var n := int(rect.size.x / step)
+	for i in n:
+		var x := rect.position.x + (float(i) + 0.5) * rect.size.x / float(n)
+		for top in [true, false]:
+			var y := rect.position.y - band * 0.5 if top else rect.end.y + band * 0.5
+			draw_colored_polygon(PackedVector2Array([Vector2(x - 3.5, y + 2.5), Vector2(x + 3.5, y + 2.5), Vector2(x, y - 2.5)]) if top else PackedVector2Array([Vector2(x - 3.5, y - 2.5), Vector2(x + 3.5, y - 2.5), Vector2(x, y + 2.5)]), gold)
+	n = int(rect.size.y / step)
+	for i in n:
+		var y := rect.position.y + (float(i) + 0.5) * rect.size.y / float(n)
+		for left in [true, false]:
+			var x := rect.position.x - band * 0.5 if left else rect.end.x + band * 0.5
+			var d := 1.0 if left else -1.0
+			draw_colored_polygon(PackedVector2Array([Vector2(x + 2.5 * d, y - 3.5), Vector2(x + 2.5 * d, y + 3.5), Vector2(x - 2.5 * d, y)]), gold)
 
 ## Where to write biome names across the window: one per large patch of a biome.
 ## Kept until the window moves, since it samples the biome function a few hundred times.
@@ -436,11 +409,13 @@ func map_marker(kind: String, world: Vector2, text: String, priority: int, extra
 	return marker
 
 func marker_obstacles(rect: Rect2) -> Array[Rect2]:
-	var title_width := minf(300.0, rect.size.x - 70.0)
+	# The title cartouche across the top, the compass in the top right corner and the fog hint at the bottom left.
+	var font := ThemeDB.fallback_font
+	var title_width := font.get_string_size(TITLE, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x + 18.0 * 3.6 + 8.0
 	return [
-		Rect2(Vector2(rect.get_center().x - title_width * 0.5, rect.position.y), Vector2(title_width, 68)),
-		Rect2(Vector2(rect.end.x - 66, rect.position.y + 16), Vector2(62, 70)),
-		Rect2(Vector2(rect.position.x + 8, rect.end.y - 42), Vector2(minf(400, rect.size.x - 16), 34)),
+		Rect2(Vector2(rect.get_center().x - title_width * 0.5, rect.position.y + 4), Vector2(title_width, 40)),
+		Rect2(Vector2(rect.end.x - 62, rect.position.y + 22), Vector2(56, 56)),
+		Rect2(Vector2(rect.position.x + 8, rect.end.y - 34), Vector2(minf(330, rect.size.x - 16), 26)),
 	]
 
 func marker_layout(rect: Rect2, vmin: Vector2, span: float) -> Array[Dictionary]:
@@ -450,8 +425,8 @@ func marker_layout(rect: Rect2, vmin: Vector2, span: float) -> Array[Dictionary]
 	]
 	if queen_pos != Vector2.INF:
 		raw.append(map_marker("queen", queen_pos, "Your queen", 1))
-	if rival_pos != Vector2.INF:
-		raw.append(map_marker("rival", rival_pos, "Red ants (gone)" if rival_dead else "Red ant nest (level %d)" % rival_level, 2, {"dead": rival_dead}))
+	for nest: Dictionary in rival_nests:
+		raw.append(map_marker(nest["kind"], nest["pos"], nest["text"], 2, {"dead": bool(nest.get("dead", false))}))
 	for boss: Dictionary in bosses:
 		raw.append(map_marker("boss", boss["pos"], boss["name"], 2))
 	for spec: Array in [[cabins, "cabin", "Cabin"], [farms, "farm", "Corn field"], [outposts, "outpost", "Outpost"]]:
@@ -479,39 +454,24 @@ func marker_layout(rect: Rect2, vmin: Vector2, span: float) -> Array[Dictionary]
 		for at: Vector2 in rafts:
 			raw.append(map_marker("raft", at, "Leaf raft", 8))
 
-	var grouped: Array[Dictionary] = []
-	var cells := {}
-	var cell_width: float = [48.0, 56.0, 64.0, 72.0][zoom_index] * span / rect.size.x
-	for marker in raw:
-		var world: Vector2 = marker["world"]
-		var screen := rect.position + (world - vmin) / span * rect.size.x
-		if not rect.grow(-20).has_point(screen):
-			continue
-		var kind: String = marker["kind"]
-		var cluster: bool = kind in ["lake", "mound", "pigment", "waterfall", "raft"] and not marker.get("nearest", false)
-		if cluster:
-			var cell := Vector2i(floori(world.x / cell_width), floori(world.y / cell_width))
-			var key := "%s:%s:%d:%d" % [kind, marker.get("dead", false), cell.x, cell.y]
-			if cells.has(key):
-				var group: Dictionary = grouped[cells[key]]
-				group["world"] = (Vector2(group["world"]) * int(group["count"]) + world) / (int(group["count"]) + 1)
-				group["count"] += 1
-				if kind == "pigment":
-					for colour: String in marker["colours"]:
-						group["colours"][colour] = int(group["colours"].get(colour, 0)) + 1
-				continue
-			cells[key] = grouped.size()
-		grouped.append(marker)
+	# Every symbol stands exactly where its place is: nothing is pushed aside to make room (that put icons hundreds of
+	# units from what they mark). Where symbols of one kind would sit on top of each other they share one symbol with
+	# a count, standing on the real spot of the first of them (never an average between them, which could be empty
+	# ground). Where a symbol would cover a more important one of another kind, it is left off until you zoom in.
 	var player := Vector2(player_pos.x, player_pos.z)
-	grouped.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+	raw.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["priority"] != b["priority"]:
 			return a["priority"] < b["priority"]
-		return Vector2(a["world"]).distance_squared_to(player) < Vector2(b["world"]).distance_squared_to(player))
+		var da := Vector2(a["world"]).distance_squared_to(player)
+		var db := Vector2(b["world"]).distance_squared_to(player)
+		if da != db:
+			return da < db
+		return Vector2(a["world"]).x < Vector2(b["world"]).x)
+	var base_radius: float = [13.0, 11.5, 10.0, 8.5][zoom_index]
 	var result: Array[Dictionary] = []
 	var occupied := marker_obstacles(rect)
-	var base_radius: float = [13.0, 11.5, 10.0, 8.5][zoom_index]
 	var reserved_labels := false
-	for marker in grouped:
+	for marker in raw:
 		if marker["priority"] >= 5 and not reserved_labels:
 			for label in marker_labels(result, rect):
 				occupied.append(label["bounds"])
@@ -520,19 +480,27 @@ func marker_layout(rect: Rect2, vmin: Vector2, span: float) -> Array[Dictionary]
 		var kind: String = marker["kind"]
 		var radius := base_radius * float(STAMP_SIZES.get(kind, 1.0))
 		var extent := radius * 1.35 + 3.0
-		if int(marker["count"]) > 1:
-			var badge := count_badge(radius, str(marker["count"]))
-			extent = maxf(extent, badge.x + badge.y + 2.0)
-		var offsets: Array[Vector2] = [Vector2.ZERO]
-		if marker["priority"] <= 4 and kind != "player":
-			for ring in [1.0, 2.0]:
-				for i in 8:
-					offsets.append(Vector2.RIGHT.rotated(float(i) * TAU / 8.0) * (extent * 2.0 + 5.0) * ring)
-		for offset in offsets:
-			var at := anchor + offset
-			var bounds := Rect2(at - Vector2.ONE * extent, Vector2.ONE * extent * 2.0)
-			if not rect.grow(-4).encloses(bounds):
-				continue
+		var bounds := Rect2(anchor - Vector2.ONE * extent, Vector2.ONE * extent * 2.0)
+		if not rect.grow(-4).encloses(bounds):
+			continue
+		var groupable: bool = kind in ["lake", "mound", "pigment", "waterfall", "raft"] and not marker.get("nearest", false)
+		var merged := false
+		if groupable:
+			for g in result:
+				if g["kind"] == kind and bool(g.get("dead", false)) == bool(marker.get("dead", false)) \
+						and not g.get("nearest", false) and Rect2(g["bounds"]).intersects(bounds):
+					g["count"] = int(g["count"]) + 1
+					if kind == "pigment":
+						for colour: String in marker["colours"]:
+							g["colours"][colour] = int(g["colours"].get(colour, 0)) + 1
+					merged = true
+					break
+		if merged:
+			continue
+		# Nothing is ever moved off its true spot. A key landmark (you, spawn, queen, a nest, a boss, a cabin, a field,
+		# the nearest mound...) is always drawn, even over another one; lesser symbols that would cover something
+		# are left off until you zoom in.
+		if marker["priority"] > 4:
 			var clash := false
 			for other in occupied:
 				if other.intersects(bounds):
@@ -540,17 +508,34 @@ func marker_layout(rect: Rect2, vmin: Vector2, span: float) -> Array[Dictionary]
 					break
 			if clash:
 				continue
-			marker["screen"] = at
-			marker["anchor"] = anchor
-			marker["radius"] = radius
-			marker["bounds"] = bounds
-			occupied.append(bounds)
-			result.append(marker)
-			break
+		elif kind != "player":
+			var blocked := false
+			for other in marker_obstacles(rect):
+				blocked = blocked or other.intersects(bounds)
+			if blocked:
+				continue
+		marker["screen"] = anchor
+		marker["anchor"] = anchor
+		marker["radius"] = radius
+		marker["bounds"] = bounds
+		occupied.append(bounds)
+		result.append(marker)
+	# A count badge sticks out past its symbol, so grow the bounds of the groups for the labels that follow.
+	for g in result:
+		if int(g["count"]) > 1:
+			var badge := count_badge(float(g["radius"]), str(g["count"]))
+			var e := maxf(float(g["radius"]) * 1.35 + 3.0, badge.x + badge.y + 2.0)
+			var grown := Rect2(Vector2(g["anchor"]) - Vector2.ONE * e, Vector2.ONE * e * 2.0)
+			var fits := rect.grow(-4).encloses(grown)
+			for other in occupied:   # headings, the other stamps and the space kept for the key labels
+				fits = fits and (other == g["bounds"] or not other.intersects(grown))
+			if fits:
+				occupied[occupied.find(g["bounds"])] = grown
+				g["bounds"] = grown
 	return result
 
 func marker_labels(markers: Array[Dictionary], rect: Rect2) -> Array[Dictionary]:
-	var font: Font = LABEL_FONT
+	var font: Font = ThemeDB.fallback_font
 	var occupied := marker_obstacles(rect)
 	for marker in markers:
 		occupied.append(marker["bounds"])
@@ -570,11 +555,14 @@ func marker_labels(markers: Array[Dictionary], rect: Rect2) -> Array[Dictionary]
 		var count: int = marker["count"]
 		if count > 1:
 			text = ("Dye stones" if kind == "pigment" and marker["colours"].size() > 1 else text) + " (%d)" % count
-		var fs := 15 if marker["priority"] <= 3 else 13
+		var fs := 16 if marker["priority"] <= 3 else 14
 		var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		var at: Vector2 = marker["screen"]
-		var margin := float(marker["bounds"].size.x) * 0.5 + 6.0
-		for offset: Vector2 in [Vector2(margin, fs * 0.35), Vector2(-margin - width, fs * 0.35), Vector2(-width * 0.5, margin + fs), Vector2(-width * 0.5, -margin)]:
+		var offsets: Array[Vector2] = []
+		for step in [0.0, 14.0, 28.0]:   # beside the symbol, or a little further out when it shares its spot
+			var margin: float = float(marker["bounds"].size.x) * 0.5 + 6.0 + float(step)
+			offsets.append_array([Vector2(margin, fs * 0.35), Vector2(-margin - width, fs * 0.35), Vector2(-width * 0.5, margin + fs), Vector2(-width * 0.5, -margin)])
+		for offset: Vector2 in offsets:
 			var baseline := at + offset
 			var bounds := Rect2(baseline - Vector2(0, font.get_ascent(fs)), Vector2(width, font.get_height(fs))).grow(3)
 			if not rect.grow(-4).encloses(bounds):
@@ -612,7 +600,7 @@ func draw_map_marker(marker: Dictionary, font: Font) -> void:
 
 ## A count badge's offset right and up from its marker's centre (x), and its radius (y).
 func count_badge(radius: float, text: String) -> Vector2:
-	return Vector2(radius * 0.8 + 2.5, maxf(6.5, MAP_FONT.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE).x * 0.5 + 3.0))
+	return Vector2(radius * 0.8 + 2.5, maxf(6.5, ThemeDB.fallback_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE).x * 0.5 + 3.0))
 
 ## A dye group's colours as [colour, count] pairs, most common first.
 func dye_parts(colours: Dictionary) -> Array:
@@ -624,53 +612,12 @@ func dye_parts(colours: Dictionary) -> Array:
 		parts.append([Pigments.pickup_colour(kind), int(colours[kind])])
 	return parts
 
-func draw_habitats(rect: Rect2, vmin: Vector2, span: float, markers: Array[Dictionary], labels: Array[Dictionary]) -> void:
-	if zoom_index < 2 or not biome_fn.is_valid():
-		return
-	var occupied := marker_obstacles(rect)
-	for marker in markers:
-		occupied.append(marker["bounds"])
-	for label in labels:
-		occupied.append(label["bounds"])
-	var cell := span / 12.0
-	var start := Vector2i(floori(vmin.x / cell), floori(vmin.y / cell))
-	var count := 0
-	for y in 13:
-		for x in 13:
-			var key := start + Vector2i(x, y)
-			if posmod(hash(key), 5) != 0:
-				continue
-			var world := (Vector2(key) + Vector2(0.5, 0.5)) * cell
-			var at := rect.position + (world - vmin) / span * rect.size.x
-			var bounds := Rect2(at - Vector2.ONE * 17, Vector2.ONE * 34)
-			if not rect.grow(-6).encloses(bounds) or (not preview_unexplored and not explored(world)):
-				continue
-			var clash := false
-			for other in occupied:
-				if other.intersects(bounds):
-					clash = true
-					break
-			if clash or absf(world.x) >= half or absf(world.y) >= half:
-				continue
-			var px := world_to_px(world.x, world.y)
-			var density := vegetation_img.get_pixel(int(px.x) / 2, int(px.y) / 2).r
-			var biome := int(biome_fn.call(world.x, world.y))
-			if biome == Main.HIGHLANDS:
-				Engraving.draw_icon(self, "mountains", at, 13, 0, Color(1, 1, 1, 0.35))
-			elif biome != Main.DESERT and density > 0.5:
-				Engraving.draw_icon(self, "trees", at, 11, 0, Color(1, 1, 1, 0.28))
-			else:
-				continue
-			count += 1
-			if count >= 24:
-				return
-
 func _draw() -> void:
 	var vp := size
 	var side := minf(vp.x, vp.y) * 0.84
 	var origin := (vp - Vector2(side, side)) * 0.5
 	var rect := Rect2(origin, Vector2(side, side))
-	var font: Font = MAP_FONT
+	var font := ThemeDB.fallback_font
 
 	# The window of the world being shown.
 	var span: float = ZOOMS[zoom_index]
@@ -683,11 +630,13 @@ func _draw() -> void:
 		return origin + (w - vmin) / span * side
 	var inside := func(p: Vector2) -> bool:
 		return rect.grow(-10.0).has_point(p)
+	var seen := func(w: Vector2) -> bool:
+		return preview_unexplored or explored(w)
 
 	# Large biome names written across their regions when zoomed out, faint, like an old map.
 	if zoom_index >= 2:
 		for bn in biome_name_spots(vc, span):
-			if not preview_unexplored and not explored(bn[0]):
+			if not seen.call(bn[0]):
 				continue
 			var bp: Vector2 = to_screen.call(bn[0])
 			var text: String = bn[1]
@@ -706,9 +655,9 @@ func _draw() -> void:
 			var poly := PackedVector2Array()
 			for wp in l["outline"]:
 				poly.append(to_screen.call(wp))
-			draw_colored_polygon(poly, Color(0.49, 0.61, 0.55, 0.65))
+			draw_colored_polygon(poly, Color(0.36, 0.55, 0.66, 0.65))
 			poly.append(poly[0])
-			draw_polyline(poly, Color(0.35, 0.41, 0.32, 0.8), 1.0, true)
+			draw_polyline(poly, Color(0.16, 0.28, 0.38, 0.9), 1.6, true)
 		var ld := ppos.distance_to(l["pos"]) - float(l["radius"])
 		if ld < nearest_lake_d:
 			nearest_lake_d = ld
@@ -722,16 +671,14 @@ func _draw() -> void:
 		var run := PackedVector2Array()   # the stretch of river inside the map frame
 		for wp in line:
 			var sp: Vector2 = to_screen.call(wp)
-			if rect.grow(-2.0).has_point(sp) and (preview_unexplored or explored(wp)):
+			if rect.grow(-2.0).has_point(sp) and seen.call(wp):
 				run.append(sp)
 			else:
 				if run.size() > 1:
-					draw_polyline(run, RIVER_INK, px_w + 1.2, true)
-					draw_polyline(run, Color(0.68, 0.73, 0.60, 0.8), px_w, true)
+					draw_polyline(run, RIVER_INK, px_w, true)
 				run = PackedVector2Array()
 		if run.size() > 1:
-			draw_polyline(run, RIVER_INK, px_w + 1.2, true)
-			draw_polyline(run, Color(0.68, 0.73, 0.60, 0.8), px_w, true)
+			draw_polyline(run, RIVER_INK, px_w, true)
 
 	# Your pheromone trail.
 	for tp in trail:
@@ -739,8 +686,7 @@ func _draw() -> void:
 		if inside.call(ts):
 			draw_circle(ts, 2.2, Color(0.25, 0.42, 0.12, 0.8))
 
-	# Termite mounds you have spotted: the Akoben war horn on terracotta while the colony lives,
-	# a cracked grey stone once it is finished.
+	# A dashed line from you to the nearest living termite mound.
 	var nearest := -1
 	var nearest_d := INF
 	for i in mounds.size():
@@ -754,47 +700,45 @@ func _draw() -> void:
 		var np: Vector2 = to_screen.call(mounds[nearest]["pos"])
 		var pp0: Vector2 = to_screen.call(ppos)
 		if inside.call(np) and inside.call(pp0):
-			draw_dashed_line(pp0, np, Color(0.46, 0.29, 0.23, 0.7), 1.2, 6.0)
+			draw_dashed_line(pp0, np, Color(0.96, 0.75, 0.82, 0.9), 2.0, 8.0)
+
+	# Every place's symbol, on its true spot. The least important first, so landmarks lie on top of
+	# lakes and dye stones, and you on top of everything.
 	var markers := marker_layout(rect, vmin, span)
 	var labels := marker_labels(markers, rect)
-	draw_habitats(rect, vmin, span, markers, labels)
+	for i in range(markers.size() - 1, -1, -1):
+		if markers[i]["kind"] != "player":
+			draw_map_marker(markers[i], font)
 	for marker in markers:
-		if Vector2(marker["screen"]).distance_squared_to(marker["anchor"]) > 1.0:
-			draw_line(marker["anchor"], marker["screen"], Color(INK, 0.5), 1.0, true)
-			draw_circle(marker["anchor"], 2.0, INK)
-	for marker in markers:
-		draw_map_marker(marker, font)
+		if marker["kind"] == "player":
+			draw_map_marker(marker, font)
 
 	# The compass, and the colony's name across the top of the map.
-	Engraving.compass(self, rect.position + Vector2(side - 34.0, 52.0), 20.0, font)
-	Engraving.cartouche(self, Vector2(rect.get_center().x, rect.position.y + 8.0), font)
-	var cluster_hint := "Numbers group nearby sites - zoom for detail"
-	var cluster_hint_width := font.get_string_size(cluster_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	draw_string(font, Vector2(rect.get_center().x - cluster_hint_width * 0.5, rect.position.y + 58), cluster_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, INK)
+	MapIcons.compass(self, rect.position + Vector2(side - 34.0, 52.0), 20.0, font)
+	MapIcons.cartouche(self, Vector2(rect.get_center().x, rect.position.y + 8.0), TITLE, font, 18)
 
 	for label in labels:
-		draw_string_outline(LABEL_FONT, label["at"], label["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, label["size"], 3, Color(PAPER, 0.65))
-		draw_string(LABEL_FONT, label["at"], label["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, label["size"], INK)
+		draw_string_outline(font, label["at"], label["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, label["size"], 4, Color(PAPER, 0.85))
+		draw_string(font, label["at"], label["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, label["size"], INK)
+
+	var preview_hint := "[Shift+M] restore fog (preview only)" if preview_unexplored else "[Shift+M] preview unexplored land"
+	var hint_pos := origin + Vector2(14, side - 16)
+	draw_string_outline(font, hint_pos, preview_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 4, Color(PAPER, 0.85))
+	draw_string(font, hint_pos, preview_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 
 	# Top line: where you are, and where the nearest living mound is.
 	var top := "Map   [M] close   [Z] zoom (%s)   you are at x %d, z %d" % ["whole world" if span >= half * 2.0 else "%d units across" % int(span), int(player_pos.x), int(player_pos.z)]
-	draw_string(font, origin + Vector2(0, -34), top, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK)
-	var preview_hint := "[Shift+M] restore fog - preview only" if preview_unexplored else "[Shift+M] preview unexplored terrain"
-	var hint_pos := origin + Vector2(14, side - 20)
-	var hint_size := font.get_string_size(preview_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
-	draw_rect(Rect2(hint_pos + Vector2(-6, -15), hint_size + Vector2(12, 5)), Color(PAPER, 0.8))
-	draw_string(font, hint_pos, preview_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK)
+	draw_string(font, origin + Vector2(0, -46), top, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1, 1, 1))
 	var info := "No termite mound spotted yet. Explore, then check again."
 	if nearest >= 0:
 		var mpos: Vector2 = mounds[nearest]["pos"]
 		info = "Nearest termite mound: %d units %s" % [int(nearest_d), compass(mpos - ppos)]
-	draw_string(LABEL_FONT, origin + Vector2(0, -14), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, INK)
-	var lake_info := "Lake: not charted"
+	draw_string(font, origin + Vector2(0, -20), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1.0, 0.85, 0.4))
+	var lake_info := "No lake spotted yet. Explore, then check again."
 	if nearest_lake >= 0:
 		var lpos: Vector2 = lakes[nearest_lake]["pos"]
-		lake_info = "Lake: %du %s" % [maxi(0, int(nearest_lake_d)), compass(lpos - ppos)]
-	var density_width := minf(140, side * 0.22)
-	draw_string(LABEL_FONT, origin + Vector2(density_width + 22, side + 40), lake_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
+		lake_info = "Nearest lake: %d units %s" % [maxi(0, int(nearest_lake_d)), compass(lpos - ppos)]
+	draw_string(font, origin + Vector2(0, side + 56.0), lake_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.6, 0.85, 1.0))
 	# The nearest river, so you can find one even when it is off the edge of the window.
 	var river_d := INF
 	var river_at := Vector2.ZERO
@@ -805,20 +749,14 @@ func _draw() -> void:
 				river_d = dd
 				river_at = wp
 	if river_d < INF:
-		var river_info := "River: %du %s" % [int(river_d), compass(river_at - ppos)] if river_d > 30.0 else "At a river"
-		var rw := LABEL_FONT.get_string_size(river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-		draw_string(LABEL_FONT, origin + Vector2(side - rw, side + 40), river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
-	for i in 32:
-		var shade := float(i) / 31.0
-		draw_rect(Rect2(origin + Vector2(float(i) / 32.0 * density_width, side + 26), Vector2(density_width / 32.0 + 1, 4)), Color(0.78, 0.75, 0.55).lerp(Color(0.32, 0.40, 0.25), shade))
-	draw_string(LABEL_FONT, origin + Vector2(0, side + 43), "Open", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
-	var dense_width := LABEL_FONT.get_string_size("Dense growth", HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-	draw_string(LABEL_FONT, origin + Vector2(density_width - dense_width, side + 43), "Dense growth", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
+		var river_info := "Nearest river: %d units %s" % [int(river_d), compass(river_at - ppos)] if river_d > 30.0 else "You are at a river"
+		var rw := font.get_string_size(river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_string(font, origin + Vector2(side - rw, side + 56.0), river_info, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.45, 0.7, 1.0))
 	var kx := origin.x
 	for i in 7:
 		var bc: Color = BIOME_COLORS[i]
 		var grey := Color(bc.get_luminance(), bc.get_luminance(), bc.get_luminance())
 		var wash: Color = Color(1, 1, 1).lerp(grey.lerp(bc, 0.65), 0.68) * PAPER
-		draw_rect(Rect2(Vector2(kx, origin.y + side + 7), Vector2(7, 7)), Color(wash, 1.0), true)
-		draw_string(LABEL_FONT, Vector2(kx + 11, origin.y + side + 15), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
+		draw_rect(Rect2(Vector2(kx, origin.y + side + 18.0), Vector2(14, 14)), Color(wash, 1.0), true)
+		draw_string(font, Vector2(kx + 20.0, origin.y + side + 31.0), BIOME_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1))
 		kx += side / 7.0

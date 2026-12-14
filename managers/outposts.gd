@@ -4,7 +4,8 @@ extends Node
 ## step by step instead of always walking home to the queen.
 ## - Craft "Outpost nest" and place it at least MIN_GAP units from your queen and other outposts.
 ##   You can have up to MAX of them. They only work while your colony has a queen.
-## - Respawn: when you die you wake at whichever is closer to where you fell, the queen or an outpost.
+## - Respawn: when you die you wake at whichever is closer to where you fell, the queen or an outpost (or a nest you took
+##   from the red ants, dominion.gd, which you can also rest at, queen or not).
 ## - Rest: stand beside one to heal, catch your breath (sprint energy) and shake off poison.
 ## - Storage: press E beside it for a small store of your own (like a box, but smaller).
 ## - Map: each one shows as a wine token with the Fihankra (the walled compound) symbol.
@@ -51,7 +52,7 @@ func placement_problem(at: Vector3) -> String:
 			return "Too close to another outpost (at least %d units apart)." % int(MIN_GAP)
 	return ""
 
-# Where to respawn: the queen or the outpost nearest to where you fell.
+# Where to respawn: the queen, the outpost or the nest taken from the red ants (dominion.gd) nearest to where you fell.
 func pick_spawn(died_at: Vector3) -> Vector3:
 	# The nest chamber you last used comes first (sleeping.gd).
 	if m.sleeping != null:
@@ -59,26 +60,32 @@ func pick_spawn(died_at: Vector3) -> Vector3:
 		if bed != Vector3.INF:
 			last_spot = "your nest chamber"
 			return bed
-	if not is_instance_valid(m.queen):
-		last_spot = "the start"
-		return m.ant.spawn_point
 	var best: Vector3 = m.ant.spawn_point
-	var best_d := died_at.distance_to(m.queen.global_position)
-	last_spot = "your queen"
-	for p: Vector3 in positions():
+	var best_d := INF
+	last_spot = "the start"
+	if is_instance_valid(m.queen):
+		best_d = died_at.distance_to(m.queen.global_position)
+		last_spot = "your queen"
+		for p: Vector3 in positions():
+			var d := died_at.distance_to(p)
+			if d < best_d:
+				best_d = d
+				best = p + Vector3.UP * SPAWN_LIFT
+				last_spot = "your outpost"
+	for p: Vector3 in m.ant_colonies.home_spots():   # a taken nest is a whole nest: it works without a queen
 		var d := died_at.distance_to(p)
 		if d < best_d:
 			best_d = d
 			best = p + Vector3.UP * SPAWN_LIFT
-			last_spot = "your outpost"
+			last_spot = "the nest you took"
 	return best
 
-# Where home is from p: your queen or your nearest outpost, or the start with no queen.
+# Where home is from p: your queen, your nearest outpost or taken nest, or the start with no queen.
 func home_from(p: Vector3) -> Vector3:
 	if not is_instance_valid(m.queen):
 		return m.ant.spawn_point
 	var best: Vector3 = m.queen.global_position
-	for o: Vector3 in positions():
+	for o: Vector3 in positions() + m.ant_colonies.home_spots():
 		if o.distance_to(p) < best.distance_to(p):
 			best = o
 	return best
@@ -99,9 +106,10 @@ func nearest(dist: float) -> Placeable:
 func _process(delta: float) -> void:
 	hint = ""
 	var o := nearest(REST_R)
-	if o == null:
+	var taken = m.ant_colonies.resting_at(m.ant.global_position) if o == null else null
+	if o == null and taken == null:
 		return
-	if not is_instance_valid(m.queen):
+	if o != null and not is_instance_valid(m.queen):
 		hint = "This outpost is cold: your colony has no queen."
 		return
 	var ant := m.ant
@@ -110,7 +118,10 @@ func _process(delta: float) -> void:
 	ant.energy = minf(ant.energy_max, ant.energy + 30.0 * delta)
 	ant.exhausted = false
 	ant.poison_time = 0.0
-	hint = "Resting at your outpost%s   [E] outpost store" % ("  (healing)" if healing else "")
+	if taken != null:
+		hint = "Resting at the nest you took from the %s%s   Its store chamber is below" % [taken.short(), "  (healing)" if healing else ""]
+	else:
+		hint = "Resting at your outpost%s   [E] outpost store" % ("  (healing)" if healing else "")
 
 # ---- The look: a small soil mound with a doorway, thatched with leaves, a glowing bead by the door
 # and a wine pennant on a grass stalk, so you can spot it from a distance and by night. ----

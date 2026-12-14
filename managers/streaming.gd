@@ -28,6 +28,21 @@ var decor_sets := []
 var remesh_queue: Array[Vector3i] = []   # chunks waiting to be rebuilt
 var remesh_set := {}                    # the same chunks, for a quick 'is it already waiting' check
 var remesh_focus := Vector3.ZERO        # the chunks nearest this point are rebuilt first
+# Which scenery squares around you already show their real trees, for the stand-in trees (far_terrain.gd): one texel a
+# square, MASK x MASK squares, moved along with you. Where a square is still loading its stand-ins stay up.
+const MASK := 64
+# Real trees, bushes, logs and rocks fade in over this long when they first show, while the stand-in trees over the
+# same square fade out over the same time, so one hands over to the other instead of popping.
+const APPEAR_MS := 1200.0
+var fading: Array = []        # [GeometryInstance3D, start msec, uses the shader's dither (else its transparency)]
+var ready_since := {}         # square -> msec when its real trees were ready (for the stand-ins' fade-out)
+var mask_fading := false      # some square is still part way through the hand-over
+var appear_shaders := {}      # Shader -> whether it has the `appear` dither (visuals/appear.gdshaderinc)
+var ready_img: Image
+var ready_tex: ImageTexture
+var mask_corner := Vector2i(1 << 20, 1 << 20)   # the square at the mask's first texel
+var col_surface := {}   # drawn column -> the lowest layer its ground surface reaches (layers below are deep underground)
+var focus_until := 0    # msec: until then an edit's chunks (remesh_focus) go first, instead of the land you are heading into
 var movement_wait_reason := ""
 var fall_recoveries := 0
 
@@ -63,7 +78,7 @@ func finish_deep(col: Vector2i) -> void:
 					if m.world.chunks.has(Vector3i(n.x, cy, n.y)):
 						list.append(Vector3i(n.x, cy, n.y))
 	if not list.is_empty():
-		queue_remesh(list, remesh_focus)
+		queue_remesh(list, remesh_focus, false)
 
 # ---------- World streaming ----------
 # The world is much bigger than what is built at once. Terrain data is generated in
@@ -170,6 +185,7 @@ func next_region() -> Variant:
 		var v := Vector2(m.ant.velocity.x, m.ant.velocity.z)
 		if v.length() > 1.0:
 			heading = v.normalized()
+		here += lead()
 	var keep := float(mesh_radius + Main.DATA_RADIUS - Main.MESH_RADIUS + 2) * Chunk.SIZE
 	var best := -1
 	var best_score := INF
@@ -372,20 +388,27 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 		if col_data.has(c):
 			try_queue_region(Vector2i(floori(c.x / 2.0), floori(c.y / 2.0)))
 
+	var added := false
 	for c in columns_around(cc, mesh_r):
 		if col_meshed.has(c) or not neighbors_have_data(c):
 			continue
 		col_meshed[c] = true
-		var chunks: Array = []
+		col_surface[c] = surface_layer(c)
 		for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
-			if m.world.chunks.has(Vector3i(c.x, cy, c.y)):
-				chunks.append(Vector3i(c.x, cy, c.y))
-		queue_remesh(chunks, center)
+			var cp := Vector3i(c.x, cy, c.y)
+			if m.world.chunks.has(cp) and not remesh_set.has(cp):
+				remesh_set[cp] = true
+				guarded.erase(cp)
+				remesh_queue.append(cp)
+				added = true
+	if added:   # new ground to draw: put the whole line back in order around where you are now and where you are heading
+		order_remesh_queue(center)
 
 	# Un-draw columns left far behind. Their data stays.
 	for c in col_meshed.keys():
 		if Vector2(c - cc).length() > mesh_r + 1.5:
 			col_meshed.erase(c)
+			col_surface.erase(c)
 			for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
 				var cpos := Vector3i(c.x, cy, c.y)
 				if chunk_nodes.has(cpos):
@@ -416,6 +439,8 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 		if int(region_state.get(key, -1)) == state:
 			continue
 		region_state[key] = state
+		if shown:
+			fade_in_new(rn)
 		rn.visible = shown
 		for ch in rn.get_children():
 			if ch is MultiMeshInstance3D:
@@ -423,8 +448,126 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 		rn.process_mode = Node.PROCESS_MODE_INHERIT if (shown and active) else Node.PROCESS_MODE_DISABLED
 
 	evict_far(center, cc)
+	update_ready_mask(center)
 
 	m.water.stream(center)
+
+# Starts the fade-in of everything new in a square that is showing: each child not yet faded (trees, bushes, logs,
+# rocks; not the animals, which come and go on their own). Things that draw with the `appear` dither use it; the rest
+# fade through their transparency.
+func fade_in_new(rn: Node3D) -> void:
+	var now := Time.get_ticks_msec()
+	var kids := rn.get_children()
+	var from: int = rn.get_meta("appeared_upto", 0)
+	if from > kids.size():
+		from = 0   # something left the square since: look over it all again (the faded ones are marked)
+	if from >= kids.size():
+		return
+	rn.set_meta("appeared_upto", kids.size())
+	for k in range(from, kids.size()):
+		var ch: Node = kids[k]
+		if ch.has_meta("appeared") or ch is CharacterBody3D or ch is Creature:
+			continue
+		ch.set_meta("appeared", true)
+		var stack: Array[Node] = [ch]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			stack.append_array(n.get_children())
+			var g := n as GeometryInstance3D
+			if g == null or not g.visible:
+				continue
+			var dither := uses_appear(g)
+			if dither:
+				g.set_instance_shader_parameter("appear", 0.0)
+			elif g.transparency == 0.0:
+				g.transparency = 1.0
+			else:
+				continue   # something that sets its own see-through look: leave it be
+			fading.append([g, now, dither])
+
+func uses_appear(g: GeometryInstance3D) -> bool:
+	var mat := g.material_override as ShaderMaterial
+	if mat == null or mat.shader == null:
+		return false
+	if not appear_shaders.has(mat.shader):
+		appear_shaders[mat.shader] = mat.shader.code.contains("appear.gdshaderinc")
+	return appear_shaders[mat.shader]
+
+# Ends every fade at once (used when the game opens: what was built behind the loading screen is just there).
+func finish_fades() -> void:
+	for f: Array in fading:
+		if is_instance_valid(f[0]):
+			if f[2]:
+				(f[0] as GeometryInstance3D).set_instance_shader_parameter("appear", 1.0)
+			else:
+				(f[0] as GeometryInstance3D).transparency = 0.0
+	fading.clear()
+	for key in ready_since:
+		ready_since[key] = -100000
+	if m.ant != null:
+		update_ready_mask(m.ant.global_position)
+
+# Moves every fade-in along, and the stand-ins' fade-out with it.
+func step_fades() -> void:
+	if not fading.is_empty():
+		var now := Time.get_ticks_msec()
+		var i := 0
+		while i < fading.size():
+			var f: Array = fading[i]
+			var g = f[0]
+			if not is_instance_valid(g):
+				fading.remove_at(i)
+				continue
+			var v := smoothstep(0.0, 1.0, float(now - int(f[1])) / APPEAR_MS)
+			if f[2]:
+				(g as GeometryInstance3D).set_instance_shader_parameter("appear", v)
+			else:
+				(g as GeometryInstance3D).transparency = 1.0 - v
+			if v >= 1.0:
+				fading.remove_at(i)
+				continue
+			i += 1
+	if mask_fading and m.ant != null:
+		update_ready_mask(m.ant.global_position)
+
+# Marks every square whose real trees are built and showing; the rest are loading (or too far to have real trees).
+func update_ready_mask(center: Vector3) -> void:
+	if ready_img == null:
+		ready_img = Image.create(MASK, MASK, false, Image.FORMAT_R8)
+		ready_tex = ImageTexture.create_from_image(ready_img)
+		for ft: FarTerrain in [m.mid_terrain, m.far_terrain]:
+			if ft != null and ft.tree_mat != null:
+				ft.tree_mat.set_shader_parameter("ready_mask", ready_tex)
+				ft.tree_mat.set_shader_parameter("mask_span", float(MASK) * Main.REGION_SIZE)
+				ft.tree_mat.set_shader_parameter("use_mask", true)
+	var here := region_key(center.x, center.z)
+	if (here - (mask_corner + Vector2i(MASK / 2, MASK / 2))).length() > MASK / 6:
+		mask_corner = here - Vector2i(MASK / 2, MASK / 2)
+		for ft: FarTerrain in [m.mid_terrain, m.far_terrain]:
+			if ft != null and ft.tree_mat != null:
+				ft.tree_mat.set_shader_parameter("mask_origin", Vector2(mask_corner) * Main.REGION_SIZE)
+	ready_img.fill(Color.BLACK)
+	var now := Time.get_ticks_msec()
+	mask_fading = false
+	var queued := {}
+	for k in region_queue:
+		queued[k] = true
+	var building: Vector2i = m.content.region_job.get("key", Vector2i(1 << 29, 1 << 29))
+	for key: Vector2i in region_nodes:
+		var t := key - mask_corner
+		if t.x < 0 or t.y < 0 or t.x >= MASK or t.y >= MASK:
+			continue
+		var rn: Node3D = region_nodes[key]
+		if rn.visible and key != building and not queued.has(key) and region_done.has(key):
+			if not ready_since.has(key):
+				ready_since[key] = now
+			var v := clampf(float(now - int(ready_since[key])) / APPEAR_MS, 0.0, 1.0)
+			if v < 1.0:
+				mask_fading = true
+			ready_img.set_pixel(t.x, t.y, Color(v, v, v))
+		else:
+			ready_since.erase(key)
+	ready_tex.update(ready_img)
 
 # A region's grass, trees and rocks only show once all its ground is drawn, so nothing hangs in the
 # air over ground that has not appeared yet. Once ready it stays ready until the ground is un-drawn.
@@ -440,7 +583,8 @@ func region_ground_built(key: Vector2i) -> bool:
 				return false
 			if ready:
 				continue
-			for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
+			# Only the ground you can see matters: trees need not wait for the deep layers far underground.
+			for cy in range(int(col_surface.get(rc, Main.CY_MIN)), Main.HEIGHT_CHUNKS):
 				var cp := Vector3i(rc.x, cy, rc.y)
 				if remesh_set.has(cp) or mesh_inflight.has(cp):
 					return false
@@ -527,15 +671,51 @@ func preload_world(center: Vector3) -> void:
 		remesh_set.erase(first)
 		build_chunk_node(first)
 
+# preload_world, a little at a time, for the loading screen: it hands back to the engine every few tenths of a second
+# (so the screen is drawn) and tells `report` how far it has got, 0 to 1. The ground it builds is the same.
+const LOAD_SLICE_MS := 120
+func preload_world_staged(center: Vector3, report: Callable) -> void:
+	var tree := m.get_tree()
+	var t := Time.get_ticks_msec()
+	for pass_i in 2:
+		stream_update(center, 7.0, 5.0)
+		var total := maxi(data_wanted.size() + gen_inflight.size(), 1)
+		while gen_busy():
+			gen_step(1.0e9)
+			OS.delay_msec(2)
+			if Time.get_ticks_msec() - t > LOAD_SLICE_MS:
+				var left := data_wanted.size() + gen_inflight.size()
+				report.call(0.45 * (float(pass_i) + 1.0 - float(left) / float(total)) / 2.0)
+				await tree.process_frame
+				t = Time.get_ticks_msec()
+	stream_update(center, 7.0, 5.0)
+	var regions := maxi(region_queue.size(), 1)
+	while not region_queue.is_empty() or not m.content.region_job.is_empty():
+		m.content.region_step(float(LOAD_SLICE_MS))
+		report.call(0.45 + 0.35 * (1.0 - float(region_queue.size()) / float(regions)))
+		await tree.process_frame
+	var chunks := maxi(remesh_queue.size(), 1)
+	t = Time.get_ticks_msec()
+	while not remesh_queue.is_empty():
+		var first: Vector3i = remesh_queue.pop_front()
+		remesh_set.erase(first)
+		build_chunk_node(first)
+		if Time.get_ticks_msec() - t > LOAD_SLICE_MS:
+			report.call(0.8 + 0.2 * (1.0 - float(remesh_queue.size()) / float(chunks)))
+			await tree.process_frame
+			t = Time.get_ticks_msec()
+	report.call(1.0)
+
 func stream_world(delta: float) -> void:
 	if m.save.terrain_failed:
 		m.ant.velocity = Vector3.ZERO
 		m.ant.set_physics_process(false)
 		return
 	# The ant waits while the ground under it is still being built.
-	var grounded := ground_ready(m.ant.global_position)
+	# While the loading screen is up (main.gd settle_world) you are held still behind it.
+	var grounded := ground_ready(m.ant.global_position) and not m.loading
 	if not grounded:
-		movement_wait_reason = "terrain underfoot"
+		movement_wait_reason = "terrain underfoot" if not m.loading else "loading"
 	elif not m.ant.is_physics_processing():
 		movement_wait_reason = ""
 	if not grounded and m.ant.is_physics_processing():
@@ -555,7 +735,10 @@ func stream_world(delta: float) -> void:
 	var share := clampf(remap(frame_ms, 17.0, 40.0, 1.0, 0.35), 0.35, 1.0)
 	if m.ant.velocity.length() < 1.0:
 		share = 2.0   # standing still: catch up faster
+	if m.loading:
+		share = 6.0   # behind the loading screen: nothing to keep smooth, so build as fast as it can
 	guard_ant()
+	step_fades()
 	var t_gen := m.perf.mark()
 	gen_step(Main.GEN_BUDGET_MS * share)
 	m.perf.add("terrain data", t_gen)
@@ -574,8 +757,10 @@ func stream_world(delta: float) -> void:
 
 # Edited chunks are rebuilt a few per frame instead of all at once, so a dig or
 # smooth never freezes the game. The chunks nearest the edit go first.
-func queue_remesh(chunks: Array, point: Vector3) -> void:
+func queue_remesh(chunks: Array, point: Vector3, edit := true) -> void:
 	remesh_focus = point
+	if edit:
+		focus_until = Time.get_ticks_msec() + 1500
 	for c in chunks:
 		guarded.erase(c)
 		if not remesh_set.has(c):
@@ -611,6 +796,57 @@ func mesh_worker(cpos: Vector3i, near: Array) -> void:
 	mesh_done.append([cpos, mesh])
 	mesh_mutex.unlock()
 
+# The lowest layer a column's ground surface reaches, from the generated heights at its middle and corners (digging
+# only goes down from there, and the chunks you dig are queued again anyway).
+func surface_layer(c: Vector2i) -> int:
+	var lo := INF
+	for o: Vector2 in [Vector2(0.5, 0.5), Vector2(0, 0), Vector2(1, 0), Vector2(0, 1), Vector2(1, 1)]:
+		var p := (Vector2(c) + o) * Chunk.SIZE
+		lo = minf(lo, m.terrain.ground_height(p.x, p.y))
+	return clampi(floori((lo - 4.0) / Chunk.SIZE), Main.CY_MIN, Main.HEIGHT_CHUNKS - 1)
+
+# The faster you move, the further ahead of you the building is aimed: where you will be in a moment (sprinting,
+# gliding or springing off a grass blade), so the land you are about to reach is the land being built.
+const LEAD_SECONDS := 1.2
+const LEAD_MAX := 40.0
+func lead() -> Vector2:
+	if m.ant == null:
+		return Vector2.ZERO
+	return Vector2(m.ant.velocity.x, m.ant.velocity.z).limit_length(LEAD_MAX / LEAD_SECONDS) * LEAD_SECONDS
+
+# Puts the chunks waiting for a mesh in the order they are built: the ground you can see before the deep layers far
+# underground (nothing on the surface waits for those), and the nearest first, the land you are heading into before
+# the land beside and behind you. Sorted into buckets 8 units apart, so it costs next to nothing even for a long line.
+const DEEP_PENALTY := 160.0   # a deep chunk waits behind visible ground this much farther away
+func order_remesh_queue(center: Vector3) -> void:
+	if remesh_queue.size() < 2:
+		return
+	var here := Vector2(center.x, center.z) + lead()
+	var heading := Vector2.ZERO
+	if m.ant != null:
+		var v := Vector2(m.ant.velocity.x, m.ant.velocity.z)
+		if v.length() > 1.0:
+			heading = v.normalized()
+	var my_layer := floori(center.y / Chunk.SIZE)
+	var buckets := {}
+	for c in remesh_queue:
+		var off := (Vector2(c.x, c.z) + Vector2(0.5, 0.5)) * Chunk.SIZE - here
+		var score := off.length() - 0.6 * off.dot(heading)
+		var surf: int = col_surface.get(Vector2i(c.x, c.z), Main.CY_MIN)
+		if c.y < surf and absi(c.y - my_layer) > 1:   # deep underground, and not the layers around you
+			score += DEEP_PENALTY + float(surf - c.y) * Chunk.SIZE
+		var b := maxi(0, int(score / 8.0) + 40)
+		if not buckets.has(b):
+			buckets[b] = []
+		buckets[b].append(c)
+	var keys := buckets.keys()
+	keys.sort()
+	var out: Array[Vector3i] = []
+	for b in keys:
+		for c: Vector3i in buckets[b]:
+			out.append(c)
+	remesh_queue = out
+
 # Picks up finished meshes, then starts workers on the waiting chunk nearest the last edit or the ant.
 func process_remesh_queue() -> void:
 	mesh_mutex.lock()
@@ -638,10 +874,16 @@ func process_remesh_queue() -> void:
 	while mesh_inflight.size() < max_mesh_jobs and started < 8 and not remesh_queue.is_empty():
 		var best := -1
 		var best_d := INF
-		for i in mini(remesh_queue.size(), 300):   # the front of the line is the nearest; no need to search thousands
+		# Right after an edit (digging, a collapse), the chunks nearest it go first. Otherwise the line is kept in order
+		# (order_remesh_queue): the visible ground ahead of you first, deep layers last, so take the first free one.
+		var editing := Time.get_ticks_msec() < focus_until
+		for i in mini(remesh_queue.size(), 300 if editing else 40):
 			var c: Vector3i = remesh_queue[i]
 			if mesh_inflight.has(c):
 				continue   # a worker has it; it goes again after that one finishes
+			if not editing:
+				best = i
+				break
 			var d := (Vector3(c * Chunk.SIZE) + Vector3.ONE * (Chunk.SIZE * 0.5)).distance_squared_to(remesh_focus)
 			if d < best_d:
 				best_d = d

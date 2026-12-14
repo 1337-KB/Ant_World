@@ -211,7 +211,7 @@ func update_text() -> void:
 		else:
 			if m.show_help:
 				text += "[Hold click] dig   [Hold X + click] fill   [Right click] smooth   [Hold X + right click] level floor or wall   [E] open box or barrel, tend garden bed   [,] choose seed\n"
-				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat (3 sugar)   [Q] feed queen\n"
+				text += "[Hold F] drink   [Hold G] acid spray   [H] light fire   [Hold J] douse   [T] eat (3 sugar)   [Q] feed queen   [Z] smell   [Shift+Z] wear termite scent\n"
 				text += "[Hold Alt] wheel: hotbar and paint tabs   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] dig shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				text += "   [Shift+%s] switch ammo   [Y] craft ammo   [V] throw ammo" % Settings.pretty(Settings.bound.get(KEY_V, KEY_V))
 				text += "\n"
@@ -248,6 +248,10 @@ func update_text() -> void:
 	var raid_line := m.raids.hud_line()
 	if raid_line != "":
 		text += "\n" + raid_line
+	if m.mound_raid != null:
+		var mound_text := m.mound_raid.hud_text()
+		if mound_text != "":
+			text += "\n" + mound_text
 	if message_time > 0.0:
 		text += "\n" + message
 	if spot_time > 0.0:
@@ -415,7 +419,11 @@ func update_map(delta: float) -> void:
 	for b in m.world_map.bosses.duplicate():
 		if not is_instance_valid(b["node"]) and (b["pos"] as Vector2).distance_to(here) < 120.0:
 			m.world_map.bosses.erase(b)   # its home is right here and it is gone: beaten
-	# Lakes show up the same way, within about 900 units.
+	# Lakes show up the same way, within about 900 units. A charted lake near you that is not really there (charted
+	# before the lakes were remade) is rubbed off the map.
+	for l in m.world_map.lakes.duplicate():
+		if (l["pos"] as Vector2).distance_to(here) < 600.0 and not m.terrain.lake_center_at(l["pos"]):
+			m.world_map.lakes.erase(l)
 	var pcell := Vector2i(floori(m.ant.global_position.x / Main.POOL_CELL), floori(m.ant.global_position.z / Main.POOL_CELL))
 	for dx in range(-4, 5):
 		for dz in range(-4, 5):
@@ -499,6 +507,7 @@ func setup_hud() -> void:
 		["charcoal", "Black dye", Pickup.KINDS["charcoal"]["color"]],
 		["henna", "Orange dye", Pickup.KINDS["henna"]["color"]],
 		["ash", "Ash", Pickup.KINDS["ash"]["color"]],
+		["scent", "Termite scent", Pickup.KINDS["scent"]["color"]],
 		["soil", "Soil", Color(0.55, 0.36, 0.18)],
 		["water", "Water", Color(0.25, 0.55, 0.9)],
 	]

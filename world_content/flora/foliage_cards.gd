@@ -13,6 +13,7 @@ const SHADER_CODE := """
 shader_type spatial;
 render_mode cull_disabled;
 #include "res://visuals/region_tint.gdshaderinc"
+#include "res://visuals/appear.gdshaderinc"
 
 uniform sampler2D leaf_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform float sway = 0.25;         // how far the crown moves in the wind
@@ -55,6 +56,7 @@ void vertex() {
 }
 
 void fragment() {
+	appear_dither(FRAGCOORD.xy);
 	if (fade_far > 0.0 && hash21(FRAGCOORD.xy) > 1.0 - smoothstep(fade_near, fade_far, dist)) {
 		discard;
 	}

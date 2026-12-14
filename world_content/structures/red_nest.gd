@@ -26,6 +26,7 @@ var ground: Callable      # (x, z) -> ground height
 var mat: StandardMaterial3D
 var needle_mat: StandardMaterial3D
 var light: OmniLight3D
+var tint := Color(1, 1, 1, 0)   # what this colony builds with (ant_species.gd "nest"): sand, gravel, frost, mud... (alpha: how much)
 var lumps := FastNoiseLite.new()
 var tone := FastNoiseLite.new()
 
@@ -71,7 +72,15 @@ func shade(p: Vector3, outer: bool) -> Color:
 			c = c.lerp(Color(0.22, 0.13, 0.07), 0.6)   # darker old needles
 	else:
 		c = c.darkened(0.45)
-	return c
+	return dye(c)
+
+## The colony's own building stuff over the needle colours, keeping their light and dark (the forest's Rufa: unchanged).
+func dye(c: Color) -> Color:
+	if tint.a <= 0.0:
+		return c
+	var k := 0.6 + 0.8 * c.get_luminance()
+	var stuff := Color(minf(tint.r * k, 1.0), minf(tint.g * k, 1.0), minf(tint.b * k, 1.0), c.a)
+	return c.lerp(stuff, tint.a)
 
 func build(at: Vector3, door_angle: float, ground_fn: Callable, seed_v: int) -> void:
 	center = at
@@ -263,7 +272,7 @@ func build_needles(seed_v: int) -> void:
 				c = c.darkened(0.45)
 			if twig:
 				c = Color(0.34, 0.28, 0.22).lerp(Color(0.5, 0.42, 0.33), rng.randf())
-			mm.set_instance_color(k, c)
+			mm.set_instance_color(k, dye(c))
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.material_override = needle_mat
@@ -278,3 +287,39 @@ func set_dead() -> void:
 		needle_mat.albedo_color = Color(0.55, 0.53, 0.5)
 	if light != null:
 		light.visible = false
+
+## The nest is yours now (rival.gd): the thatch stays as it is, the light inside turns your colony's soft pink, and
+## your wine pennant flies from a grass stalk at the top, so you can spot it from far off.
+func set_ours() -> void:
+	if light != null:
+		light.light_color = Color(1.0, 0.6, 0.7)
+	if has_node("Pennant"):
+		return
+	var flag_root := Node3D.new()
+	flag_root.name = "Pennant"
+	add_child(flag_root)
+	var top := shell_point(true, door, 0.0)
+	flag_root.global_position = top
+	var stalk_mat := StandardMaterial3D.new()
+	stalk_mat.albedo_color = Color(0.5, 0.45, 0.25)
+	var stalk := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.08
+	cm.bottom_radius = 0.14
+	cm.height = 6.0
+	stalk.mesh = cm
+	stalk.material_override = stalk_mat
+	stalk.position.y = 3.0
+	flag_root.add_child(stalk)
+	var wine := StandardMaterial3D.new()
+	wine.albedo_color = Color("72243E")
+	wine.roughness = 0.7
+	wine.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var flag := MeshInstance3D.new()
+	var fm := PrismMesh.new()
+	fm.size = Vector3(1.8, 1.2, 0.04)
+	flag.mesh = fm
+	flag.material_override = wine
+	flag.rotation.z = -PI * 0.5
+	flag.position = Vector3(0.9, 5.2, 0.0)
+	flag_root.add_child(flag)

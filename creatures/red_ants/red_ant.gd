@@ -25,6 +25,20 @@ const ATTACK_RANGE := 1.6
 const WORKER_SPEED := 3.6
 const CARRY_SPEED := 3.3
 const CHASE_SPEED := 5.3          # a little slower than a walking ant (6): you can always back off
+const WARDEN_CHASE := 6.3         # the Rufa Warden keeps up with a walking ant: you have to fight her, or sprint
+# The Rufa Warden (rival.gd spawns her with make_boss) fights in her own way:
+#   - she rears up before every blow (WARDEN_WINDUP), and the HUD shows the dodge prompt (dodge_countdown); dash
+#     out of reach or sideways in time and it misses, stay and it lands hard (WARDEN_STRIKE);
+#   - from range she throws stones at you (combat/warden_rock.gd), aimed at where you are heading;
+#   - at half health she calls her guard: WARDEN_GUARDS soldiers come up out of the royal chamber, once.
+const WARDEN_WINDUP := 0.8
+const WARDEN_DODGE_CUE := 0.35    # the prompt turns red with this long left: dodge now
+const WARDEN_STRIKE := 26.0
+const WARDEN_REACH := 3.6
+const WARDEN_STRIKE_GAP := 1.5    # rest after a blow before she can rear again
+const WARDEN_THROW_RANGE := Vector2(7.0, 32.0)
+const WARDEN_THROW_GAP := Vector2(3.5, 5.5)
+const WARDEN_GUARDS := 4
 const SOLDIER_SIGHT := 16.0
 const WORKER_SIGHT := 5.0         # workers only turn on you when you come right up to them
 const CONTACT := 2.4              # this close, any red ant bites
@@ -58,6 +72,11 @@ var model: AntModel
 var carry_mesh: MeshInstance3D
 var last_pos := Vector3.ZERO
 var last_yaw := 0.0
+var windup := -1.0                 # the Warden: seconds until her blow lands (-1: not rearing)
+var strike_cd := 0.0
+var throw_cd := 2.5
+var called_guards := false
+var rear := 0.0                    # how far she is reared up, for the pose
 
 func _ready() -> void:
 	max_health = SOLDIER_HP if role == Role.SOLDIER else WORKER_HP
@@ -125,7 +144,7 @@ func build_model() -> void:
 	model.scale = Vector3.ONE * sc
 	model.position = Vector3(0, 0.4 * sc, 0)
 	body_root.add_child(model)   # builds itself now, so its materials exist
-	paint(model)
+	paint(model, rival.sp() if rival != null and rival.has_method("sp") else {})
 	carry_mesh = MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(0.22, 0.2, 0.22)
@@ -140,16 +159,20 @@ func build_model() -> void:
 	body_root.add_child(carry_mesh)
 	last_pos = global_position
 
-## Rust red head, chest and legs, a near-black gaster. Used for the queen too.
-static func paint(am: AntModel) -> void:
-	am.body_mat.albedo_color = AntModel.tint(RED)
+## Rust red head, chest and legs, a near-black gaster (the forest's Rufa). Used for the queen too. `sp` is the colony's
+## species (ant_species.gd): each kind of ant has its own colours.
+static func paint(am: AntModel, sp: Dictionary = {}) -> void:
+	var body: Color = sp.get("body", RED)
+	var chest: Color = sp.get("chest", RED_CHEST)
+	var dark_c: Color = sp.get("dark", DARK)
+	am.body_mat.albedo_color = AntModel.tint(body)
 	if am.head_mat != null:
-		am.head_mat.albedo_color = AntModel.tint(RED)
-	am.thorax_mat.albedo_color = AntModel.tint(RED_CHEST)
+		am.head_mat.albedo_color = AntModel.tint(body)
+	am.thorax_mat.albedo_color = AntModel.tint(chest)
 	if am.sleeve_mat != null:
-		am.sleeve_mat.albedo_color = AntModel.tint(RED.darkened(0.15))
+		am.sleeve_mat.albedo_color = AntModel.tint(body.darkened(0.15))
 	var dark := am.body_mat.duplicate() as StandardMaterial3D
-	dark.albedo_color = AntModel.tint(DARK)
+	dark.albedo_color = AntModel.tint(dark_c)
 	dark.clearcoat = 0.45
 	if am.gaster_pivot != null:
 		_dark(am.gaster_pivot, dark, am.body_mat)
@@ -275,7 +298,63 @@ func leash_ok() -> bool:
 	var c: Vector3 = rival.nest.center
 	return Vector2(ant.global_position.x - c.x, ant.global_position.z - c.z).length() < NEST_LEASH
 
+## For the HUD's dodge prompt (vital_arcs.gd): [seconds left, whole warning, cue, name], or empty.
+func dodge_countdown() -> Array:
+	if not is_boss or windup < 0.0 or dead:
+		return []
+	return [windup, WARDEN_WINDUP, WARDEN_DODGE_CUE, "WARDEN"]
+
+func warden_fight(delta: float, to_ant: Vector3, dist: float) -> void:
+	strike_cd -= delta
+	throw_cd -= delta
+	if not called_guards and health < max_health * 0.5:
+		called_guards = true
+		if rival != null and rival.has_method("call_guards"):
+			rival.call_guards(global_position, WARDEN_GUARDS)
+	var reach := WARDEN_REACH * maxf(size, 1.0) * 0.6
+	if windup >= 0.0:
+		# Rearing: she turns to follow you, then the blow lands where you are, if you are still there.
+		face(to_ant)
+		windup -= delta
+		if windup <= 0.0:
+			windup = -1.0
+			strike_cd = WARDEN_STRIKE_GAP
+			if dist < reach * 1.15:
+				ant.take_damage(WARDEN_STRIKE * damage_mult / 1.8, global_position)
+				Effects.dust(get_parent(), global_position - forward * reach * 0.7, 0.9)
+		return
+	if dist < reach and strike_cd <= 0.0:
+		windup = WARDEN_WINDUP
+		return
+	if dist > WARDEN_THROW_RANGE.x and dist < WARDEN_THROW_RANGE.y and throw_cd <= 0.0 and can_see_ant():
+		throw_cd = randf_range(WARDEN_THROW_GAP.x, WARDEN_THROW_GAP.y)
+		throw_rock()
+	if dist > reach * 0.8:
+		walk_toward(ant.global_position, WARDEN_CHASE, delta)
+	else:
+		face(to_ant)
+
+# A stone lobbed at where you will be when it lands, if you keep going the way you are.
+func throw_rock() -> void:
+	var from := global_position + Vector3(0, 1.2 * maxf(size, 1.0), 0) + forward * 1.2 * maxf(size, 1.0)
+	var target := ant.global_position + Vector3(0, 0.3, 0)
+	var flight := clampf(from.distance_to(target) / 16.0, 0.6, 1.5)
+	target += Vector3(ant.velocity.x, 0.0, ant.velocity.z) * flight
+	var rock := WardenRock.new()
+	rock.ant = ant
+	rock.thrower = self
+	get_parent().add_child(rock)
+	rock.launch(from, target, flight)
+
 func do_fight(delta: float, to_ant: Vector3, dist: float) -> void:
+	if is_boss:
+		var lose_b := 40.0
+		if dist > lose_b or ant_hidden() or not leash_ok():
+			windup = -1.0
+		else:
+			give_up = 0.0
+			warden_fight(delta, to_ant, dist)
+			return
 	var lose := 12.0 if role == Role.WORKER else 40.0
 	if thief:
 		lose = 10.0
@@ -303,7 +382,7 @@ func do_fight(delta: float, to_ant: Vector3, dist: float) -> void:
 			bite_cd = BITE_INTERVAL
 			ant.take_damage((SOLDIER_BITE if role == Role.SOLDIER else WORKER_BITE) * damage_mult, global_position)
 	else:
-		walk_toward(ant.global_position, CHASE_SPEED, delta)
+		walk_toward(ant.global_position, WARDEN_CHASE if is_boss else CHASE_SPEED, delta)
 
 # The nearest loose sugar around the nest that no other red ant is already after.
 func find_sugar() -> Pickup:
@@ -351,5 +430,10 @@ func animate(delta: float) -> void:
 	var yaw := atan2(forward.x, forward.z)
 	var turn := wrapf(yaw - last_yaw, -PI, PI) / maxf(delta, 0.0001)
 	last_yaw = yaw
+	# The Warden rears up as she winds up a blow, and drops onto it.
+	if is_boss:
+		rear = lerpf(rear, 1.0 if windup >= 0.0 else 0.0, minf(1.0, delta * (6.0 if windup >= 0.0 else 14.0)))
+		body_root.rotation.x = -0.45 * rear
+		body_root.position.y = 0.25 * rear * size
 	# The model's gait is tuned to your ant's speed (6) at your ant's size.
 	model.animate(delta, minf(speed / 6.0 * MODEL_SCALE / sc, 1.8), clampf(turn * 0.3, -1.0, 1.0), true, false)

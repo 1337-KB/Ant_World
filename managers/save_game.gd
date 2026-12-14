@@ -96,7 +96,7 @@ func restore_early() -> void:
 		m.sleeping.spawn_bed = data.get("bed", Vector3.INF)   # the nest chamber you respawn at
 	m.raids.restore_state(data.get("raids", {}))
 	m.journal.load_data(data.get("journal", {}))
-	m.rival.restore_state(data.get("rival", {}))
+	m.ant_colonies.restore_state(data)   # every rival ant nest of every colony (older saves only had the first, "rival")
 	var pr: Dictionary = data.get("progress", {})
 	if not pr.is_empty():
 		m.progression.tier = int(pr.get("tier", 1))
@@ -481,6 +481,7 @@ func restore_ant() -> void:
 	if m.upgrades != null:
 		m.upgrades.restore_state(data.get("upgrades", {}))   # speed, acid, health and carrying levels (upgrades.gd)
 		m.upgrades.set_values()   # before health, which depends on the health level
+	ant.health_bonus = m.progression.mound_bonus()   # from the mounds you have conquered
 	ant.max_health = ant.stat("health")
 	ant.health = minf(float(a.get("health", ant.max_health)), ant.max_health)
 	var inv: Dictionary = a.get("inv", {})
@@ -536,8 +537,14 @@ func restore_map() -> void:
 		if img.get_size() == wm.fog_img.get_size():
 			wm.fog_img = img
 			wm.fog_tex.update(img)
-	wm.lakes = mp.get("lakes", []).duplicate()
-	wm.mounds = mp.get("mounds", []).duplicate()
+	wm.lakes.clear()
+	for l in mp.get("lakes", []):
+		if m.terrain.lake_center_at(l["pos"]):
+			wm.lakes.append(l)   # lakes charted before the lakes were remade are not on the map any more
+	wm.mounds.clear()
+	for md in mp.get("mounds", []):
+		if m.terrain.mound_center_at(md["pos"]):
+			wm.mounds.append(md)   # nor mounds that no longer stand there
 	wm.pigments = mp.get("pigments", []).duplicate()
 
 # ---------- Per frame ----------
@@ -641,6 +648,8 @@ func capture() -> Dictionary:
 		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys(), "farm_harvests": m.progression.farm_harvests, "fungus_harvests": m.progression.fungus_harvests},
 		"journal": m.journal.save_data(),
 		"rival": m.rival.save_state(),
+		"dominion": m.dominion.save_state(),
+		"ant_colonies": m.ant_colonies.save_state(),
 		"dead_mounds": dead,
 		"live_colonies": m.pop.live_colony_state(),
 		"raids": m.raids.save_state(),

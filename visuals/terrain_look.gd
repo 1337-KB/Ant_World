@@ -256,6 +256,27 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		h = g2 * 0.35;
 		rough = 0.95;
 		strength = 0.7;
+	} else if (id == 11 || id == 12) {
+		// Termite mound: soil chewed into pellets and plastered on, then baked hard by the sun. Fine round pellets
+		// all over; rain runnels washed down the flutes, paler where the fine dust has been carried off; faint bands
+		// of each season's building round it; darker and damp in the seams between pellets; a pale, dusty crust on
+		// whatever faces the sky. A dead mound (12) is the same, greyed.
+		base = pow(base, vec3(1.5)) * 1.12;   // deeper and richer than plain soil: iron-red laterite, not dust
+		float pellet = smoothstep(0.05, 0.6, tri_cells(wp * 2.3, w));
+		float coarse = smoothstep(0.1, 0.7, c1);
+		float runnel = tri_grain(vec3(wp.x * 1.7, wp.y * 0.07, wp.z * 1.7), w);
+		float wash = smoothstep(0.45, 0.8, runnel);
+		float band = 0.5 + 0.5 * sin(wp.y * 1.25 + g1 * 5.0);
+		float up = smoothstep(0.35, 0.85, w.y);
+		vec3 crust = base * vec3(1.14, 1.1, 1.04) + vec3(0.02, 0.018, 0.015);
+		base = mix(base, crust, clamp(up * 0.45 + wash * 0.3, 0.0, 1.0));
+		base *= mix(vec3(0.78, 0.74, 0.72), vec3(1.0), pellet);   // damp, darker seams
+		k = 0.86 + 0.12 * g2 + 0.06 * band + 0.08 * coarse - 0.05 * (1.0 - wash) * (1.0 - up);
+		h = pellet * 0.55 + coarse * 0.25 + wash * 0.12 + band * 0.08;
+		ao = 0.82 + 0.18 * pellet;
+		rough = 0.96;
+		spec = 0.08;
+		strength = 0.85;
 	} else {
 		// Dirt, clay, mound earth: packed dust. A fine, even grain, a few dark specks, and faint scrape marks
 		// that all run the same way, like ground that has been walked on and dried.
@@ -354,7 +375,8 @@ void fragment() {
 	float bright = dot(COLOR.rgb, vec3(0.3, 0.59, 0.11));
 	float snow_w = smoothstep(0.5, 0.82, bright + (g1 - 0.5) * 0.25 + (g2 - 0.5) * 0.1);
 	bool is_mud = sub.a > 0.5 ? sub.r > 0.5 : fid == 6;
-	int rest_id = (snow_w > 0.5) ? 9 : (is_mud ? 6 : 1);
+	bool is_mound = fid == 11 || fid == 12;
+	int rest_id = (snow_w > 0.5) ? 9 : (is_mud ? 6 : (is_mound ? fid : 1));
 	int earth_id = is_mud ? 6 : 1;
 	int rock_id = is_rock(fid) ? fid : 2;
 	int dflt[5] = int[5](3, 10, rock_id, 5, rest_id);
@@ -387,7 +409,7 @@ void fragment() {
 				idi = 13;   // meadow turf instead of the forest floor
 			}
 		}
-		if (i == 4 && smooth_sub && snow_w < 0.5) {
+		if (i == 4 && smooth_sub && snow_w < 0.5 && !is_mound) {
 			float mk = smoothstep(0.3, 0.7, sub.r + (g1 - 0.5) * 0.35 + (g2 - 0.5) * 0.15);
 			idi = mk > 0.5 ? 6 : 1;
 			alt_id = mk > 0.5 ? 1 : 6;

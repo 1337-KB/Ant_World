@@ -19,7 +19,7 @@ const RECIPES := {
 		"size": Vector3(1.6, 1.2, 1.6),
 		"color": Color(0.55, 0.36, 0.18),
 		"caps": {"sugar": 100, "pebble": 100, "fiber": 100, "glow": 100, "silk": 100, "resin": 100, "crystal": 100, "relic": 20, "shell": 100, "soil": 150,
-			"berry": 100, "petal": 100, "ochre": 100, "woad": 100, "chalk": 100, "charcoal": 100, "henna": 100, "ash": 100},   # most one box holds of each
+			"berry": 100, "petal": 100, "ochre": 100, "woad": 100, "chalk": 100, "charcoal": 100, "henna": 100, "ash": 100, "scent": 100},   # most one box holds of each
 	},
 	"barrel": {
 		"label": "Water barrel",

@@ -4,6 +4,9 @@ extends CanvasLayer
 ## an entry with an ink sketch and field notes. Beat enough of a creature (STUDY_KILLS) and its page
 ## fills in: health, how hard it hits, what it drops and how to beat it. Pull up enough of a plant
 ## (STUDY_PULLS) and you learn what it gives and how it grows. Unmet entries are question marks.
+## The third tab, Tally, keeps your record: termite mounds conquered (and the health they have earned you), the
+## Great Mound, red ant nests taken, night raids beaten, bosses brought down, and how many of every creature you
+## have beaten, most first. Every creature counts there, whether or not it has a journal page.
 
 const Art := preload("res://ui/parchment_art.gd")
 
@@ -52,17 +55,17 @@ const CREATURES := [
 		"health": "40", "attack": "Bite, 7", "drops": "Pearl shell",
 		"fight": "Climb onto a lily pad. It circles underneath and waits, so hit it from there each time it comes up."},
 	{"id": "termite_worker", "name": "Termite worker", "where": "Around termite mounds.",
-		"notes": "Pale and nearly blind. Carries food back to the mound one piece at a time. Weak, and runs from ants, but raises the alarm.",
-		"health": "25", "attack": "Harmless", "drops": "What it carries, or leaf fiber",
-		"fight": "Easy to catch, but its alarm brings the soldiers. Catch it well away from the mound."},
+		"notes": "Pale and nearly blind. Foragers carry food back to the mound one piece at a time; nurses tend the eggs inside. Weak, and runs from ants, but one that sees you runs to warn the nearest soldier.",
+		"health": "25", "attack": "Harmless", "drops": "What it carries, or leaf fiber, and termite scent",
+		"fight": "Catch it before it reaches a soldier and nobody hears. Wear its scent (Shift+Z) to pass for a termite for 30 seconds."},
 	{"id": "termite_soldier", "name": "Termite soldier", "where": "On guard at termite mounds.",
-		"notes": "A big orange head with long jaws. Soldiers work together: the closest presses forward while others try to approach from the sides.",
+		"notes": "A big orange head with long jaws. Guards walk fixed rounds from their posts and see only what is ahead of them. One that finds you drums the alarm for 3 seconds before the others come; the royal guard stays by the queen and closes ranks at lockdown.",
 		"health": "70", "attack": "Bite, 8", "drops": "Pebbles",
-		"fight": "Draw them away one at a time. Watch for open jaws before a bite, and dodge or back out of reach."},
+		"fight": "Come from behind: its armoured head takes half damage, its back 1.5 times, and one that has not noticed you 2.5 times. Kill a drummer before it finishes and the alarm never sounds."},
 	{"id": "termite_queen", "name": "Termite queen", "where": "The royal cell, deep in a mound.",
-		"notes": "Huge, pale and unable to move. She lays every worker and soldier in the colony.",
+		"notes": "Huge, pale and unable to move. She lays every worker and soldier in the colony, and lays soldiers fast while the alarm sounds. Every nursery spoiled slows her; with all of them spoiled she lays nothing.",
 		"health": "400", "attack": "None", "drops": "The colony's stores",
-		"fight": "Reach her cell and use acid spray or fire. Once she dies the colony is finished.", "study": 1},
+		"fight": "Smell (Z) inside the mound and follow the amber mist to her cell. Hurting her sounds the alarm, so spoil the nurseries first.", "study": 1},
 	{"id": "red_worker", "name": "Red ant worker", "where": "Around the red ants' nest, and in your stores.",
 		"notes": "A rival ant, rust red with a black gaster. Gathers sugar and carries it down to the store chamber under its nest. Bites anything that comes too close, and bands of them come to steal from your boxes.",
 		"health": "35", "attack": "Bite, 4", "drops": "What it carries, sometimes sugar",
@@ -164,8 +167,9 @@ static func plant_list() -> Array:
 
 var m: Main
 var plants: Array = plant_list()
-var book := 0                  # 0 creatures, 1 plants
-var picks := [0, 0]            # the selected entry in each book
+var book := 0                  # 0 creatures, 1 plants, 2 tally
+var picks := [0, 0, 0]         # the selected entry in each book
+var tally := {}                # creature name -> how many you have beaten (every creature, bosses by their titles)
 var seen := {}                 # id -> true
 var kills := {}                # id -> how many you have beaten (creatures) or pulled up (plants)
 var is_open := false
@@ -314,7 +318,114 @@ func entry_by_id(id: String) -> Dictionary:
 	return {}
 
 func entries() -> Array:
+	if book == 2:
+		return tally_rows()
 	return CREATURES if book == 0 else plants
+
+# ---------- The tally ----------
+
+# What a creature is called in the tally.
+static func tally_name(c: Node) -> String:
+	var cr := c as Creature
+	if cr != null and cr.is_boss and str(cr.boss_name) != "":
+		return str(cr.boss_name)
+	if c is BiomeHunter:
+		return "Praying mantis" if (c as BiomeHunter).kind == BiomeHunter.Kind.MANTIS else "Pseudoscorpion"
+	if c is Fish:
+		return "Redfin pickerel" if (c as Fish).aggressive else "Lake fish"
+	if c is RedAnt or c is RedQueen:
+		# The forest's red wood ants keep their old names; the other colonies' ants go under their own (ant_species.gd).
+		var rv = c.get("rival")
+		var who := "Red ant"
+		if rv != null and rv.has_method("short") and rv.short() != "Rufa":
+			who = "%s ant" % rv.short()
+		if c is RedQueen:
+			return who + " queen"
+		return who + (" soldier" if (c as RedAnt).role == RedAnt.Role.SOLDIER else " worker")
+	var names := {"Firefly": "Firefly", "Beetle": "Ground beetle", "Spider": "Wolf spider", "Centipede": "Centipede",
+		"TunnelWorm": "Tunnel worm", "Dragonfly": "Dragonfly", "TermiteWorker": "Termite worker",
+		"TermiteSoldier": "Termite soldier", "TermiteQueen": "Termite queen", "RedQueen": "Red ant queen",
+		"Grasshopper": "Grasshopper", "PillBug": "Pill bug", "WaterStrider": "Water strider", "Antlion": "Antlion",
+		"WoollyBear": "Woolly bear", "DungBeetle": "Dung beetle"}
+	var script := c.get_script() as Script
+	while script != null:
+		var g := str(script.get_global_name())
+		if names.has(g):
+			return names[g]
+		if g == "Crawler" or g == "Creature":
+			break
+		script = script.get_base_script()
+	return str(c.name).capitalize()
+
+# The tally's rows: your conquests, then every creature you have beaten, most first.
+func tally_rows() -> Array:
+	var out := []
+	var pr: Progression = m.progression
+	out.append({"id": "t_mounds", "name": "Termite mounds conquered", "count": pr.colonies_destroyed, "conquest": true})
+	out.append({"id": "t_great", "name": "The Great Mound", "count": 1 if pr.great_destroyed else 0, "conquest": true,
+		"word": "destroyed" if pr.great_destroyed else "standing"})
+	if m.ant_colonies != null:
+		out.append({"id": "t_nests", "name": "Rival ant nests taken", "count": m.ant_colonies.taken_total(), "conquest": true})
+	if m.raids != null:
+		out.append({"id": "t_raids", "name": "Night raids beaten", "count": m.raids.raids_won, "conquest": true})
+	var kinds := tally.keys()
+	kinds.sort_custom(func(a: String, b: String) -> bool:
+		return int(tally[a]) > int(tally[b]) or (int(tally[a]) == int(tally[b]) and a < b))
+	for k: String in kinds:
+		out.append({"id": "k_" + k, "name": k, "count": int(tally[k])})
+	return out
+
+func tally_total() -> int:
+	var n := 0
+	for k in tally:
+		n += int(tally[k])
+	return n
+
+func _on_any_died(c: Creature) -> void:
+	if not is_instance_valid(m.ant) or not is_instance_valid(c):
+		return
+	if c.is_minion or c.global_position.distance_to(m.ant.global_position) > KILL_RANGE:
+		return
+	var k := tally_name(c)
+	tally[k] = int(tally.get(k, 0)) + 1
+	if is_open and book == 2:
+		refresh()
+
+# The right page of the tally: the whole record at a glance.
+func show_tally(e: Dictionary) -> void:
+	var pr: Progression = m.progression
+	r_name.text = "Tally"
+	r_where.text = "Your record in this world."
+	r_sketch.visible = false
+	var lines := PackedStringArray()
+	lines.append(pr.conquest_text())
+	lines.append("The Great Mound: %s." % ("destroyed" if pr.great_destroyed else "still standing"))
+	if m.ant_colonies != null:
+		var ac: AntColonies = m.ant_colonies
+		lines.append("Rival ant nests taken: %d of %d; colonies conquered: %d of %d." % [ac.taken_total(), ac.nest_total(),
+			ac.conquered_count(), ac.list.size()])
+	if m.raids != null:
+		lines.append("Night raids beaten: %d." % m.raids.raids_won)
+	var bosses := 0
+	for k in tally:
+		if is_boss_name(k):
+			bosses += int(tally[k])
+	lines.append("Bosses brought down: %d." % bosses)
+	lines.append("Creatures beaten: %d, of %d kinds." % [tally_total(), tally.size()])
+	r_notes.text = "\n\n".join(lines)
+	r_study.visible = true
+	if e.get("conquest", false):
+		r_study.text = "%s: %s" % [e["name"], e.get("word", str(e["count"]))]
+	else:
+		r_study.text = "%s: beaten %d" % [e["name"], int(e["count"])]
+	r_stats.visible = false
+	r_fight_head.visible = false
+	r_fight.visible = false
+
+var boss_names := {}            # titles of the bosses you have met, so the tally can tell them apart
+
+func is_boss_name(k: String) -> bool:
+	return boss_names.has(k)
 
 # Marks an entry seen, with a note the first time.
 func meet(id: String) -> void:
@@ -361,6 +472,11 @@ func _process(delta: float) -> void:
 	for c in Registry.of("creatures"):
 		if not is_instance_valid(c):
 			continue
+		if not c.has_meta("tally"):
+			c.set_meta("tally", true)
+			(c as Creature).died.connect(_on_any_died)
+			if (c as Creature).is_boss:
+				boss_names[tally_name(c)] = true
 		var id := entry_of(c)
 		if id == "":
 			continue
@@ -437,13 +553,13 @@ func key(keycode: int) -> bool:
 		KEY_DOWN, KEY_S:
 			step(1)
 		KEY_LEFT, KEY_A:
-			switch_book(0)
+			switch_book(maxi(0, book - 1))
 		KEY_RIGHT, KEY_D:
-			switch_book(1)
+			switch_book(mini(2, book + 1))
 	return true
 
 func save_data() -> Dictionary:
-	return {"seen": seen.keys(), "kills": kills.duplicate()}
+	return {"seen": seen.keys(), "kills": kills.duplicate(), "tally": tally.duplicate(), "bosses": boss_names.keys()}
 
 func load_data(d: Dictionary) -> void:
 	seen.clear()
@@ -453,6 +569,19 @@ func load_data(d: Dictionary) -> void:
 	var k: Dictionary = d.get("kills", {})
 	for id in k:
 		kills[String(id)] = int(k[id])
+	tally.clear()
+	boss_names.clear()
+	for b in d.get("bosses", []):
+		boss_names[String(b)] = true
+	if d.has("tally"):
+		var t: Dictionary = d["tally"]
+		for name in t:
+			tally[String(name)] = int(t[name])
+	else:
+		# An older save: start the tally from the journal's own counts of the creatures it has pages for.
+		for e in CREATURES:
+			if int(kills.get(e["id"], 0)) > 0:
+				tally[String(e["name"])] = int(kills[e["id"]])
 
 # ---------- Building the notebook ----------
 
@@ -580,7 +709,7 @@ func build_ui() -> void:
 	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	lcol.add_child(fill)
 	lcol.add_child(Art.rule_rect(52))
-	lcol.add_child(Art.ink_label("[Esc] close    [W] [S] turn pages    [A] [D] creatures or plants", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
+	lcol.add_child(Art.ink_label("[Esc] close    [W] [S] turn pages    [A] [D] creatures, plants or tally", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
 
 	# Right page: the open entry.
 	var right := margin(Rect2(PAGE_W + 36, 34, PAGE_W - 92, PAGE_H - 70))
@@ -675,8 +804,15 @@ func refresh() -> void:
 	for e in list:
 		if seen.has(e["id"]):
 			found += 1
-	found_label.text = "%d of %d %s found" % [found, list.size(), "creatures" if book == 0 else "plants"]
-	tabs_label.text = ("[b][u]Creatures[/u][/b]" if book == 0 else "[url=0]Creatures[/url]") + "  |  " + ("[b][u]Plants[/u][/b]" if book == 1 else "[url=1]Plants[/url]")
+	if book == 2:
+		found_label.text = "%d beaten in all, %d mounds conquered" % [tally_total(), m.progression.colonies_destroyed]
+	else:
+		found_label.text = "%d of %d %s found" % [found, list.size(), "creatures" if book == 0 else "plants"]
+	var tabs := PackedStringArray()
+	for i in 3:
+		var t: String = ["Creatures", "Plants", "Tally"][i]
+		tabs.append("[b][u]%s[/u][/b]" % t if book == i else "[url=%d]%s[/url]" % [i, t])
+	tabs_label.text = "  |  ".join(tabs)
 	var sel := int(picks[book])
 	var first := sel / ROWS * ROWS
 	var pages := int(ceil(list.size() / float(ROWS)))
@@ -688,6 +824,17 @@ func refresh() -> void:
 		if at >= list.size():
 			continue
 		var e: Dictionary = list[at]
+		if book == 2:
+			(r["num"] as Label).text = "%d." % (at + 1)
+			(r["name"] as Label).text = e["name"]
+			(r["name"] as Label).add_theme_color_override("font_color", Art.INK)
+			(r["tally"] as Label).text = e.get("word", str(e["count"]))
+			var ts := StyleBoxFlat.new()
+			ts.bg_color = Color(0.45, 0.33, 0.12, 0.16) if at == sel else Color(0, 0, 0, 0)
+			ts.content_margin_left = 6
+			ts.content_margin_right = 6
+			(r["panel"] as PanelContainer).add_theme_stylebox_override("panel", ts)
+			continue
 		var known := seen.has(e["id"])
 		var k := int(kills.get(e["id"], 0))
 		(r["num"] as Label).text = "%d." % (at + 1)
@@ -704,7 +851,10 @@ func refresh() -> void:
 		st.content_margin_top = 1
 		st.content_margin_bottom = 1
 		(r["panel"] as PanelContainer).add_theme_stylebox_override("panel", st)
-	show_entry(list[sel])
+	if book == 2:
+		show_tally(list[mini(sel, list.size() - 1)])
+	else:
+		show_entry(list[sel])
 	fit()
 
 func show_entry(e: Dictionary) -> void:

@@ -62,6 +62,7 @@ var abdomen_pivot: Node3D
 var head_rest := Vector3.ZERO
 var lunge := 0.0                     # a soldier's bite thrusts the head forward (set by its script)
 var jaw_prepare := 0.0
+var drum := 0.0                      # a soldier drumming the alarm bangs its head on the floor (set by its script)
 var antennae: Array = []             # {side, root, segs, lens}
 var mandibles: Array = []
 var legs: Array = []
@@ -546,6 +547,11 @@ func animate(delta: float, speed: float) -> void:
 	head_pivot.position = head_rest + Vector3(0, sin(walk_phase * 2.0) * 0.006 * drive, -lunge)
 	head_pivot.rotation.y = sin(time * 0.9) * 0.05
 	head_pivot.rotation.x = sin(time * 0.7) * 0.03
+	if drum > 0.0:
+		# Drumming: the head knocks down on the floor again and again, fast enough to blur.
+		var knock := absf(sin(time * 24.0))
+		head_pivot.rotation.x -= knock * 0.32 * drum
+		head_pivot.position.y -= knock * 0.035 * drum
 	abdomen_pivot.rotation.x = sin(walk_phase * 2.0 + 0.5) * 0.015 * drive
 	if caste == QUEEN:
 		# Slow breathing and ripples running down the swollen abdomen.

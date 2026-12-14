@@ -256,7 +256,7 @@ static func add_leaf(b: Flora.Builder, start: Vector3, yaw: float, length: float
 
 # ---------- Building the part of the field inside one square ----------
 
-static func build_region(c: Content, site: Dictionary, key: Vector2i) -> void:
+static func build_region(c: Content, site: Dictionary, key: Vector2i, job := {}) -> void:
 	var terrain: Terrain = c.terrain
 	var rect := c.m.stream.region_rect(key)
 	var fx: float = site["x"]
@@ -340,12 +340,19 @@ static func build_region(c: Content, site: Dictionary, key: Vector2i) -> void:
 		body.collision_mask = 0
 		body.set_meta("climbable", true)
 		rn.add_child(body)
+		# All the posts as one shape of triangles (8-sided tubes, trees.gd), not a shape each: a hundred separate
+		# shapes made the physics engine stall for tens of ms whenever a square of corn came into view.
+		var faces := PackedVector3Array()
 		for v in 3:
 			for xf: Transform3D in lists[v]:
-				var cs := CollisionShape3D.new()
-				cs.shape = stalk_shape
-				cs.position = xf.origin + Vector3(0, STALK_H * 0.45 * SCALE, 0)
-				body.add_child(cs)
+				Trees.tube_faces(faces, Transform3D(Basis(), xf.origin + Vector3(0, STALK_H * 0.45 * SCALE, 0)),
+					stalk_shape.radius, stalk_shape.height)
+		var posts := ConcavePolygonShape3D.new()
+		posts.backface_collision = true
+		posts.set_faces(faces)
+		var cs := CollisionShape3D.new()
+		cs.shape = posts
+		body.add_child(cs)
 
 	# ---- Hiding places: invisible markers that count as bushes ----
 	var hx0 := ceilf(rect.position.x / HIDE_STEP) * HIDE_STEP
@@ -365,11 +372,21 @@ static func build_region(c: Content, site: Dictionary, key: Vector2i) -> void:
 		hx += HIDE_STEP
 
 	# ---- Tilled rows and the trampled clearing, drawn as thin soil strips just above the ground ----
-	build_soil(c, rn, rect, site)
-
 	# ---- The scarecrow, built by the square that holds the middle ----
-	if rect.has_point(Vector2(fx, fz)):
-		build_scarecrow(c, rn, site)
+	# Each a later step of its own when there is a building job (content.gd spawn_later), so the field does not all go
+	# up in one frame.
+	var rest := func() -> void:
+		if is_instance_valid(rn):
+			build_soil(c, rn, rect, site)
+	var crow := func() -> void:
+		if is_instance_valid(rn) and rect.has_point(Vector2(fx, fz)):
+			build_scarecrow(c, rn, site)
+	if job.is_empty():
+		rest.call()
+		crow.call()
+	else:
+		c.spawn_later(job, rest)
+		c.spawn_later(job, crow)
 
 static func build_soil(c: Content, rn: Node3D, rect: Rect2, site: Dictionary) -> void:
 	var terrain: Terrain = c.terrain

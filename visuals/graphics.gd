@@ -36,6 +36,7 @@ func setup(main: Main) -> void:
 	if not globals_added:
 		globals_added = true
 		RenderingServer.global_shader_parameter_add("ant_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, -1000.0, 0.0))
+		RenderingServer.global_shader_parameter_add("ant_fwd", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, 0.0, -1.0))
 
 # Call once the ant and its camera exist.
 func start() -> void:
@@ -249,6 +250,7 @@ func make_motes() -> void:
 # Each frame: motes only drift by day and out in the open, never underground or at night.
 func update(_delta: float) -> void:
 	RenderingServer.global_shader_parameter_set("ant_pos", m.ant.global_position)
+	RenderingServer.global_shader_parameter_set("ant_fwd", -m.ant.global_transform.basis.z)   # grass is pressed flat along your body
 	if motes == null:
 		return
 	var h := sin(m.atmos.day_time * TAU)
