@@ -75,8 +75,10 @@ const WORKER_ROCK_CAP := 3    # workers can make and carry a few, so they are no
 # A soldier carries only a little: enough to found a queen, build a campfire, make a leaf umbrella and light
 # fires with resin. Anything not listed here a soldier cannot carry at all (workers carry CAPACITY of each).
 const SOLDIER_CARRY := {"sugar": 30, "fiber": 30, "pebble": 10, "silk": 10, "resin": 10, "scent": 10}
-var carry_max := 30            # how much of each resource you can carry. Rises from 30 to 80 as you upgrade (upgrades.gd)
-# The other upgrade paths (upgrades.gd). These start a new ant weaker than the class's own stats and grow past them.
+var carry_max := 30            # how much of each resource you can carry. Rises from 30 to 70 as you level up (upgrades.gd)
+# Your ant's level (upgrades.gd). A level 1 ant starts weaker than the class's own stats and grows past them.
+var grow_level := 0            # 0 for level 1, 4 for level 5
+var soil_k := 1.0              # how much soil you can carry
 var speed_k := 0.85            # walking and sprinting speed
 var energy_max := 80.0         # sprint energy
 var acid_dmg_k := 0.7          # acid spray damage
@@ -1045,14 +1047,15 @@ func stat(key: String) -> float:
 		"health": v = v * health_k + health_bonus
 	return v
 
+## Rocks you can carry: soldiers 12, workers 3, and more each level (soldiers 2 more, workers 1).
 func rock_cap() -> int:
-	return ROCK_CAP if role == 1 else WORKER_ROCK_CAP
+	return ROCK_CAP + 2 * grow_level if role == 1 else WORKER_ROCK_CAP + grow_level
 
 func acid_bomb_cap() -> int:
 	return 4 if role == 1 else 2
 
 func soil_cap() -> float:
-	return SOIL_CAPACITY * stat("soil")
+	return SOIL_CAPACITY * stat("soil") * soil_k
 
 func water_cap() -> float:
 	return WATER_CAPACITY * stat("water")
@@ -1102,7 +1105,7 @@ func load_slow() -> float:
 		total += float(inventory[k]) / float(CAPACITY) * float(Pickup.KINDS[k]["slow"])
 	total += soil / soil_cap() * SOIL_SLOW
 	total += water / water_cap() * WATER_SLOW
-	total += float(rocks) / float(ROCK_CAP) * ROCK_SLOW
+	total += float(rocks) / float(maxi(rock_cap(), ROCK_CAP)) * ROCK_SLOW
 	return total
 
 func take_damage(amount: float, source: Vector3 = Vector3.INF) -> void:

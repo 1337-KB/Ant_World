@@ -42,11 +42,7 @@ const OBJECTIVES := {
 var m: Main
 var tier := 1                 # the tier you are working on. FINAL_TIER + 1 once the campaign is won.
 var done := {}                # objective id -> true, once reached (it stays done even if you spend the resources)
-var colonies_destroyed := 0
-# Mounds conquered: every MOUND_MILESTONE termite colonies you destroy (the Great Mound counts too) your ant grows
-# tougher by MOUND_HEALTH maximum health, for good (Ant.health_bonus). The count is saved, and the bonus follows from it.
-const MOUND_MILESTONE := 10
-const MOUND_HEALTH := 20.0
+var colonies_destroyed := 0   # termite mounds conquered (the Great Mound counts too). Each pays XP (upgrades.gd).
 var great_destroyed := false   # true once the Great Mound's queen is dead
 const FARM_YIELD_GOAL := 3
 const FARM_WATER_GOAL := 3
@@ -72,12 +68,12 @@ var sub_label: Label
 var obj_list: VBoxContainer
 var obj_rows: Array = []      # per objective: {"box": TextureRect, "text": Label, "bar": ProgressBar, "count": Label}
 var notes_label: Label
-# Your ant's four upgrade paths, each with its level, what it gives now and the task that raises it next (upgrades.gd).
+# Your ant's level, what it has at it, and the XP bar to the next (upgrades.gd).
 var growth_parts: Dictionary   # its own sheet of paper, hanging beside the colony goals
 var growth_panel: Control
 var growth_col: VBoxContainer
 var growth_title: Label
-var path_rows := {}   # path -> {"head", "value", "task", "bar", "count", "line"}
+var path_rows := {}   # the level's parts: {"head", "value", "bar", "count", "next", "line"}
 var growth_note: Label
 var built_tier := -1
 var open := false
@@ -121,38 +117,30 @@ func setup(main: Main) -> void:
 	(growth_parts["sheet"] as PanelContainer).add_child(growth_col)
 	growth_title = Art.ink_label("Your ant", Art.CAVEAT, 700, 36, Art.INK)
 	growth_col.add_child(growth_title)
-	growth_col.add_child(Art.ink_label("Serve the colony to grow stronger.", Art.CAVEAT, 500, 20, Art.INK_SOFT))
+	growth_col.add_child(Art.ink_label("Everything you do earns XP. A full bar is a new level.", Art.CAVEAT, 500, 20, Art.INK_SOFT))
 	growth_col.add_child(Art.rule_rect(42))
-	for path in Upgrades.ORDER:
-		if path != Upgrades.ORDER[0]:
-			var gap := Control.new()
-			gap.custom_minimum_size = Vector2(0, 4)
-			gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			growth_col.add_child(gap)
-		# One line: the path and its level, then what it gives now. Under it the next task, then its bar.
-		var top := HBoxContainer.new()
-		top.add_theme_constant_override("separation", 10)
-		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		growth_col.add_child(top)
-		var head := Art.ink_label("", Art.CAVEAT, 600, 24, Art.INK)
-		top.add_child(head)
-		var value := Art.ink_label("", Art.LORA_ITALIC, 400, 12, Art.INK_SOFT)
-		value.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		top.add_child(value)
-		var task_l := Art.ink_label("", Art.LORA, 400, 14, Art.INK)
-		task_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		task_l.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
-		growth_col.add_child(task_l)
-		var line := HBoxContainer.new()
-		line.add_theme_constant_override("separation", 10)
-		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		growth_col.add_child(line)
-		var bar := Art.progress_bar()
-		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		line.add_child(bar)
-		var count := Art.ink_label("", Art.LORA_ITALIC, 500, 13, Art.INK_SOFT)
-		line.add_child(count)
-		path_rows[path] = {"head": head, "value": value, "task": task_l, "bar": bar, "count": count, "line": line}
+	# The level, what the ant has at it, and the bar to the next.
+	var head := Art.ink_label("", Art.CAVEAT, 600, 28, Art.INK)
+	growth_col.add_child(head)
+	var value := Art.ink_label("", Art.LORA, 400, 14, Art.INK)
+	value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	value.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
+	growth_col.add_child(value)
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 10)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	growth_col.add_child(line)
+	var bar := Art.progress_bar()
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	line.add_child(bar)
+	var count := Art.ink_label("", Art.LORA_ITALIC, 500, 13, Art.INK_SOFT)
+	line.add_child(count)
+	var next_l := Art.ink_label("", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT)
+	next_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	next_l.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
+	growth_col.add_child(next_l)
+	growth_col.add_child(Art.rule_rect(43))
+	path_rows = {"head": head, "value": value, "bar": bar, "count": count, "next": next_l, "line": line}
 	growth_note = Art.ink_label("", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT)
 	growth_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	growth_note.custom_minimum_size = Vector2(GROWTH_W - 76, 0)
@@ -280,36 +268,13 @@ func farm_progress_text() -> String:
 
 func colony_destroyed(colony: Dictionary) -> void:
 	colonies_destroyed += 1
-	var left := MOUND_MILESTONE - colonies_destroyed % MOUND_MILESTONE
-	if colonies_destroyed % MOUND_MILESTONE == 0:
-		apply_mound_bonus(true)
-		m.show_message("%d mounds conquered! Your ant grows tougher: +%d maximum health (now %d)." \
-				% [colonies_destroyed, int(MOUND_HEALTH), roundi(m.ant.max_health)])
-	else:
-		m.show_message("Mounds conquered: %d. %d more for +%d maximum health." % [colonies_destroyed, left, int(MOUND_HEALTH)])
+	m.show_message("Mound conquered (+%d XP). Mounds conquered: %d." % [int(Upgrades.XP["mounds"]), colonies_destroyed])
 	print("[progress] colony destroyed on day %d (great mound: %s)" % [m.atmos.day_count, str(colony.get("great", false))])
 	if colony.get("great", false):
 		great_destroyed = true
 
-# The maximum health the conquered mounds have earned, given to the ant. healed: the new health is added to what
-# you have now (a milestone reached in play), rather than only raising the cap (a game loaded).
-func mound_bonus() -> float:
-	return MOUND_HEALTH * float(colonies_destroyed / MOUND_MILESTONE)
-
-func apply_mound_bonus(healed: bool) -> void:
-	var a: Ant = m.ant
-	var before := a.max_health
-	a.health_bonus = mound_bonus()
-	a.max_health = a.stat("health")
-	if healed:
-		a.health = minf(a.max_health, a.health + (a.max_health - before))
-
 func conquest_text() -> String:
-	var n := colonies_destroyed
-	var line := "Mounds conquered: %d." % n
-	if mound_bonus() > 0.0:
-		line += " Health earned from them: +%d." % int(mound_bonus())
-	return line + " Next +%d maximum health at %d." % [int(MOUND_HEALTH), (n / MOUND_MILESTONE + 1) * MOUND_MILESTONE]
+	return "Mounds conquered: %d. Each is worth %d XP." % [colonies_destroyed, int(Upgrades.XP["mounds"])]
 
 func _process(delta: float) -> void:
 	if m == null or m.ant == null:
@@ -544,29 +509,23 @@ func refresh_carry() -> void:
 	var u: Upgrades = m.upgrades
 	if u == null:
 		return
-	var meals_task := false
-	var gift_task := false
-	for path in Upgrades.ORDER:
-		var r: Dictionary = path_rows[path]
-		(r["head"] as Label).text = "%s %d/%d" % [Upgrades.NAMES[path], u.level(path), u.max_level(path)]
-		(r["value"] as Label).text = u.value_text(path)
-		if u.done_all(path):
-			(r["task"] as Label).text = "Complete."
-			(r["line"] as Control).visible = false
-			continue
-		var t: Dictionary = u.task(path)
-		var p := u.progress(path)
-		(r["task"] as Label).text = "Next: " + String(t["text"])
+	var r := path_rows
+	(r["head"] as Label).text = "Level %d of %d" % [u.level(), Upgrades.MAX_LEVEL]
+	(r["value"] as Label).text = u.value_text() + "."
+	if u.maxed():
+		(r["line"] as Control).visible = false
+		(r["next"] as Label).text = "Fully grown."
+	else:
+		var b := u.bar()
 		(r["line"] as Control).visible = true
 		var bar: ProgressBar = r["bar"]
-		bar.max_value = int(p[1])
-		bar.value = int(p[0])
-		(r["count"] as Label).text = "%d / %d" % [int(p[0]), int(p[1])]
-		meals_task = meals_task or t.get("stat", "") == "meals"
-		gift_task = gift_task or t.has("gift")
-	var notes: Array[String] = []
-	if meals_task:
-		notes.append("Feed the queen: press Q beside her when she is hungry. A meal takes %d sugar." % Upgrades.MEAL_SUGAR)
-	if gift_task:
-		notes.append("Gifts: carry them to the queen and press Q beside her.")
-	growth_note.text = "\n".join(PackedStringArray(notes))
+		bar.max_value = int(b[1])
+		bar.value = int(b[0])
+		(r["count"] as Label).text = "%d / %d XP" % [int(b[0]), int(b[1])]
+		(r["next"] as Label).text = "Level %d: health +25%%, speed +10%%, acid +15, soil +20%%, more rocks, carry +10." % (u.level() + 1)
+	var x: Dictionary = Upgrades.XP
+	growth_note.text = ("XP: rival ant nest %d, champion %d, colony conquered %d (a whole level). Termite mound %d, raid %d, relic %d, new biome %d, boss %d. "
+		+ "Kills %d to %d, a queen's meal %d, building %d, a night in a nest chamber %d, every %d days survived %d.\n"
+		+ "Feed the queen: press Q beside her when she is hungry. A meal takes %d sugar.") % [x["nests"], x["wardens"], x["conquered"],
+		x["mounds"], x["raids"], x["relics"], x["biomes"], Upgrades.BOSS_KILL_XP, Upgrades.KILL_XP, Upgrades.BIG_KILL_XP, x["meals"],
+		x["builds"], x["nights"], Upgrades.DAYS_STEP, x["days"], Upgrades.MEAL_SUGAR]

@@ -479,9 +479,8 @@ func restore_ant() -> void:
 	ant.global_transform = a["xf"]
 	ant.role = int(a.get("role", 0))
 	if m.upgrades != null:
-		m.upgrades.restore_state(data.get("upgrades", {}))   # speed, acid, health and carrying levels (upgrades.gd)
-		m.upgrades.set_values()   # before health, which depends on the health level
-	ant.health_bonus = m.progression.mound_bonus()   # from the mounds you have conquered
+		m.upgrades.restore_state(data.get("upgrades", {}))   # your ant's level and XP (upgrades.gd)
+		m.upgrades.set_values()   # before health, which depends on the level
 	ant.max_health = ant.stat("health")
 	ant.health = minf(float(a.get("health", ant.max_health)), ant.max_health)
 	var inv: Dictionary = a.get("inv", {})

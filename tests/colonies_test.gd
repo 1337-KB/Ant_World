@@ -145,7 +145,7 @@ func check_world(game: TestMain) -> void:
 			n.dead = true
 		other.warden_dead = true
 		other.conquer()
-		check(other.conquered and not game.dominion.conquered and other.acid_tank_k() == 1.0, "Conquering one colony touched another, or gave the acid tank.")
+		check(other.conquered and not game.dominion.conquered, "Conquering one colony touched another.")
 		check(ac.conquered_count() == 1 and ac.taken_total() == other.nests.size(), "The totals do not count the conquered colony.")
 		# Saving: the forest under "dominion", the others under "ant_colonies".
 		var data := {"dominion": game.dominion.save_state(), "rival": game.rival.save_state(), "ant_colonies": ac.save_state()}

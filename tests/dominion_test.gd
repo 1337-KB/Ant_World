@@ -144,17 +144,18 @@ func run() -> void:
 	queen.take_damage(100.0)
 	check(queen.health < queen.max_health, "The open capital's queen could not be hurt.")
 
-	# Conquest: no more raids, and the reward.
-	check(dom.raid_ready() and is_equal_approx(dom.acid_tank_k(), 1.0), "The capital raided too little, or rewarded too early.")
+	# Conquest: no more raids, and a whole level's worth of XP for the colony (upgrades.gd).
+	check(dom.raid_ready(), "The capital raided too little.")
 	var upgrades := Upgrades.new()
 	upgrades.m = game
 	made.append(upgrades)
-	upgrades.set_values()
-	var plain_tank := game.ant.acid_max
+	dom.warden_dead = true
 	dom.capital.destroyed()
-	upgrades.set_values()
-	check(dom.conquered and not dom.raid_ready() and is_equal_approx(game.ant.acid_max, plain_tank * Dominion.ACID_TANK_K),
-		"Conquering the Rufa did not end their raids and enlarge your acid tank.")
+	var colony_xp := 0
+	for k in ["nests", "wardens", "conquered"]:
+		colony_xp += int(Upgrades.XP[k]) * upgrades.count(k)
+	check(dom.conquered and not dom.raid_ready() and colony_xp >= int(Upgrades.LEVEL_XP.max()),
+		"Conquering the Rufa did not end their raids, or was worth less than a level (%d XP)." % colony_xp)
 	dom.publish_map()
 	var mine := 0
 	for e: Dictionary in game.world_map.rival_nests:

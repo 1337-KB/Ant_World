@@ -96,6 +96,7 @@ func show_page(i: int) -> void:
 			slider_row("Sharpness", "render_scale", ["Soft", "Sharp"])
 			slider_row("Field of view", "fov", ["Narrow", "Wide"])
 			check_row("Floating dust and pollen", "dust")
+			slider_row("Grass density", "grass_density", ["Off", "Thick"])
 			check_row("Grass shadows", "grass_shadows")
 			check_row("Full screen", "fullscreen")
 			check_row("Steady frame rate (VSync)", "vsync")

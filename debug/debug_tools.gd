@@ -341,3 +341,90 @@ func print_nearest_lakes() -> void:
 	print("Nearest lakes (x, z):")
 	for i in mini(5, found.size()):
 		print("  ", found[i].round(), "  distance ", int(found[i].length()))
+
+# ---------- What am I standing on? (F6) ----------
+
+# For tracking down things you bump into but cannot see: lists everything solid within a few units of the ant, what
+# it is, where it belongs, and whether anything of it is drawn (hidden, see-through, still fading in, or no mesh).
+# Shown on screen, printed, and written to ghost_probe.txt in the project folder (and user://) so it can be sent on.
+func probe_under() -> void:
+	var a := m.ant
+	var space := a.get_world_3d().direct_space_state
+	var q := PhysicsShapeQueryParameters3D.new()
+	var sphere := SphereShape3D.new()
+	sphere.radius = 4.0
+	q.shape = sphere
+	q.transform = Transform3D(Basis(), a.global_position)
+	q.exclude = [a.get_rid()]
+	q.collide_with_areas = false
+	var hits := space.intersect_shape(q, 32)
+	var ray := PhysicsRayQueryParameters3D.create(a.global_position + Vector3.UP, a.global_position + Vector3.DOWN * 6.0, 0xFFFFFFFF, [a.get_rid()])
+	var below := space.intersect_ray(ray)
+	var lines := PackedStringArray()
+	lines.append("Ant at %s, biome %d, day %d %s" % [str(a.global_position.snapped(Vector3.ONE * 0.1)), m.terrain.biome_at(a.global_position.x, a.global_position.z),
+		m.atmos.day_count, str(Time.get_datetime_string_from_system())])
+	if not below.is_empty():
+		lines.append("Straight below: %s at %s" % [describe(below["collider"]), str((below["position"] as Vector3).snapped(Vector3.ONE * 0.1))])
+	var seen := {}
+	for h: Dictionary in hits:
+		var c: Object = h["collider"]
+		if c == null or seen.has(c.get_instance_id()):
+			continue
+		seen[c.get_instance_id()] = true
+		lines.append("Near: " + describe(c))
+	var text := "\n".join(lines)
+	print("[ghost-probe]\n" + text)
+	for path in ["res://ghost_probe.txt", "user://ghost_probe.txt"]:
+		var f := FileAccess.open(path, FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE)
+		if f != null:
+			f.seek_end()
+			f.store_string(text + "\n\n")
+			f.close()
+	m.show_message("Probe: %d solid things near you. Written to ghost_probe.txt." % seen.size())
+
+func describe(c: Object) -> String:
+	var n := c as Node
+	if n == null:
+		return str(c)
+	if n is StaticBody3D and n.get_parent() is MeshInstance3D and m.stream.chunk_nodes.values().has(n.get_parent()):
+		return "terrain ground"
+	# The thing it belongs to: the child of a region square, or of main.
+	var item: Node = n
+	var regions: Array = m.stream.region_nodes.values()
+	while item.get_parent() != null and item.get_parent() != m and not regions.has(item.get_parent()):
+		item = item.get_parent()
+	var scr = item.get_script()
+	var kind: String = item.get_class()
+	if scr != null:
+		kind = (scr as Script).get_global_name() if (scr as Script).get_global_name() != "" else (scr as Script).resource_path.get_file()
+	var drawn := 0
+	var hidden := 0
+	var faded := 0
+	var meshes := 0
+	var stack: Array[Node] = [item]
+	while not stack.is_empty():
+		var x: Node = stack.pop_back()
+		stack.append_array(x.get_children())
+		var g := x as GeometryInstance3D
+		if g == null:
+			continue
+		meshes += 1
+		if not g.is_visible_in_tree():
+			hidden += 1
+		elif g.transparency > 0.9 or (m.stream.uses_appear(g) and float(g.get_instance_shader_parameter("appear")) < 0.1):
+			faded += 1
+		else:
+			drawn += 1
+	var where := "region" if regions.has(item.get_parent()) else "main"
+	var pos := (item as Node3D).global_position if item is Node3D else Vector3.ZERO
+	var shapes := PackedStringArray()
+	for ch in n.get_children():
+		var cs := ch as CollisionShape3D
+		if cs != null and cs.shape != null:
+			var bb := cs.shape.get_debug_mesh().get_aabb()
+			shapes.append("%s%s %s" % [cs.shape.get_class().trim_suffix("Shape3D"), " (off)" if cs.disabled else "", str(bb.size.snapped(Vector3.ONE * 0.1))])
+	var metas := PackedStringArray()
+	for k in n.get_meta_list():
+		metas.append(str(k))
+	return "%s (%s, body %s) in %s at %s: %d meshes, %d drawn, %d hidden, %d see-through; shapes [%s]; meta [%s]; process %s" % [kind, item.name,
+		n.name, where, str(pos.snapped(Vector3.ONE * 0.1)), meshes, drawn, hidden, faded, ", ".join(shapes), ", ".join(metas), "on" if n.can_process() else "off"]

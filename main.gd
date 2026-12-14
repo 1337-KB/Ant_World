@@ -258,7 +258,8 @@ var rafting: Rafting       # leaf rafts on the rivers and the current: see rafti
 var outposts: Outposts     # satellite nests out in the world: see outposts.gd
 var rides: CreatureRides   # riding a tired beetle or a dazed dragonfly: see creature_rides.gd
 var sleeping: Sleeping     # sleeping in a nest chamber to pass the night: see sleeping.gd
-var upgrades: Upgrades     # carrying capacity earned by colony tasks: see upgrades.gd
+var upgrades: Upgrades     # your ant's level and XP: see upgrades.gd
+var xp_bar: XpBar          # the XP bar under the compass: see xp_bar.gd
 var settling: Settling     # shallow dig holes fill back in after a while: see settling.gd
 var speed_feel: SpeedFeel   # makes speed feel fast: wider view, footstep bob, dust, wind: see speed_feel.gd
 var mould: Molding         # moulding sculptures out of wet mud (Shift+B): see molding.gd
@@ -411,6 +412,9 @@ func _ready() -> void:
 	upgrades = Upgrades.new()
 	add_child(upgrades)
 	upgrades.setup(self)
+	xp_bar = XpBar.new()
+	xp_bar.setup(self)
+	add_child(xp_bar)
 	settling = Settling.new()
 	add_child(settling)
 	settling.setup(self)
@@ -972,6 +976,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					disasters.force()
 			KEY_F7:
 				raids.force()
+			KEY_F6:
+				debug.probe_under()   # what is the ant touching? (finds solid things you cannot see)
 			KEY_BACKSLASH:
 				debug.teleport(-1 if event.shift_pressed else 1)
 			KEY_F1:

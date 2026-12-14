@@ -29,7 +29,7 @@ const ACTIONS := [
 
 const DEFAULTS := {
 	"quality": 1, "draw_distance": 0.75, "render_scale": 0.6, "fov": 0.43,
-	"dust": true, "grass_shadows": true, "fullscreen": false, "vsync": true,
+	"dust": true, "grass_shadows": true, "grass_density": 0.5, "fullscreen": false, "vsync": true,
 	"vol_master": 0.8, "vol_ambience": 0.8, "vol_effects": 0.8,
 	"mouse_speed": 0.45, "invert_y": false,
 	"hints": true, "help_line": true,
@@ -182,6 +182,8 @@ func apply(key: String) -> void:
 				m.gfx.motes.visible = bool(v) and m.gfx.quality >= 1
 		"grass_shadows":
 			m.hill_grass.set_shadows(bool(v))
+		"grass_density":
+			m.hill_grass.set_density(grass_density_k(float(v)))
 		"fullscreen":
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if bool(v) else DisplayServer.WINDOW_MODE_WINDOWED)
 		"vsync":
@@ -199,6 +201,10 @@ func apply(key: String) -> void:
 			invert_y = bool(v)
 		"help_line":
 			m.ui.help_line_on = bool(v)
+
+## The Grass density slider: Off at the left, the usual grass in the middle, twice as thick at the right.
+static func grass_density_k(v: float) -> float:
+	return v / 0.5 if v <= 0.5 else lerpf(1.0, 2.0, (v - 0.5) / 0.5)
 
 func set_bus(name: String, v: float) -> void:
 	var i := AudioServer.get_bus_index(name)

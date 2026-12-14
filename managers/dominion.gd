@@ -10,7 +10,7 @@ extends RefCounted
 # you rest at it and wake there when you die (outposts.gd), and its store fills with sugar, resin and fiber. Each nest
 # you take shows you the way to another. The capital's queen cannot be hurt while any outlying nest is still theirs, or
 # while her champion, the Rufa Warden, lives. Take the capital and the forest is conquered: no more Rufa thieves or
-# raids, and your ants learn their formic acid (a bigger acid tank: ACID_TANK_K).
+# raids, and a whole level's worth of XP for your ant (upgrades.gd: each nest, the champion and the conquest pay XP).
 # main.gd calls update() every frame; the forest's first nest is main.rival, where it has always stood. The other
 # colonies have no first nest of their own: their nests gather round the heart of their biome nearest your start
 # (find_heart), so you can reach each without crossing the whole world.
@@ -22,7 +22,6 @@ const CAPITAL_DIST := Vector2(1000.0, 1400.0)   # the capital's distance from yo
 const OUTLYING_DIST := Vector2(300.0, 1450.0)  # the outlying nests' distance from your start...
 const OUTLYING_REACH := 950.0         # ...and at most this far from the capital
 const CAPITAL_GROWN := 100            # the capital starts at full size (level 4)
-const ACID_TANK_K := 1.25             # the reward for conquering the forest
 const THIEF_PICK := 2.0               # seconds between choosing which nest sends thieves
 # The other biomes' colonies (not the forest's): where their nests go round the heart of the biome.
 const HEART_DIST := Vector2(700.0, 11000.0)   # the heart is at least this far from your start, and at most
@@ -292,16 +291,8 @@ func conquer() -> void:
 	if conquered:
 		return
 	conquered = true
-	if species["reward"] != "acid":
-		m.show_message("THE %s IS CONQUERED! You rule the %s now: no more %s thieves or raids, and their capital is your nest." % [String(species["name"]).to_upper(), land(), short()])
-		return
-	m.show_message("THE RUFA THATCH IS CONQUERED! The forest is yours: no more red ant thieves or raids, and their capital is your nest. Your ants have learned the red wood ants' formic acid: your acid tank holds 25% more.")
-	if m.upgrades != null:
-		m.upgrades.apply_stats(false)
-
-## The acid tank multiplier this dominion gives (upgrades.gd).
-func acid_tank_k() -> float:
-	return ACID_TANK_K if conquered and species["reward"] == "acid" else 1.0
+	m.show_message("THE %s IS CONQUERED! You rule the %s now: no more %s thieves or raids, and their capital is your nest. Together with its nests and champion, the colony was worth a whole level." % [
+		String(species["name"]).to_upper(), land(), short()])
 
 # ---------- Your nests: resting and waking ----------
 
@@ -369,14 +360,12 @@ func map_entries() -> Array:
 
 func progress_text() -> String:
 	var who := "The %s (%s of the %s)" % [species["name"], species["ants"], land()]
-	var acid: bool = species["reward"] == "acid"
 	if conquered:
-		return who + (": conquered. Your acid tank holds 25% more." if acid else ": conquered.")
+		return who + ": conquered."
 	var capital_text := "their capital is guarded" if capital_guarded() else "their capital is open: kill the queen"
 	if taken_count() >= outlying_count() and not warden_dead:
 		capital_text = "their capital's %s still stands" % champion()
-	return "%s: %d of %d nests taken; %s.%s" % [who, taken_count(), outlying_count(), capital_text,
-		" Conquer them for a 25% bigger acid tank." if acid else ""]
+	return "%s: %d of %d nests taken; %s. Conquering them is worth a whole level." % [who, taken_count(), outlying_count(), capital_text]
 
 # ---------- Names ----------
 

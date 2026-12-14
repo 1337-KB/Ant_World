@@ -733,8 +733,8 @@ func stream_world(delta: float) -> void:
 	# takes more, so the ground catches up quickly.
 	var frame_ms := delta * 1000.0
 	var share := clampf(remap(frame_ms, 17.0, 40.0, 1.0, 0.35), 0.35, 1.0)
-	if m.ant.velocity.length() < 1.0:
-		share = 2.0   # standing still: catch up faster
+	if m.ant.velocity.length() < 1.0 and frame_ms < 25.0:
+		share = 2.0   # standing still with frames to spare: catch up faster (on a slow computer it would only slow the game)
 	if m.loading:
 		share = 6.0   # behind the loading screen: nothing to keep smooth, so build as fast as it can
 	guard_ant()

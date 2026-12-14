@@ -37,11 +37,25 @@ var dirty := {}             # tiles whose ground was dug or filled, to be rebuil
 # Near tufts cast shadows (the Grass shadows setting, settings.gd). Far tufts never do: their shadows are too small to
 # see and would cost the most.
 var near_shadows := true
+# How thick the grass is, times NEAR_DENSITY and FAR_DENSITY (the Grass density setting, settings.gd): 0 is no grass at
+# all, 1 the usual, 2 twice as thick. Changing it rebuilds the tiles around you over a second or two, the old blades
+# staying until their tile's new ones are ready.
+var density_k := 1.0
+var restyle_t := -1.0         # counts down to rebuilding every tile after the density changed (waits while a slider moves)
+const RESTYLE_WAIT := 0.35
+const BUDGET_USEC := 2500     # building tiles stops for the frame once it has taken this long
 
 func shadow_mode(tier: int) -> GeometryInstance3D.ShadowCastingSetting:
 	if tier == 0 and near_shadows:
 		return GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	return GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func set_density(k: float) -> void:
+	k = clampf(k, 0.0, 2.0)
+	if is_equal_approx(k, density_k):
+		return
+	density_k = k
+	restyle_t = RESTYLE_WAIT
 
 func set_shadows(on: bool) -> void:
 	near_shadows = on
@@ -227,6 +241,11 @@ func update(delta: float) -> void:
 	if m == null or not is_instance_valid(m.ant):
 		return
 	scan_timer -= delta
+	if restyle_t > 0.0:
+		restyle_t -= delta
+		if restyle_t <= 0.0:
+			for key in tiles:
+				dirty[key] = true   # every tile again, at the new density
 	var p := m.ant.global_position
 	var ct := Vector2i(floori(p.x / TILE), floori(p.z / TILE))
 	if ct != last_tile or scan_timer <= 0.0:
@@ -241,14 +260,29 @@ func update(delta: float) -> void:
 			continue
 		build_tile(key)
 		built += 1
-		if (Time.get_ticks_usec() - start) > 4000:
+		if (Time.get_ticks_usec() - start) > BUDGET_USEC:
 			break
 	# Tiles over ground that was just dug: one per frame, so digging never stalls.
-	if not dirty.is_empty() and built < 2:
-		var dkey: Vector3i = dirty.keys()[0]
+	# (After a density change every tile is dirty: then a few go each frame, nearest first.)
+	var redo := 1 if dirty.size() < 8 else 4
+	while not dirty.is_empty() and built < 2 and redo > 0 and (Time.get_ticks_usec() - start) < BUDGET_USEC:
+		redo -= 1
+		var dkey: Vector3i = nearest_dirty(p)
 		dirty.erase(dkey)
 		if tiles.has(dkey):
 			build_tile(dkey)
+
+func nearest_dirty(p: Vector3) -> Vector3i:
+	var best: Vector3i = dirty.keys()[0]
+	if dirty.size() > 200:
+		return best
+	var best_d := INF
+	for key: Vector3i in dirty:
+		var d := Vector2((float(key.x) + 0.5) * TILE - p.x, (float(key.y) + 0.5) * TILE - p.z).length_squared() + float(key.z) * 400.0
+		if d < best_d:
+			best_d = d
+			best = key
+	return best
 
 # Called whenever ground is dug or filled (Streaming.mark_edited): the tiles over those chunks are rebuilt, so blades no longer
 # stand over a hole, or under soil that was piled on top of them.
@@ -384,7 +418,7 @@ func build_tile(key: Vector3i) -> void:
 				cleared = true
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(key)
-	var density := NEAR_DENSITY if tier == 0 else FAR_DENSITY
+	var density := (NEAR_DENSITY if tier == 0 else FAR_DENSITY) * density_k
 	var n := int(TILE * TILE * density)
 	var buf := PackedFloat32Array()
 	buf.resize(n * 16)

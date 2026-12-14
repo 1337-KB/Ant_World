@@ -293,7 +293,7 @@ func convert_soil_to_rock() -> void:
 		if m.ant.role == 1:
 			m.show_message("You cannot carry more rocks.")
 		else:
-			m.show_message("Workers can carry %d rocks. Soldiers carry %d." % [Ant.WORKER_ROCK_CAP, Ant.ROCK_CAP])
+			m.show_message("You can carry %d rocks. Each level lets you carry more, and soldiers carry the most." % m.ant.rock_cap())
 	elif m.ant.soil < Main.SOIL_PER_ROCK:
 		m.show_message("You need %d soil to make a rock." % int(Main.SOIL_PER_ROCK))
 	else:

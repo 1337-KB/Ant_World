@@ -215,12 +215,12 @@ func update_text() -> void:
 				text += "[Hold Alt] wheel: hotbar and paint tabs   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] dig shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				text += "   [Shift+%s] switch ammo   [Y] craft ammo   [V] throw ammo" % Settings.pretty(Settings.bound.get(KEY_V, KEY_V))
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Shift+'] test weather   [F1] hide help"
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F6] what am I touching?   [Shift+'] test weather   [F1] hide help"
 			elif help_line_on:
 				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Hold Alt] paint tab   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
-			if m.upgrades != null:
-				text += "\n" + m.upgrades.hud_line()
+			if m.upgrades != null and m.upgrades.hud_line() != "":
+				text += "\n" + m.upgrades.hud_line()   # (your level has its own bar: xp_bar.gd)
 			var track_line := m.progression.tracker_line()
 			if track_line != "":
 				text += "\n" + track_line
