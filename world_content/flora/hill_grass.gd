@@ -6,7 +6,7 @@ extends RefCounted
 # well known grass renderers do (the Ghost of Tsushima talk, the Godot grass series on hexaquo.at, GodotGrass):
 #   - tufts are real geometry, with curved blades that taper to a point, dark at the root and bright at the tip,
 #     so the field has depth, self-shadowing and light moving through it, instead of looking like a flat carpet;
-#   - a thick near ring of three-blade tufts, a simpler far ring, and past that the ground shader paints the
+#   - a thick near ring of six-blade tufts, a simpler far ring, and past that the ground shader paints the
 #     same colours (terrain_look.gd, meadow turf), so nothing pops or shows a bare edge;
 #   - each ring fades whole tufts with distance, never with hard cut-offs;
 #   - the blade's normal is pulled toward "up", so the field is lit like the ground under it and does not flicker;
@@ -18,12 +18,12 @@ extends RefCounted
 var m: Main
 
 const TILE := 8.0
-const NEAR_R := 24.0        # tiles whose centre is closer than this get the thick ring
-const FAR_R := 64.0         # and tiles out to here get the sparse ring
-const NEAR_DENSITY := 15.0  # three-blade tufts per square unit
-const FAR_DENSITY := 2.4    # two-blade tufts in the sparse, wider far ring
+const NEAR_R := 18.0        # tiles whose centre is closer than this get the thick ring
+const FAR_R := 44.0         # and tiles out to here get the sparse ring
+const NEAR_DENSITY := 15.0  # six-blade tufts per square unit
+const FAR_DENSITY := 2.4    # four-blade tufts in the sparse, wider far ring
 const AHEAD := 2.0          # tiles are built this far beyond the visible edge, so they already exist when the fade-in reaches them
-const FAR_FROM := 15.0      # the sparse ring starts here, overlapping the thick one while it fades
+const FAR_FROM := 10.0      # the sparse ring starts here, overlapping the thick one while it fades
 const GRID := 5             # ground heights per tile side: every 2 units
 
 var tiles := {}             # Vector3i(tile x, tile z, tier) -> MultiMeshInstance3D
@@ -83,7 +83,6 @@ uniform float fade_out1 = 30.0;
 varying float hv;
 varying vec4 tint;
 varying float seed_v;
-varying float fade_s;   // how much of the distance fade is left for this blade: whole blades drop out instead of shrinking
 varying float style;   // 0 meadow, 1 dry grass, 2 swamp, 3 forest
 varying vec2 gxz;      // where the blade stands, for the regional colour
 varying float blade_tone;
@@ -100,16 +99,17 @@ void vertex() {
 	style = floor(COLOR.a);
 	float seed = fract(COLOR.a);
 	seed_v = seed;
-	fade_s = s;
 	blade_tone = UV2.x;
 	if (style > 2.5) {
-		// Break up the repeated three-blade silhouette without moving the roots.
+		// Break up the repeated six-blade silhouette without moving the roots.
 		float curl = fract(seed * 7.31 + blade_tone * 1.73);
 		VERTEX.xz *= 0.82 + hv * (0.05 + 0.58 * curl);
 		VERTEX.y *= 1.14 - 0.33 * curl * hv;
 	}
-	if (s <= 0.0) {
-		VERTEX *= 0.0;   // fully faded: collapse it so it costs nothing
+	// Every vertex in a tuft shares its seed and origin. Collapse faded
+	// triangles before rasterization so opaque blades can use early depth tests.
+	if (seed >= s) {
+		VERTEX = vec3(0.0);
 	}
 	// The blades stand still (no wind), but you push them aside as you walk through them. Tufts rooted under or
 	// right beside your body are pressed over at the root, out from under you, so no blade pokes through you.
@@ -140,9 +140,6 @@ void vertex() {
 }
 
 void fragment() {
-	if (seed_v >= fade_s) {
-		discard;   // this blade has dropped out of the distance fade, at full size, so nothing visibly grows
-	}
 	// Edge smoothing (MSAA) can sample just outside a thin blade, where the height up the blade runs a little below 0 or above 1.
 	// A negative number raised to a power is not a number at all (NaN), which shows as a black dot with a glowing halo.
 	float h = clamp(hv, 0.0, 1.0);
@@ -182,7 +179,7 @@ func setup(main: Main) -> void:
 	root = Node3D.new()
 	root.name = "HillGrass"
 	m.add_child(root)
-	tuft_meshes = [make_tuft(3), make_tuft(2)]
+	tuft_meshes = [make_tuft(true), make_tuft(false)]
 	var shader := Shader.new()
 	shader.code = SHADER
 	for t in 2:
@@ -200,41 +197,38 @@ func setup(main: Main) -> void:
 			mat.set_shader_parameter("fade_out1", FAR_R)
 		mats.append(mat)
 
-# UV.y is each blade's normalized height; UV2.x varies its wind phase and tone.
-func make_tuft(blades: int) -> ArrayMesh:
-	var w := 0.075
-	var ys := [0.0, 0.4, 0.75] if blades == 3 else [0.0, 0.65]
-	var ws := [1.0, 0.8, 0.45] if blades == 3 else [1.0, 0.6]
-	var heights := [1.0, 0.93, 0.82]
-	var widths := [1.0, 0.90, 0.80]
+# A near fan has two bent ribbons and four smaller blades to fill the gaps
+# between roots. Far fans keep only silhouettes. All faces are opaque.
+func make_tuft(nearby: bool) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	var uvs2 := PackedVector2Array()
 	var norms := PackedVector3Array()
 	var indices := PackedInt32Array()
-	for blade in blades:
-		var angle := float(blade) * 2.15
-		var rotation := Basis(Vector3.UP, angle)
-		var offset := rotation * Vector3(0.0, 0.0, 0.12)
-		var phase := float(blade) / 3.0
+	var heights := [1.15, 1.03, 0.88, 0.74, 0.92, 0.80] if nearby else [1.13, 0.96, 0.83, 1.04]
+	for blade in heights.size():
+		var curved := nearby and blade < 2
+		var rotation := Basis(Vector3.UP, blade * 2.40)
+		var height: float = heights[blade]
+		var phase := float(blade) / heights.size()
+		var radius := 0.055 if curved else 0.14
+		var reach := 0.28 + 0.19 * phase
+		var width := 0.074 if curved else (0.112 if nearby else 0.13)
 		var base := verts.size()
-		for r in ys.size():
-			var y: float = ys[r]
-			var z: float = 0.35 * y * y * heights[blade]
-			var x: float = w * ws[r] * widths[blade]
-			verts.append(offset * y + rotation * Vector3(-x, y * heights[blade], z))
-			verts.append(offset * y + rotation * Vector3(x, y * heights[blade], z))
-			uvs.append(Vector2(0.0, y))
-			uvs.append(Vector2(1.0, y))
-			uvs2.append(Vector2(phase, 0))
-			uvs2.append(Vector2(phase, 0))
-			norms.append(rotation * Vector3(-0.5, 0.3, 0.8).normalized())
-			norms.append(rotation * Vector3(0.5, 0.3, 0.8).normalized())
-		verts.append(offset + rotation * Vector3(0.0, heights[blade], 0.35 * heights[blade]))
+		for row in (2 if curved else 1):
+			var y := 0.54 * row
+			var z := radius + reach * y * y
+			var half_width := width * (1.0 - 0.55 * y)
+			for side in [-1.0, 1.0]:
+				verts.append(rotation * Vector3(side * half_width, y * height, z))
+				uvs.append(Vector2(0.5 + side * 0.5, y))
+				uvs2.append(Vector2(phase, 0))
+				norms.append(rotation * Vector3(side * 0.5, 0.3, 0.8).normalized())
+		verts.append(rotation * Vector3(0.0, height, radius + reach))
 		uvs.append(Vector2(0.5, 1.0))
 		uvs2.append(Vector2(phase, 0))
 		norms.append(rotation * Vector3(0.0, 0.3, 1.0).normalized())
-		var faces := [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6] if blades == 3 else [0, 1, 2, 1, 3, 2, 2, 3, 4]
+		var faces := [0, 1, 2, 1, 3, 2, 2, 3, 4] if curved else [0, 1, 2]
 		for index in faces:
 			indices.append(base + index)
 	var arrays := []
@@ -358,6 +352,8 @@ func build_tile(key: Vector3i) -> void:
 	var wl_tint := Woodlands.ground_tint_at(ox + TILE * 0.5, oz + TILE * 0.5)   # this woodland's grass colour
 	# Ground height and "is this meadow?" on a small grid, shared by every blade of the tile.
 	var hs := PackedFloat32Array()
+	var low := INF
+	var high := -INF
 	var ok := PackedByteArray()     # 0 = no grass, otherwise 1 + code (0 meadow, 1 dry, 2 swamp, 3 other, 4 forest)
 	var dn := PackedFloat32Array()  # how thick the grass is here: bare patches are thin, glades are thick
 	var tones := PackedFloat32Array()
@@ -379,6 +375,8 @@ func build_tile(key: Vector3i) -> void:
 			var z := oz + float(gz) * step
 			var gi := gx * GRID + gz
 			hs[gi] = m.terrain.ground_height(x, z)
+			low = minf(low, hs[gi])
+			high = maxf(high, hs[gi])
 			var d := noise.get_noise_2d(x, z)
 			tones[gi] = clampf(0.5 + d * 1.2, 0.0, 1.0)
 			var kind := m.terrain.surface_kind(x, z)
@@ -521,6 +519,8 @@ func build_tile(key: Vector3i) -> void:
 	mmi.multimesh = mm
 	mmi.material_override = mats[tier]
 	mmi.cast_shadow = shadow_mode(tier)
-	mmi.custom_aabb = AABB(Vector3(ox - 2.0, hs[0] - 20.0, oz - 2.0), Vector3(TILE + 4.0, 60.0, TILE + 4.0))
+	# Interpolated roots stay inside the grid's height range. Allow for
+	# sinking, tall savanna blades and tufts pressed over by the ant.
+	mmi.custom_aabb = AABB(Vector3(ox - 2.5, low - 2.0, oz - 2.5), Vector3(TILE + 5.0, high - low + 4.5, TILE + 5.0))
 	root.add_child(mmi)
 	tiles[key] = mmi

@@ -36,7 +36,8 @@ func counts(ft: FarTerrain) -> Dictionary:
 	for kind: String in ft.tree_nodes:
 		var mm := (ft.tree_nodes[kind] as MultiMeshInstance3D).multimesh
 		if mm != null and mm.instance_count > 0:
-			out[kind] = mm.instance_count
+			var species := kind.get_slice(":", 0)
+			out[species] = int(out.get(species, 0)) + mm.instance_count
 	return out
 
 func total(c: Dictionary) -> int:

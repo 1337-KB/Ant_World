@@ -35,7 +35,7 @@ const DEFAULTS := {
 	"hints": true, "help_line": true,
 }
 const RADIUS_NEAR := 6       # columns of detailed ground drawn around you at the Near end of Draw distance...
-const RADIUS_MID := 12       # ...at the default (three quarters along, the old fixed amount)...
+const RADIUS_MID := 9        # ...at the default, hand off to the middle-distance terrain at 144 units...
 const RADIUS_FAR := 18       # ...and at the Far end
 const FOV_MIN := 60.0
 const FOV_MAX := 95.0
@@ -153,6 +153,14 @@ func get_value(key: String) -> Variant:
 func set_value(key: String, v: Variant) -> void:
 	values[key] = v
 	apply(key)
+	save_file()
+
+func apply_fast_preset() -> void:
+	var preset := {"quality": 0, "draw_distance": 0.0, "render_scale": 0.0,
+		"grass_density": 0.25, "grass_shadows": false, "dust": false}
+	values.merge(preset, true)
+	for key in preset:
+		apply(key)
 	save_file()
 
 func apply_all() -> void:

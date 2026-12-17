@@ -3,7 +3,7 @@ extends RefCounted
 
 # Picture quality in one place. Three levels, cycled with the minus key (-) while playing:
 #   0 Low    : the plain look, the lightest on your computer.
-#   1 Medium : a light, balanced look: cheap edge smoothing, darkened creases, bloom, floating dust and pollen.
+#   1 Medium : edge smoothing, nearby shadows, bloom, floating dust and pollen.
 #   2 High   : depth-of-field blur, reflections, soft shadows and FXAA edge smoothing.
 # If the game runs slowly, press minus to step down a level. Set DEFAULT_QUALITY for the level you start at.
 #
@@ -132,40 +132,36 @@ func apply() -> void:
 	vp.scaling_3d_scale = draw_scale(q)
 
 	# Shadows: more detail close up, and soft edges on the higher levels.
-	RenderingServer.directional_shadow_atlas_set_size([2048, 2048, 8192][q], true)
+	RenderingServer.directional_shadow_atlas_set_size([1024, 1024, 8192][q], true)
 	RenderingServer.directional_soft_shadow_filter_set_quality(
 		[RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_HIGH][q])
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q < 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if q < 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_split_1 = 0.06   # the first slice covers only what is right around you
 	sun.directional_shadow_split_2 = 0.2
 	sun.directional_shadow_split_3 = 0.5
 	sun.directional_shadow_blend_splits = q > 1   # blending the shadow slices costs extra on every pixel, so only High
 	sun.directional_shadow_fade_start = 0.85
 	# How far shadows reach. Every slice is the whole wood drawn once more, so the lower levels keep them nearer.
-	sun.directional_shadow_max_distance = [90.0, 120.0, 150.0][q]
+	sun.directional_shadow_max_distance = [24.0, 42.0, 150.0][q]
 	sun.light_angular_distance = 0.0 if q < 2 else 0.5   # the sun is a disc, not a point, so shadow edges soften with distance
 
 	var moon := m.atmos.moon
-	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q < 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	moon.directional_shadow_mode = sun.directional_shadow_mode
 	moon.directional_shadow_split_1 = 0.06
 	moon.directional_shadow_split_2 = 0.2
 	moon.directional_shadow_split_3 = 0.5
 	moon.directional_shadow_blend_splits = q > 1
 	moon.directional_shadow_fade_start = 0.85
-	moon.directional_shadow_max_distance = [80.0, 100.0, 120.0][q]
-	moon.light_angular_distance = 0.0 if q == 0 else 0.7
+	moon.directional_shadow_max_distance = [24.0, 42.0, 120.0][q]
+	moon.light_angular_distance = 0.0 if q < 2 else 0.7
 
 	# Your headlamp's shadows redraw the scene several extra times a frame, so only the top level has them.
 	if m.atmos.headlamp != null:
 		m.atmos.headlamp.shadow_enabled = q >= 2
 
-	# Ambient occlusion: tighter and more detailed. It is off on the lowest level, where speed matters most.
-	env.ssao_enabled = q >= 1
-	# The occlusion pass is the most expensive effect on Medium, so it runs on half the pixels and with few samples there
-	# (the darkening it adds is soft, so the loss is hard to see). High keeps the finer version.
-	if q == 1:
-		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, true, 0.5, 2, 50.0, 300.0)
-	elif q >= 2:
+	# Reserve the screen-space occlusion pass for High.
+	env.ssao_enabled = q >= 2
+	if q >= 2:
 		RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_MEDIUM, true, 0.5, 2, 50.0, 300.0)
 	env.ssao_radius = 1.6
 	env.ssao_intensity = 2.5
@@ -184,6 +180,7 @@ func apply() -> void:
 	env.ssr_depth_tolerance = 0.2
 
 	# A little more bloom on bright things, and a slightly richer picture.
+	env.glow_enabled = q > 0
 	env.glow_bloom = 0.04 if q > 0 else 0.0
 	env.glow_hdr_scale = 2.0
 	env.glow_hdr_luminance_cap = 4.0   # a very bright pixel can no longer swamp the glow blur
@@ -203,16 +200,16 @@ func apply() -> void:
 
 	# Tree leaves, by far the most work for the graphics card in a wood (trees.gd): where the full set of leaf cards
 	# gives way to the lite set, and how far leaves cast shadows. Trees placed from now on use these.
-	Trees.leaf_lod = [45.0, 60.0, Trees.LEAF_LOD][q]
+	Trees.leaf_lod = [24.0, 34.0, Trees.LEAF_LOD][q]
 	# Ground casting shadows only near you (streaming.gd ground_shadow_cols).
 	if m.stream != null:
-		m.stream.ground_shadow_cols = [3.5, 6.0, 99.0][q]
+		m.stream.ground_shadow_cols = [2.5, 3.5, 99.0][q]
 		m.stream.update_ground_shadows()
 	# The light-catching mist (atmosphere.gd volumetric_ok): off on Low, a coarser grid on Medium.
 	RenderingServer.environment_set_volumetric_fog_volume_size([64, 48, 64][q], [64, 48, 64][q])
 	# How soon the simpler versions of a mesh take over (in pixels of error allowed): the tree wood above all.
-	vp.mesh_lod_threshold = [4.0, 2.0, 1.0][q]
-	Trees.shade_end = [55.0, 80.0, 0.0][q]
+	vp.mesh_lod_threshold = [8.0, 5.0, 1.0][q]
+	Trees.shade_end = [36.0, 54.0, 0.0][q]
 
 # Dust and pollen drifting in the air around you. They ride along with the camera.
 func make_motes() -> void:

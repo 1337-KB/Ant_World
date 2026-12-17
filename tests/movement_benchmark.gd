@@ -49,8 +49,11 @@ func run() -> void:
 	var settle := await settle_world()
 	var cols_start := game.stream.mesh_radius
 	var stand := await sample(STAND_SECONDS, false)
+	if OS.get_environment("ANT_RENDER_PROFILE") == "1":
+		await profile_render()
 	var walk := await sample(WALK_SECONDS, true)
 	if float(walk["travelled"]) < 20.0:
+		print("[move-bench] Incomplete walk: ", walk["travelled"], " units, ", walk["movement_wait_frames"], " terrain waits, ", walk["fps"], " FPS. Standing: ", stand["fps"], " FPS. Settled: ", settle)
 		fail("The ant did not walk far enough to measure streaming.")
 		return
 	# Someone pressing Esc in the window (the menu stops the ant) or moving a slider makes the run not comparable.
@@ -108,6 +111,43 @@ func hold(code: Key, down: bool) -> void:
 func percentile(sorted: Array[float], p: float) -> float:
 	return sorted[clampi(ceili(float(sorted.size()) * p) - 1, 0, sorted.size() - 1)]
 
+
+func profile_render() -> void:
+	# Hold the same view and simulation time for each isolated GPU comparison.
+	var scale_before := root.scaling_3d_scale
+	var lod_before := root.mesh_lod_threshold
+	var sun_before := game.atmos.sun.shadow_enabled
+	var moon_before := game.atmos.moon.shadow_enabled
+	var env := game.atmos.env
+	var ssao := env.ssao_enabled
+	var fog := env.volumetric_fog_enabled
+	paused = true
+	for mode in ["base", "grass_off", "shadows_off", "half_scale", "lod", "effects_off", "base_again"]:
+		match mode:
+			"grass_off": game.hill_grass.root.visible = false
+			"shadows_off":
+				game.atmos.sun.shadow_enabled = false
+				game.atmos.moon.shadow_enabled = false
+			"half_scale": root.scaling_3d_scale = 0.5
+			"lod": root.mesh_lod_threshold = 8.0
+			"effects_off":
+				env.ssao_enabled = false
+				env.volumetric_fog_enabled = false
+		var times: Array[float] = []
+		for i in 30:
+			await process_frame
+			if i >= 10:
+				times.append(RenderingServer.viewport_get_measured_render_time_gpu(root.get_viewport_rid()))
+		times.sort()
+		print("[render-profile] ", mode, " median GPU ms ", times[10], " primitives ", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+		game.hill_grass.root.visible = true
+		game.atmos.sun.shadow_enabled = sun_before
+		game.atmos.moon.shadow_enabled = moon_before
+		root.scaling_3d_scale = scale_before
+		root.mesh_lod_threshold = lod_before
+		env.ssao_enabled = ssao
+		env.volumetric_fog_enabled = fog
+	paused = false
 
 func sample(seconds: float, walking: bool) -> Dictionary:
 	var perf := game.perf

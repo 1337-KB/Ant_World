@@ -378,6 +378,10 @@ Check that the species shader gives the same colours as the mesh recolouring, an
 
 ### Movement benchmark
 
+For slower machines, **Esc → Picture → Fast preset** saves Low quality, Near draw distance, 50% render resolution and half the usual grass density. It turns off dust and grass shadows. Each option can still be adjusted separately.
+
+Set `$env:ANT_RENDER_PROFILE = "1"` before a movement benchmark to measure individual rendering costs in a paused view. Clear it with `Remove-Item Env:ANT_RENDER_PROFILE` before comparing ordinary walking runs.
+
 Walks the ant through a fresh world with real key presses (W and Shift) and reports how smooth the frames are and how soon the scenery ahead is ready. It loads the world, waits for the start to finish building, stands for 10 seconds, then walks for 40. It uses the same isolated copy and user directory as the smoke test, so it never touches your save; your compiled shader caches are copied so the run measures the game rather than first-time shader compiling. The game window never takes the keyboard focus, so typing in another program cannot steer the ant or open the Esc menu; if the Esc menu opens or Draw distance changes anyway, the result is marked `"interrupted": true` and the runner warns that it is not comparable. Add `-SettingsFile` to run with your own graphics settings:
 
 ```powershell

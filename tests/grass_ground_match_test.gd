@@ -61,7 +61,12 @@ func run() -> void:
 	root.add_child(game)
 	game.add_child(content)
 	RenderingServer.global_shader_parameter_add("ant_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -1000, 0))
+	RenderingServer.global_shader_parameter_add("ant_fwd", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.FORWARD)
 	game.hill_grass.setup(game)
+	var profile := OS.get_cmdline_user_args().has("--profile")
+	if profile:
+		game.hill_grass.density_k = 0.5
+		RenderingServer.viewport_set_measure_render_time(root.get_viewport_rid(), true)
 	for x in range(-1, 2):
 		for z in range(-1, 2):
 			game.hill_grass.build_tile(Vector3i(x, z, 0))
@@ -121,6 +126,14 @@ func run() -> void:
 	for on in [false, true]:
 		game.hill_grass.set_shadows(on)
 		var shot := await capture()
+		if profile:
+			var times: Array[float] = []
+			for i in 72:
+				await process_frame
+				if i >= 12:
+					times.append(RenderingServer.viewport_get_measured_render_time_gpu(root.get_viewport_rid()))
+			times.sort()
+			print("[grass-profile] shadows=", on, " GPU median ms=", times[30], " primitives=", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
 		var total := 0.0
 		for y in range(430, 690, 3):
 			for x in range(170, 1110, 3):
@@ -130,10 +143,18 @@ func run() -> void:
 	if means[1] > means[0] * 0.97:
 		printerr("[grass-ground-test] FAIL: grass shadows are not visible")
 		failed = true
+	if profile:
+		camera.position = Vector3(0, 0.95, 6)
+		camera.look_at(Vector3(0, 0.35, 1))
+		var close := await capture()
+		for arg in args:
+			if arg.begins_with("--directory="):
+				close.save_png(arg.trim_prefix("--directory=").path_join("ant-view.png"))
 	for node in detached:
 		if is_instance_valid(node) and node.get_parent() == null:
 			node.free()
 	game.free()
 	RenderingServer.global_shader_parameter_remove("ant_pos")
+	RenderingServer.global_shader_parameter_remove("ant_fwd")
 	print("[grass-ground-test] ", "FAIL" if failed else "PASS")
 	quit(1 if failed else 0)

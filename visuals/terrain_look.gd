@@ -57,10 +57,17 @@ vec3 blend_weights(vec3 n) {
 }
 
 float tri_grain(vec3 p, vec3 w) {
+	// On level ground the side projections contribute less than half a percent.
+	if (w.y > 0.995) {
+		return texture(grain, p.xz).r;
+	}
 	return texture(grain, p.zy).r * w.x + texture(grain, p.xz).r * w.y + texture(grain, p.xy).r * w.z;
 }
 
 float tri_cells(vec3 p, vec3 w) {
+	if (w.y > 0.995) {
+		return texture(cells, p.xz).r;
+	}
 	return texture(cells, p.zy).r * w.x + texture(cells, p.xz).r * w.y + texture(cells, p.xy).r * w.z;
 }
 

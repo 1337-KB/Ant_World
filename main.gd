@@ -311,6 +311,9 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and save != null:
 		save.save_now(false, true)
 
+func _exit_tree() -> void:
+	stream.collect_workers(true)
+
 func _ready() -> void:
 	# Physics runs 30 steps a second (project settings), and things moved by physics are drawn smoothly between the
 	# steps (physics interpolation). Only what physics moves is smoothed: the ant (ant.gd) and creatures

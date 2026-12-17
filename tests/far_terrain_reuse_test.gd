@@ -7,7 +7,10 @@ extends SceneTree
 class Probe extends FarTerrain:
 	var lists := {}
 	func make_stand_ins(list: Array, mesh: ArrayMesh) -> MultiMesh:
-		lists[str(list[0][5])] = list.duplicate(true)
+		var kind := str(list[0][5])
+		if not lists.has(kind):
+			lists[kind] = []
+		lists[kind].append_array(list.duplicate(true))
 		return super(list, mesh)
 
 var heights := [0]

@@ -66,7 +66,7 @@ var ant: TestAnt
 var stream: TestStream
 var terrain: TestTerrain
 var water: TestWater
-const STEP := 1.0 / 60.0
+var STEP := 1.0 / Engine.physics_ticks_per_second
 
 func _initialize() -> void:
 	run.call_deferred()

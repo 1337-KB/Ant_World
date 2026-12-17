@@ -39,7 +39,7 @@ class TestWorld extends World:
 class TestStream extends Streaming:
 	func mark_edited(_chunks: Array) -> void:
 		pass
-	func queue_remesh(_chunks: Array, _point: Vector3) -> void:
+	func queue_remesh(_chunks: Array, _point: Vector3, _edit := true) -> void:
 		pass
 
 class TestContent extends Content:

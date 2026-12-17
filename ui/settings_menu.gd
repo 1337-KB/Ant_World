@@ -159,6 +159,14 @@ func choice_row(label: String, key: String, names: Array) -> void:
 	r.add_child(ink_button("‹", step.bind(-1), 30))
 	r.add_child(word)
 	r.add_child(ink_button("›", step.bind(1), 30))
+	if key == "quality":
+		var fast := ink_button("Fast preset", apply_fast_preset, 20)
+		fast.tooltip_text = "Low quality, near scenery, 50% resolution, half-density grass, no grass shadows or dust. Saves these settings."
+		r.add_child(fast)
+
+func apply_fast_preset() -> void:
+	settings.apply_fast_preset()
+	show_page(page)
 
 func check_row(label: String, key: String) -> void:
 	var r := row(label)

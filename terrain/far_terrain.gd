@@ -96,7 +96,7 @@ var job: Dictionary = {}
 var last: Dictionary = {}      # the picture on show's samples, reused where the next picture overlaps it (update)
 var indices := PackedInt32Array()
 var colors_cache := {}
-var tree_nodes := {}           # kind of stand-in tree (far_trees.gd) -> the node that draws all of them
+var tree_nodes := {}           # kind and picture-relative sector -> draw batch
 var mounds_node: MultiMeshInstance3D
 var marks_node: MultiMeshInstance3D
 
@@ -349,17 +349,24 @@ func mesh_rows(start: int) -> bool:
 func build_stand_ins(start: int) -> bool:
 	if not job.has("kinds"):
 		var by_kind := {}
+		# Bound each MultiMesh to one part of the view. Relative keys keep
+		# the node pool bounded as the picture moves across the world.
+		var cen: Vector2 = job["center"]
 		for t: Array in job["trees"]:
-			if not by_kind.has(t[5]):
-				by_kind[t[5]] = []
-			(by_kind[t[5]] as Array).append(t)
+			var sx := clampi(floori((float(t[0]) - cen.x) * 2.0 / radius), -2, 1)
+			var sz := clampi(floori((float(t[2]) - cen.y) * 2.0 / radius), -2, 1)
+			var batch := "%s:%d" % [t[5], (sx + 2) * 4 + sz + 2]
+			if not by_kind.has(batch):
+				by_kind[batch] = []
+			(by_kind[batch] as Array).append(t)
 		job["by_kind"] = by_kind
 		job["kinds"] = by_kind.keys()
 		job["built"] = {}
 	var kinds: Array = job["kinds"]
 	while not kinds.is_empty():
-		var kind: String = kinds.pop_back()
-		job["built"][kind] = make_stand_ins(job["by_kind"][kind], FarTrees.mesh(kind, coarse))
+		var batch: String = kinds.pop_back()
+		var group: Array = job["by_kind"][batch]
+		job["built"][batch] = make_stand_ins(group, FarTrees.mesh(group[0][5], coarse))
 		if (Time.get_ticks_usec() - start) / 1000.0 > SLICE_MS:
 			return kinds.is_empty()
 	return true
@@ -442,13 +449,12 @@ func make_stand_ins(list: Array, mesh: ArrayMesh) -> MultiMesh:
 		tm.buffer = buf
 	return tm
 
-# The node that draws every stand-in of one kind, made the first time that kind is needed.
+# Reuse one node per batch. The mesh bounds include all instance transforms.
 func tree_node(kind: String) -> MultiMeshInstance3D:
 	if not tree_nodes.has(kind):
 		var mmi := MultiMeshInstance3D.new()
 		mmi.material_override = tree_mat
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.extra_cull_margin = 2000.0
 		add_child(mmi)
 		tree_nodes[kind] = mmi
 	return tree_nodes[kind]

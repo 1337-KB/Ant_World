@@ -221,6 +221,18 @@ func mark_edited(chunks: Array) -> void:
 const MAX_GEN_JOBS_MIN := 2
 # One worker per spare processor thread, up to 12 (a 16-thread laptop chip had 10 of them sitting idle at the old cap of 6).
 var max_gen_jobs := clampi(OS.get_processor_count() - 2, MAX_GEN_JOBS_MIN, 12)
+# Generation and meshing share the same pool. Leave room for rendering and
+# physics during play, but keep both queues at full speed while loading.
+var play_jobs_per_queue := clampi(OS.get_processor_count() / 4, 1, 4)
+var worker_tasks: Array[int] = []
+
+func collect_workers(shutdown := false) -> void:
+	for i in range(worker_tasks.size() - 1, -1, -1):
+		var task := worker_tasks[i]
+		if shutdown or WorkerThreadPool.is_task_completed(task):
+			WorkerThreadPool.wait_for_task_completion(task)
+			worker_tasks.remove_at(i)
+
 var gen_mutex := Mutex.new()
 var gen_done: Array = []       # finished columns, as {"job", "results"}
 var gen_inflight := {}         # Vector3i(col.x, col.y, 0 shallow / 1 deep) -> true while a worker has it
@@ -290,10 +302,11 @@ func gen_start_layers(job: Dictionary) -> void:
 			layers.append([cpos, prep])
 	job["layers"] = layers
 	job["stage"] = 1
-	WorkerThreadPool.add_task(gen_worker.bind(job))
+	worker_tasks.append(WorkerThreadPool.add_task(gen_worker.bind(job)))
 
 # Picks up finished work, then starts workers on the next columns, within a time budget for the main-thread parts.
 func gen_step(budget_ms: float) -> void:
+	collect_workers()
 	if m.save.terrain_failed:
 		return
 	var start := Time.get_ticks_usec()
@@ -327,7 +340,8 @@ func gen_step(budget_ms: float) -> void:
 		gen_mutex.unlock()
 	if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 		return
-	while gen_inflight.size() < max_gen_jobs:
+	var limit := max_gen_jobs if m.loading else mini(max_gen_jobs, play_jobs_per_queue)
+	while gen_inflight.size() < limit:
 		var found = null
 		var deep := false
 		while not deep_wanted.is_empty():   # ground right around you comes first
@@ -347,7 +361,7 @@ func gen_step(budget_ms: float) -> void:
 		m.terrain.ready_pools(found)
 		var job := {"col": found, "deep": deep, "stage": 0}
 		gen_inflight[Vector3i(found.x, found.y, 1 if deep else 0)] = true
-		WorkerThreadPool.add_task(gen_cache_worker.bind(job))
+		worker_tasks.append(WorkerThreadPool.add_task(gen_cache_worker.bind(job)))
 		if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 			return
 
@@ -883,7 +897,8 @@ func process_remesh_queue() -> void:
 		mesh_mutex.unlock()
 
 	var started := 0
-	while mesh_inflight.size() < max_mesh_jobs and started < 8 and not remesh_queue.is_empty():
+	var limit := max_mesh_jobs if m.loading else mini(max_mesh_jobs, play_jobs_per_queue)
+	while mesh_inflight.size() < limit and started < 8 and not remesh_queue.is_empty():
 		var best := -1
 		var best_d := INF
 		# Right after an edit (digging, a collapse), the chunks nearest it go first. Otherwise the line is kept in order
@@ -912,7 +927,7 @@ func process_remesh_queue() -> void:
 			continue
 		mesh_inflight[nxt] = true
 		started += 1
-		WorkerThreadPool.add_task(mesh_worker.bind(nxt, SurfaceMesher.neighbors_of(m.world, nxt)))
+		worker_tasks.append(WorkerThreadPool.add_task(mesh_worker.bind(nxt, SurfaceMesher.neighbors_of(m.world, nxt))))
 
 # Ground right around the ant must always be solid. A chunk that has no mesh yet (deep ground that was
 # only just made, so you could dig straight into it) would have nothing to stand on until its turn in
@@ -1041,7 +1056,7 @@ func shadow_setting(d: float) -> GeometryInstance3D.ShadowCastingSetting:
 	return GeometryInstance3D.SHADOW_CASTING_SETTING_ON if d <= ground_shadow_cols else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func update_ground_shadows() -> void:
-	if m.ant == null:
+	if m == null or m.ant == null:
 		return
 	var cc := col_of(m.ant.global_position)
 	for cpos in chunk_nodes:
