@@ -21,7 +21,7 @@ class TestTerrain extends Terrain:
 		return false
 
 class TestContent extends Content:
-	func inland(_x: float, _z: float) -> bool:
+	func inland(_x: float, _z: float, _wet_ok := false) -> bool:
 		return true
 	func near_obstacle(_x: float, _z: float, _margin: float = 1.5) -> bool:
 		return false

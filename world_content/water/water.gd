@@ -731,6 +731,11 @@ func stream(center: Vector3) -> void:
 	var candidates: Array = unbuilt_water.duplicate()
 	if m.terrain.edge_dist(center.x, center.z) < 300.0:
 		candidates = unbuilt_water + unbuilt_rivers
+	# Nearest first: the swamp is open water all over, dozens of squares of it in reach at once, and the one you are
+	# floating on must not wait behind ones far off.
+	var here := Vector2(center.x, center.z)
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return (a["seed"] as Vector2).distance_squared_to(here) < (b["seed"] as Vector2).distance_squared_to(here))
 	var water_built := 0
 	for p in candidates:
 		if not slice_left():

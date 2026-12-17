@@ -27,8 +27,8 @@ func update_ghost() -> void:
 	target_placeable = null
 	ghost_valid = false
 	var held := m.crafting.held_type()
-	if held == "umbrella":
-		held = ""   # held over your head, not placed
+	if held == "umbrella" or held == "leaf_boat":
+		held = ""   # held over your head, or launched with E at the water's edge (rafting.gd): not placed
 	if not build_mode and held == "":
 		ghost.visible = false
 		return
@@ -136,7 +136,7 @@ func remove_piece() -> void:
 
 func place_item() -> void:
 	var held := m.crafting.held_type()
-	if held == "" or held == "umbrella" or not ghost.visible:
+	if held == "" or held == "umbrella" or held == "leaf_boat" or not ghost.visible:
 		return
 	if not ghost_valid:
 		m.show_message("Can't place that here.")

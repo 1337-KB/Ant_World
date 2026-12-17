@@ -840,6 +840,8 @@ func spawn_pickup(i: int) -> void:
 	var pos: Vector3 = site["pos"]
 	if site["kind"] in ["resin", "sugar"] and terrain.biome_at(pos.x, pos.z) == Main.SWAMP:
 		return   # also blocks cached sites and already scheduled respawns
+	if site["kind"] != "shell" and terrain.swamp_flooded(pos.x, pos.z):
+		return   # under the swamp's open water now (sites remembered from before it flooded, too)
 	var p := Pickup.new()
 	p.kind = site["kind"]
 	p.amount = randi_range(4, 10)
@@ -1111,8 +1113,12 @@ func nearest_relic(from: Vector2) -> Dictionary:
 # its own position, so it always comes out the same. The work is cut into small steps and done
 # a few milliseconds per frame, so walking into new land never stutters.
 
-func inland(x: float, z: float) -> bool:
+# wet_ok: it may stand in (or fly over) the swamp's open water: trees, fireflies, dragonflies. Everything else that
+# stands on land keeps out of it (terrain.gd swamp_flooded).
+func inland(x: float, z: float, wet_ok := false) -> bool:
 	if terrain.edge_dist(x, z) < float(Main.HALF - Main.LAND):
+		return false
+	if not wet_ok and terrain.swamp_flooded(x, z):
 		return false
 	if m.ant_colonies.blocks(x, z):
 		return false   # each red ant nest stands in its own clearing (dominion.gd)
@@ -1201,7 +1207,6 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["sundews"])
 	items.append(["tundra"])
 	items.append(["sunflowers"])   # last, on its own dice: nothing placed before it moves
-	items.append(["swamp_vines"])  # after every tree is in place (swamp_vines.gd: its own dice per bridge)
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
@@ -1414,7 +1419,7 @@ func region_tree(job: Dictionary) -> void:
 	var p := region_spot(job, 4.0)
 	var x := p.x
 	var z := p.y
-	if not inland(x, z):
+	if not inland(x, z, true):
 		return
 	if terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 6.0):
 		return
@@ -1460,7 +1465,7 @@ func region_thicket(job: Dictionary) -> void:
 		var extra: float = terrain.stand_density(x, z) - 1.0
 		if extra <= 0.0 or rng.randf() > extra:
 			continue
-		if not inland(x, z) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 6.0):
+		if not inland(x, z, true) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 6.0):
 			continue
 		if terrain.streams != null and terrain.streams.near(x, z, 7.0):
 			continue
@@ -1565,7 +1570,7 @@ func region_swamp_trees(job: Dictionary) -> void:
 		var sw: float = terrain.biome_weights(x, z)[3]
 		if rng.randf() > sw:
 			continue   # thins out toward the swamp's edge
-		if not inland(x, z) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 4.5):
+		if not inland(x, z, true) or terrain.near_pool(x, z, 2.8) or near_obstacle(x, z, 4.5):
 			continue
 		if terrain.streams != null and terrain.streams.near(x, z, 7.0):
 			continue
@@ -2645,7 +2650,7 @@ func region_creatures(job: Dictionary, part: int) -> void:
 	if part == 0:
 		for i in int(Main.FIREFLIES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 3.0)
-			if inland(sp.x, sp.y) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+			if inland(sp.x, sp.y, true) and rng.randf() <= Main.FIREFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
 				var fp := Vector3(sp.x, terrain.air_floor(sp.x, sp.y) + 3.0, sp.y)
 				spawn_later(job, func() -> void: m.pop.spawn_firefly(fp))
 		# The swamp gets more: clouds of them over the still water at night. Their own dice.
@@ -2656,7 +2661,7 @@ func region_creatures(job: Dictionary, part: int) -> void:
 			for i in SWAMP_EXTRA_FIREFLIES:
 				var fx := mid.x + frng.randf_range(-14.0, 14.0)
 				var fz := mid.y + frng.randf_range(-14.0, 14.0)
-				if inland(fx, fz):
+				if inland(fx, fz, true):
 					var fp := Vector3(fx, terrain.air_floor(fx, fz) + frng.randf_range(1.5, 4.0), fz)
 					spawn_later(job, func() -> void: m.pop.spawn_firefly(fp))
 	if part == 1:
@@ -2691,7 +2696,7 @@ func region_creatures(job: Dictionary, part: int) -> void:
 	if part == 4:
 		for i in int(Main.DRAGONFLIES_PER_REGION + rng.randf()):
 			var sp := region_spot(job, 4.0)
-			if not inland(sp.x, sp.y) or rng.randf() > Main.DRAGONFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
+			if not inland(sp.x, sp.y, true) or rng.randf() > Main.DRAGONFLY_CHANCE[terrain.biome_at(sp.x, sp.y)]:
 				continue
 			if sp.distance_to(Main.STORAGE_XZ) < 30.0:
 				continue   # none right over the start

@@ -295,6 +295,10 @@ func _draw_icon(type: String) -> void:
 		u.free()
 		await _shoot(type, um, AABB(Vector3(-1.1, 0, -1.1), Vector3(2.2, 1.5, 2.2)), 2.9, 0.35)
 		return
+	if type == "leaf_boat":
+		var lb := LeafRaft.new()
+		await _shoot(type, lb, AABB(Vector3(-1.0, -0.1, -1.7), Vector3(2.0, 0.6, 3.4)), 3.6, 0.6)
+		return
 	var p := Placeable.new()
 	p.type = type
 	var size: Vector3 = Crafting.RECIPES[type]["size"]

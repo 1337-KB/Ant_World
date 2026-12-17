@@ -49,8 +49,8 @@ func run() -> void:
 				if natural.base_height(x, z) < natural.marsh_level() - 0.12:
 					wet += 1
 	var coverage := float(wet) / samples
-	if coverage < 0.45 or coverage > 0.75:
-		fail("Expected flooded woodland with exposed islands, got %.1f%% water." % (coverage * 100.0))
+	if coverage < 0.98:
+		fail("Expected the heart of the swamp to be all open water (no land, only trees), got %.1f%% water." % (coverage * 100.0))
 		return
 	print("[swamp-water-test] Natural swamp water coverage: %.1f%% (%d samples)" % [coverage * 100.0, samples])
 	natural.streams = null

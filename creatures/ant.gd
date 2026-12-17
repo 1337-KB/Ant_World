@@ -188,9 +188,9 @@ var sleeve_mat: StandardMaterial3D   # the middle of each leg (femur and tibia),
 var soldier_parts: Node3D
 var terrain_speed := 1.0       # set by the biome: cold and mud slow the ant
 # The swamp's water: you swim slowly in it, and leeches latch on while you are in it (up to LEECH_MAX), each draining
-# LEECH_DPS until you eat sugar, which gets them off (update_eating). The vines overhead are the way round it
-# (swamp_vines.gd).
-const SWAMP_SWIM := 0.6
+# LEECH_DPS until you eat sugar, which gets them off (update_eating). The swamp is open water through and through
+# (terrain.gd swamp_flood): the leaf boat is the way across it (rafting.gd).
+const SWAMP_SWIM := 0.4
 const LEECH_EVERY := 3.0       # seconds in the water between chances of a leech
 const LEECH_CHANCE := 0.4
 const LEECH_MAX := 3

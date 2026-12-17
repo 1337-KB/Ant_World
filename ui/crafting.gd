@@ -8,7 +8,7 @@ signal crafted(type: String)
 signal took_up(type: String)   # the wheel settled on an item, so it is in your hands now
 
 const SLOT_COUNT := 9
-const SOLDIER_RECIPES := ["queen", "campfire", "umbrella"]   # all a soldier can make; workers make everything
+const SOLDIER_RECIPES := ["queen", "campfire", "umbrella", "leaf_boat"]   # all a soldier can make; workers make everything
 
 # Costs are paid from what you carry, not from storage. Change the numbers to tune.
 const RECIPES := {
@@ -130,6 +130,15 @@ const RECIPES := {
 		"time": 3.0,
 		"tool": true,
 	},
+	"leaf_boat": {
+		"label": "Leaf boat",
+		"desc": "A broad leaf with its edges curled up, stiffened with silk. The swamp is all water: this is how you cross it. Stand at the water's edge (or swim) and press E to launch it and climb on, W to paddle, A/D to steer. E near land pulls it ashore and you carry it again. Leeches can't reach you on it. Ramming trunks and rocks tears it: after 5 hard knocks it falls apart. Only one at a time.",
+		"cost": {"fiber": 24, "silk": 4},
+		"size": Vector3(2.0, 0.4, 1.2),
+		"color": Color(0.36, 0.6, 0.22),
+		"time": 3.0,
+		"tool": true,
+	},
 	"nest_chamber": {
 		"label": "Nest chamber",
 		"desc": "A dome of chewed soil with a bed of dry grass. Press E beside it to make it your respawn point. At dusk or at night, E lies you down to sleep: the night passes quickly and you heal. You can't sleep with enemies nearby.",
@@ -145,7 +154,7 @@ const RECIPES := {
 		"color": Color(0.55, 0.52, 0.5),
 	},
 }
-const ORDER := ["box", "barrel", "garden_bed", "campfire", "lamp", "crystal_lamp", "queen", "outpost", "nest_chamber", "umbrella", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
+const ORDER := ["box", "barrel", "garden_bed", "campfire", "lamp", "crystal_lamp", "queen", "outpost", "nest_chamber", "umbrella", "leaf_boat", "trap", "resin_trap", "pit_trap", "acid_trap", "collapse_trap", "shell_armor", "shell_lamp", "shell_cluster"]
 
 var ant: Ant
 var progression: Progression   # decides which recipes are unlocked
@@ -211,7 +220,7 @@ func can_craft(type: String) -> bool:
 		return false
 	if type == "outpost" and outposts != null and outposts.owned() >= Outposts.MAX:
 		return false   # you already have as many as you can
-	if type == "umbrella" and int(items.get("umbrella", 0)) > 0:
+	if (type == "umbrella" or type == "leaf_boat") and int(items.get(type, 0)) > 0:
 		return false   # only one at a time
 	if making != "":
 		return false   # one thing at a time
@@ -601,7 +610,7 @@ func refresh_menu() -> void:
 		button.text = "make it" if ok else "not yet"
 		if making == type:
 			button.text = "making…"
-		elif type == "umbrella" and int(items.get("umbrella", 0)) > 0:
+		elif (type == "umbrella" or type == "leaf_boat") and int(items.get(type, 0)) > 0:
 			text = "[color=#%s]You have one. Make another when it wears out.[/color]" % Art.INK_SOFT.to_html(false)
 			button.text = "have one"
 		if not is_unlocked(type):

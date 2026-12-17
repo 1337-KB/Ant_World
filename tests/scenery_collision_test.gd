@@ -27,7 +27,7 @@ class TestStreaming extends Streaming:
 class TestContent extends Content:
 	func region_spot(_job: Dictionary, _margin: float) -> Vector2:
 		return Vector2(80, 80)
-	func inland(_x: float, _z: float) -> bool:
+	func inland(_x: float, _z: float, _wet_ok := false) -> bool:
 		return true
 	func near_obstacle(_x: float, _z: float, _margin: float = 1.5) -> bool:
 		return false

@@ -531,6 +531,8 @@ func _ready() -> void:
 	crafting.took_up.connect(func(t: String):
 		if t == "umbrella":
 			show_message("Leaf umbrella open. Rain can't hurt you.")
+		elif t == "leaf_boat":
+			show_message("Your leaf boat. Stand at the water's edge (or swim) and press E to launch it.")
 		else:
 			show_message("Holding %s. Left click to place it." % Crafting.RECIPES[t]["label"]))
 	storage_ui = StorageUI.new()
@@ -551,7 +553,7 @@ func _ready() -> void:
 		else:
 			show_message("You were killed. You woke at %s." % outposts.last_spot + ("" if is_instance_valid(queen) else " Place a queen to wake beside her.")))
 	ant.dash_hit_creature.connect(func(_c): show_message("Dash hit!"))
-	ant.leech_on.connect(func(n: int): show_message("A leech latched on! (%d) It drains your health. Eat sugar [T] to get it off, and keep out of the swamp water: take the vines." % n))
+	ant.leech_on.connect(func(n: int): show_message("A leech latched on! (%d) It drains your health. Eat sugar [T] to get it off, and keep out of the swamp water: cross it in a leaf boat (craft menu)." % n))
 	crafting.crafted.connect(func(t: String):
 		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
 			show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
@@ -1158,7 +1160,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				building.place_piece()
 			elif event.button_index == MOUSE_BUTTON_RIGHT:
 				building.remove_piece()
-		elif crafting.held_type() != "" and crafting.held_type() != "umbrella":
+		elif crafting.held_type() != "" and crafting.held_type() != "umbrella" and crafting.held_type() != "leaf_boat":
 			dig.dig_lock = true
 			if event.button_index == MOUSE_BUTTON_LEFT:
 				building.place_item()

@@ -25,6 +25,20 @@ const GLIDE_FORWARD := 9.0
 const SWIM_PUSH := 0.6        # how much of the flow carries a swimming ant
 const SIT := 0.14             # the ant sits this high on the leaf
 
+# Your own leaf boat (crafted, ui/crafting.gd "leaf_boat"): you carry it, launch it with E at the water's edge or
+# while swimming, and paddle it over any water: the swamp (which is all water), lakes, ponds and rivers (where the
+# current still carries you). E near land pulls it ashore and you carry it again. It keeps its wear between trips.
+const BOAT_HITS := 5
+const BOAT_PADDLE := 6.5      # on still water you do all the work, so it paddles quicker than a river leaf
+const BOAT_KNOCK := 3.0       # hitting a trunk or rock faster than this tears it
+const DRAFT := 0.25           # it runs aground where the water is shallower than this
+const LAUNCH_REACH := 3.5
+const LAND_REACH := 4.0
+var boat := false             # riding your own boat (not a river leaf)
+var boat_wear := 0
+var launch_at := Vector3.INF  # where E would launch the boat from here (worked out every few steps)
+var launch_tick := 0
+
 var m: Main
 var hint := ""
 var raft: LeafRaft            # the leaf you ride (one, kept for the whole game)
@@ -80,6 +94,42 @@ func _physics_process(delta: float) -> void:
 	var near := nearest_dock()
 	if near != null:
 		hint = "[E] ride the leaf down the river"
+		return
+	launch_tick += 1
+	if launch_tick % 8 == 0:
+		launch_at = launch_spot() if owns_boat() else Vector3.INF
+	if launch_at != Vector3.INF and owns_boat():
+		hint = "[E] launch your leaf boat"
+
+func owns_boat() -> bool:
+	return m.crafting != null and int(m.crafting.items.get("leaf_boat", 0)) > 0
+
+# The water's surface at x, z (a lake, pond, river or the swamp), or -INF where there is none. `near_y` is about where
+# the surface is expected (the water bodies only answer for heights just under their surface).
+func water_level(x: float, z: float, near_y: float) -> float:
+	var g := m.terrain.ground_height(x, z)
+	var lv := -INF
+	if m.water != null:
+		lv = m.water.water_surface_at(Vector3(x, maxf(g + 0.05, near_y - 0.2), z))
+	if lv == -INF and m.terrain.swamp_flooded(x, z):
+		lv = m.terrain.marsh_level_at(x, z)   # the swamp's water, before its body is built
+	if lv != -INF and lv < g + DRAFT:
+		return -INF   # too shallow to float
+	return lv
+
+# Water deep enough to float on, under you or a step or two away: where the boat goes in.
+func launch_spot() -> Vector3:
+	var a := m.ant.global_position
+	for r: float in [0.0, 1.5, 2.6, LAUNCH_REACH]:
+		var n := 1 if r == 0.0 else 8
+		for k in n:
+			var ang := TAU * float(k) / float(n)
+			var x := a.x + cos(ang) * r
+			var z := a.z + sin(ang) * r
+			var lv := water_level(x, z, a.y)
+			if lv != -INF and absf(lv - a.y) < 3.0:
+				return Vector3(x, lv, z)
+	return Vector3.INF
 
 func nearest_dock() -> LeafRaft:
 	var best: LeafRaft = null
@@ -97,13 +147,78 @@ func nearest_dock() -> LeafRaft:
 # E: get on a leaf, or get off at a bank. True when it used the key press.
 func try_use() -> bool:
 	if riding:
-		try_leave()
+		if boat:
+			try_land()
+		else:
+			try_leave()
 		return true
 	var d := nearest_dock()
-	if d == null:
-		return false
-	board(d)
-	return true
+	if d != null:
+		board(d)
+		return true
+	if owns_boat():
+		var at := launch_spot()
+		if at != Vector3.INF:
+			launch(at)
+			return true
+	return false
+
+# Into the water with your own boat, and on it.
+func launch(at: Vector3) -> void:
+	var ant := m.ant
+	var fwd := -ant.global_transform.basis.z
+	fwd = Vector3(fwd.x, 0.0, fwd.z)
+	dock = null
+	boat = true
+	riding = true
+	airborne = false
+	gliding = false
+	hits = boat_wear
+	hit_cool = 0.0
+	vel = Vector3.ZERO
+	vy = 0.0
+	pos = at
+	raft.set_wear(hits, BOAT_HITS)
+	raft.visible = true
+	fresh = true
+	if m.travel.gliding:
+		m.travel.stop_glide()
+	ant.riding = raft
+	ant.flung = false
+	ant.current = Vector3.ZERO
+	ant.basis = Basis.looking_at(fwd.normalized() if fwd.length() > 0.1 else Vector3.FORWARD, Vector3.UP)
+	burst(pos, 14)
+	place(0.0)
+	m.show_message("You launch your leaf boat. W paddle, A/D steer, Left/Right arrows strafe, E near land to get off.")
+
+# E on your boat: onto the nearest dry land within reach, carrying the boat again.
+func try_land() -> void:
+	var best := Vector3.INF
+	var best_d := INF
+	for r: float in [1.6, 2.6, LAND_REACH]:
+		for k in 12:
+			var ang := TAU * float(k) / 12.0
+			var x := pos.x + cos(ang) * r
+			var z := pos.z + sin(ang) * r
+			var g := m.terrain.ground_height(x, z)
+			if g < pos.y - 0.05 or g > pos.y + 2.5:
+				continue   # under the water, or a bank too high to climb onto
+			if m.content.near_obstacle(x, z, 0.4) or m.terrain.near_pool(x, z, 1.0):
+				continue
+			var d := Vector2(x - pos.x, z - pos.z).length()
+			if d < best_d:
+				best_d = d
+				best = Vector3(x, g, z)
+		if best != Vector3.INF:
+			break
+	if best == Vector3.INF:
+		m.show_message("Paddle closer to land to get off.")
+		return
+	boat_wear = hits
+	end_ride()
+	m.ant.global_position = best + Vector3(0, 0.4, 0)
+	m.ant.velocity = Vector3.ZERO
+	m.show_message("You pull the leaf boat ashore and roll it up to carry.")
 
 func board(d: LeafRaft) -> void:
 	var ant := m.ant
@@ -150,6 +265,7 @@ func try_leave() -> void:
 
 func end_ride() -> void:
 	riding = false
+	boat = false
 	airborne = false
 	stop_glide()
 	raft.visible = false
@@ -162,10 +278,16 @@ func end_ride() -> void:
 # The leaf tore: you fall in and swim.
 func tear() -> void:
 	var v := vel
+	var was_boat := boat
 	burst(pos, 30)
 	end_ride()
 	m.ant.global_position = pos + Vector3(0, 0.2, 0)
 	m.ant.velocity = v
+	if was_boat:
+		boat_wear = 0
+		m.crafting.remove_item("leaf_boat")
+		m.show_message("Your leaf boat tore apart! Swim for land, and make another.")
+		return
 	m.show_message("The leaf tore apart! Swim for the bank.")
 
 func hit(why: String) -> void:
@@ -173,14 +295,18 @@ func hit(why: String) -> void:
 		return
 	hit_cool = HIT_COOL
 	hits += 1
-	raft.set_wear(hits, MAX_HITS)
+	var most := BOAT_HITS if boat else MAX_HITS
+	raft.set_wear(hits, most)
 	burst(pos, 12)
-	if hits >= MAX_HITS:
+	if hits >= most:
 		tear()
 		return
-	m.show_message("%s The leaf is tearing (%d of %d)." % [why, hits, MAX_HITS])
+	m.show_message("%s The leaf is tearing (%d of %d)." % [why, hits, most])
 
 func ride(delta: float, pressed: bool) -> void:
+	if boat:
+		ride_boat(delta)
+		return
 	var ant := m.ant
 	var st := m.terrain.streams
 	hit_cool -= delta
@@ -285,6 +411,89 @@ func ride(delta: float, pressed: bool) -> void:
 	if not riding:
 		return
 	place(delta)
+
+func paddle_input(fwd: Vector3) -> Vector3:
+	var paddle := Vector3.ZERO
+	if m.ant.controls_locked:
+		return paddle
+	if Settings.held(KEY_W): paddle += fwd * (BOAT_PADDLE if boat else PADDLE)
+	if Settings.held(KEY_S): paddle -= fwd * BACK
+	var side := 0.0
+	if Settings.held(KEY_LEFT): side -= 1.0
+	if Settings.held(KEY_RIGHT): side += 1.0
+	if not Ant.A_D_TURNS:
+		if Settings.held(KEY_A): side -= 1.0
+		if Settings.held(KEY_D): side += 1.0
+	var right := fwd.cross(Vector3.UP)
+	return paddle + right * clampf(side, -1.0, 1.0) * STRAFE
+
+# Your own boat on any water: you paddle, a river's current still carries you, and it stops against the shore (it
+# runs aground where the water gets too shallow) and against trunks and rocks, which tear it if you ram them.
+func ride_boat(delta: float) -> void:
+	var ant := m.ant
+	hit_cool -= delta
+	var fwd := -ant.global_transform.basis.z
+	fwd = Vector3(fwd.x, 0.0, fwd.z).normalized()
+	var flow := Vector3.ZERO
+	var st := m.terrain.streams
+	if st != null:
+		var sm := st.sample(pos.x, pos.z)
+		if not sm.is_empty() and float(sm["d"]) < float(sm["w"]):
+			flow = st.flow_at(sm)
+	vel = vel.lerp(flow + paddle_input(fwd), minf(1.0, 1.8 * delta))
+	var step := vel * delta
+	var lv := water_level(pos.x + step.x, pos.z + step.z, pos.y)
+	if lv == -INF:
+		# The shore: slide along it, one way or the other, or stop.
+		var lx := water_level(pos.x + step.x, pos.z, pos.y)
+		var lz := water_level(pos.x, pos.z + step.z, pos.y)
+		if lx != -INF:
+			step.z = 0.0
+			vel.z *= 0.3
+			lv = lx
+		elif lz != -INF:
+			step.x = 0.0
+			vel.x *= 0.3
+			lv = lz
+		else:
+			step = Vector3.ZERO
+			vel *= 0.2
+			hint = "Aground.  [E] get off here"
+	pos.x += step.x
+	pos.z += step.z
+	if lv == -INF:
+		lv = water_level(pos.x, pos.z, pos.y)
+		if lv == -INF:
+			lv = pos.y - 0.04   # (stuck on the bottom: keep it where it is)
+	bump_trunks()
+	bump_rocks()
+	if not riding:
+		return
+	bob += delta * (2.0 + vel.length() * 0.3)
+	pos.y = lerpf(pos.y, lv + 0.04 + sin(bob) * 0.04, minf(1.0, 10.0 * delta))
+	if hint == "":
+		hint = "Leaf boat %d/%d   W paddle  A/D steer  Arrows strafe  E get off at land" % [BOAT_HITS - hits, BOAT_HITS]
+	place(delta)
+
+# Trees standing in the water (the swamp's cypresses), boulders: it glances off them.
+func bump_trunks() -> void:
+	for o in m.content.obstacles_near(pos.x, pos.z):
+		var op: Vector3 = o["pos"]
+		var reach := float(o["radius"]) * 0.75 + RAFT_R * 0.7
+		var dx := Vector2(pos.x - op.x, pos.z - op.z)
+		if dx.length_squared() > reach * reach:
+			continue
+		var n := dx.normalized() if dx.length() > 0.01 else Vector2(1, 0)
+		pos.x = op.x + n.x * reach
+		pos.z = op.z + n.y * reach
+		var n3 := Vector3(n.x, 0.0, n.y)
+		var into := vel.dot(n3)
+		if into < 0.0:
+			vel -= n3 * into * 1.5
+			if -into > BOAT_KNOCK:
+				hit("Thunk! You rammed a trunk.")
+				if not riding:
+					return
 
 func bump_rocks() -> void:
 	for r in Registry.of("river_rocks"):

@@ -207,6 +207,8 @@ func update_text() -> void:
 			text += "Swimming: [W/S] swim where you look   [Space] up   [Ctrl] dive\n"
 		if held == "umbrella":
 			text += m.umbrella.hud_text()
+		elif held == "leaf_boat":
+			text += "Carrying your leaf boat: stand at the water's edge (or swim) and press [E] to launch it\n"
 		elif held != "":
 			text += "Holding: %s\n[Left click] place   [Right click] pick up   [Same number or Alt ring centre] put away   [R] rotate" % Crafting.RECIPES[held]["label"]
 		else:

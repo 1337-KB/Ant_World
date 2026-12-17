@@ -292,7 +292,13 @@ func base_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array(
 	var hummock := maxf(0.0, -cc) * 1.6 * (0.5 + 0.5 * stand_noise.get_noise_2d(x * 3.0, z * 3.0))
 	h = lerpf(h, Main.SURFACE_BASE - 4.5 - 1.2 * a + hummock * 1.5, w[3] * 0.85)
 	if w[3] > 0.0:
-		h += w[3] * swamp_relief(x, z)
+		var relief := swamp_relief(x, z)
+		h += w[3] * relief
+		# Deep in the swamp there is no land at all: open water over a drowned floor, with only the trees standing
+		# out of it (swamp_flood). The leaf boat is the way across (rafting.gd).
+		var flood := swamp_flood(w[3])
+		if flood > 0.0:
+			h = lerpf(h, Main.SURFACE_BASE + MARSH_LEVEL - SWAMP_DEPTH + relief * 0.3, flood)
 	h = lerpf(h, Main.SURFACE_BASE + 0.5, w[4] * (0.92 - 0.3 * maxf(0.0, a)))   # savanna
 	h = lerpf(h, Main.SURFACE_BASE + 1.0 + n * 3.0, w[5] * 0.85)   # plains: soft, rolling, open ground
 	# Rolling grass hills across the plains: gentle in some stretches, big swells in others.
@@ -424,6 +430,20 @@ func swamp_relief(x: float, z: float) -> float:
 
 func swamp_dip(x: float, z: float) -> float:
 	return clampf(-swamp_relief(x, z) / 2.0, 0.0, 1.0)
+
+# How far under the water the swamp's ground has gone, from its swamp weight: none at its edges (banks, tussocks,
+# hollows as before), all of it in its heart, where the floor lies SWAMP_DEPTH under the water: too deep to wade.
+const SWAMP_DEPTH := 3.0
+const FLOOD_FROM := 0.3
+const FLOOD_FULL := 0.55
+func swamp_flood(w_swamp: float) -> float:
+	return smoothstep(FLOOD_FROM, FLOOD_FULL, w_swamp)
+
+# Under the swamp's open water here (nothing that stands on land goes here: content.gd inland).
+func swamp_flooded(x: float, z: float) -> bool:
+	if biome_weights(x, z)[3] < FLOOD_FROM:
+		return false
+	return ground_height(x, z) < marsh_level_at(x, z) - 0.2
 
 # How much thickets and thin patches show here: full where the land's character changes, half strength
 # inside that from about 450 units out (only trees and undergrowth, never the ground's shape), and none
@@ -1206,6 +1226,8 @@ func air_floor(x: float, z: float) -> float:
 	for p in pools_at(x, z):
 		if pool_dist(p, x, z) < float(p["radius"]) * 1.05:
 			g = maxf(g, float(p["level0"]))
+	if biome_weights(x, z)[3] >= FLOOD_FROM:
+		g = maxf(g, marsh_level_at(x, z))   # over the swamp's open water
 	return g
 
 # The water level of a lake at this spot, or a huge negative number when it is not over a lake.
@@ -1221,6 +1243,8 @@ func far_lake_level(x: float, z: float) -> float:
 		var sm := streams.sample(x, z)
 		if not sm.is_empty() and float(sm["d"]) < float(sm["w"]) * 1.3:
 			return float(sm["level"])   # the rivers, seen from far away
+	if biome_weights(x, z)[3] >= FLOOD_FROM and base_height(x, z) < marsh_level() - 0.2:
+		return marsh_level()   # the swamp's open water, seen from far away
 	return -1.0e9
 
 func gen_mound_cell(cell: Vector2i) -> Dictionary:
@@ -2042,7 +2066,7 @@ func gen_marsh(cell: Vector2i, pools: Array) -> void:
 		for j in n:
 			var o := origin + Vector2(i, j) * float(MARSH_SQ)
 			var mid := o + Vector2.ONE * float(MARSH_SQ) * 0.5
-			if biome_weights(mid.x, mid.y)[3] < 0.5:
+			if biome_weights(mid.x, mid.y)[3] < FLOOD_FROM:
 				continue   # not swamp here
 			if edge_dist(mid.x, mid.y) < Main.RIVER_WIDTH + 60.0:
 				continue
