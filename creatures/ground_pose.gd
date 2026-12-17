@@ -110,7 +110,10 @@ func apply(c: Creature, delta: float, is_near: bool) -> void:
 	var local_n := (inv * pose_n).normalized()
 	if local_n.y < 0.3:
 		local_n = Vector3.UP
-	local_n = Vector3.UP.slerp(local_n, on_ground)
+	# (lerp, not slerp: slerp insists on exactly unit vectors and complains at the slightest rounding)
+	local_n = Vector3.UP.lerp(local_n, on_ground).normalized()
+	if not local_n.is_finite():
+		local_n = Vector3.UP
 	var axis := Vector3.UP.cross(local_n)
 	var turn := Basis.IDENTITY
 	if axis.length() > 0.0001:
