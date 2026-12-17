@@ -71,6 +71,53 @@ func run() -> void:
 	root.add_child(scene)
 	var ant := TestAnt.new()
 	scene.add_child(ant)
+	# 0. Above half its health it never goes under; at half or below, it does.
+	ant.global_position = Vector3(12, 0, 0)
+	var picks := {"full": 0, "half": 0}
+	var k := make(scene, ant)
+	for half in [false, true]:
+		k.health = k.max_health * (0.5 if half else 1.0)
+		for n in 400:
+			k.state = Beetle.State.STALK
+			k.burrow_cd = 0.0
+			k.boss_next(25.0)
+			if k.state == Beetle.State.DIG:
+				picks["half" if half else "full"] += 1
+	print("[keeper-burrow-test] burrow picks at full health %d, at half %d" % [picks["full"], picks["half"]])
+	check(picks["full"] == 0, "It burrowed above half health.")
+	check(picks["half"] > 50, "It did not burrow at half health.")
+	# Its mix: far off at half health it throws, burrows, kicks and charges, never the same twice running; close up it
+	# runs at you.
+	k.health = k.max_health * 0.5
+	var mix := {}
+	var repeats := 0
+	var prev := -1
+	for n in 600:
+		k.state = Beetle.State.STALK
+		k.burrow_cd = 0.0
+		k.throw_cd = 0.0
+		k.kick_cd = 0.0
+		k.charges_since_roll = 0
+		k.boss_next(25.0)
+		mix[k.state] = int(mix.get(k.state, 0)) + 1
+		if k.state == prev:
+			repeats += 1
+		prev = k.state
+	var close := {}
+	for n in 300:
+		k.state = Beetle.State.STALK
+		k.charges_since_roll = 0
+		k.boss_next(10.0)
+		close[k.state] = int(close.get(k.state, 0)) + 1
+	var named := func(d: Dictionary) -> String:
+		return ", ".join(d.keys().map(func(st: int) -> String: return "%s %d" % [Beetle.State.keys()[st], d[st]]))
+	print("[keeper-burrow-test] far: %s (same twice running %d); close: %s" % [named.call(mix), repeats, named.call(close)])
+	check(int(mix.get(Beetle.State.THROW, 0)) > 100 and int(mix.get(Beetle.State.DIG, 0)) > 100, "Far off it does not mix rocks and the burrow.")
+	check(repeats == 0, "It repeated a move.")
+	check(int(close.get(Beetle.State.WINDUP, 0)) > 200, "Close up it does not run at you.")
+	k.queue_free()
+	holes.clear()
+	ant.global_position = Vector3.ZERO
 	# 1. Stand still: it comes up under you.
 	var b := make(scene, ant)
 	ant.global_position = Vector3(0, 0, -14.0)

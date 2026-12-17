@@ -417,7 +417,8 @@ static func save_bake() -> void:
 	if err != OK:
 		push_warning("Could not save the tree bake (%d)" % err)
 
-static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE) -> Node3D:
+# age: 1 a full-grown tree; less for a young one (the whole tree, its collision and its footprint scaled down).
+static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, leaf: Color = Color.WHITE, age := 1.0) -> Node3D:
 	var key := kind + leaf.to_html()
 	var list: Array = cache.get(key, [])
 	var v: Dictionary
@@ -430,6 +431,8 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 	var body := c.new_plant_body(x, z, true, 5.0)
 	if not v.get("no_spin", false):
 		body.rotation.y = rng.randf() * TAU   # (wind-bent trees all lean the same way, so they keep their turn)
+	if age != 1.0:
+		body.scale = Vector3.ONE * age
 	var wood := MeshInstance3D.new()
 	wood.mesh = v["wood"]
 	wood.material_override = OakTree.bark_material()
@@ -493,8 +496,8 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 	# A tree's obstacle also says where on its trunk a vine can be tied (swamp_vines.gd): a little below its crown.
 	var f := grow_frame(float(v.get("crown_low", 0.0)), float(v.get("crown_high", 10.0)))
 	var crown := grow_y(float(v.get("crown_low", 0.0)) if float(v.get("crown_low", 0.0)) > 0.5 else f.x, f)
-	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4)),
-		"tree": true, "trunk_r": float(v["trunk_r"]), "anchor": clampf(crown * 0.8, 4.0, 14.0)})
+	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4)) * age,
+		"tree": true, "trunk_r": float(v["trunk_r"]) * age, "anchor": clampf(crown * 0.8 * age, 4.0, 14.0)})
 	return body
 
 # A tree's wood is solid in up to two hundred pieces (a cylinder or a hull for each limb thick enough to stand on).

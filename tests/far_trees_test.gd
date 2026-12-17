@@ -77,14 +77,16 @@ func run() -> void:
 						check(false, "The far %s stand-in has a part that is neither wood, needles nor leaves." % kind)
 						break
 
-	# A far picture of a woodland shows its own trees: no conifers in a birch grove or a maple wood.
+	# A far picture of a woodland shows its own trees: led by its own kind, with the few others real woods have
+	# mixed through them (woodlands.gd FOREST_MIX).
 	var birch := picture(Main.FOREST, "Birch grove")
 	var birch_count := counts(birch)
-	only(birch_count, ["birch"], "birch grove")
+	only(birch_count, ["birch", "spruce", "maple", "oak"], "birch grove")
+	check(int(birch_count.get("birch", 0)) * 10 > total(birch_count) * 6, "A far birch grove is not mostly birches.")
 	birch.free()
 	var maple := picture(Main.FOREST, "Autumn maple wood")
 	var maple_count := counts(maple)
-	only(maple_count, ["maple", "maple_scarlet", "maple_gold", "birch"], "maple wood")
+	only(maple_count, ["maple", "maple_scarlet", "maple_gold", "birch", "oak"], "maple wood")
 	check(maple_count.has("maple") and maple_count.has("maple_scarlet") and maple_count.has("maple_gold"),
 		"A far maple wood is not orange, scarlet and gold.")
 	check(int(maple_count.get("birch", 0)) * 3 < total(maple_count), "A far maple wood is mostly birches.")

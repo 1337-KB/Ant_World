@@ -66,8 +66,9 @@ const KICK_COUNT := 4
 const KICK_RANGE := 15.0       # further than this it may kick instead of charging
 const KICK_CD := 4.0
 const UP_HIGH := 1.6           # you are this far above the ground: a charge cannot reach you
-# Boss only: it never climbs after you. Up a tree (or on anything it cannot reach), it prises a rock out of the ground
-# with its jaws, rears, and hurls it at you. The rear is your cue: move along the branch or drop off the far side.
+# Boss only: it prises a rock out of the ground with its jaws, rears, and hurls it at you: one of its moves when you
+# keep your distance, and its answer when you climb out of reach (it never climbs after you). The rear is your cue:
+# sidestep, dash, or move along the branch.
 const THROW_WINDUP := 0.9
 const THROW_CD := 2.2
 const THROW_DAMAGE := 14.0
@@ -356,31 +357,74 @@ func boss_next(dist: float) -> void:
 		return
 	var high := ant_height() > UP_HIGH
 	var frustrated := frustration > FRUSTRATED_AFTER
-	if keeper and burrow_cd <= 0.0 and not high and dist > 5.0 and (frustrated or randf() < 0.45):
-		start_burrow()
+	if high:
+		# Out of its reach (a tree, a rock): it throws at you, slams what you stand on, or kicks dirt up at you.
+		if throw_cd <= 0.0 and not ant.is_on_floor():
+			start_move("throw", dist)
+		elif dist < SLAM_RADIUS * 1.2:
+			start_move("slam", dist)
+		elif kick_cd <= 0.0:
+			start_move("kick", dist)
+		else:
+			state = State.STALK   # it closes in under you, to slam whatever you stand on
+			timer = 1.2
 		return
-	if high and throw_cd <= 0.0 and not ant.is_on_floor():
-		start_throw()   # up a tree or clinging to a trunk: out of reach, so it throws
-		return
-	if dist < SLAM_RADIUS * 1.2 and (high or randf() < 0.4):
-		state = State.SLAM_WIND
-		timer = SLAM_WINDUP * (0.75 if desperate() else 1.0)
-	elif roll_unlocked and not high and charges_since_roll >= (1 if desperate() else 2) and dist < 40.0:
+	if roll_unlocked and charges_since_roll >= (1 if desperate() else 2) and dist < 40.0:
 		state = State.CURL
 		timer = CURL_TIME
-	elif kick_cd <= 0.0 and (high or (dist > KICK_RANGE and (frustrated or randf() < 0.5))):
-		state = State.KICK
-		timer = KICK_WINDUP
-		kicks_left = KICK_COUNT + (2 if desperate() else 0)
-		kick_cd = KICK_CD * (0.5 if frustrated or desperate() else 1.0)
-	elif high:
-		state = State.STALK   # it closes in under you, to slam whatever you stand on
-		timer = 1.2
-	else:
-		chain_left = (3 if desperate() else 2) if frustrated else 0
-		start_windup(BOSS_WINDUP * (0.8 if desperate() else 1.0), dist)
+		return
+	if dist < CLOSE_RANGE:
+		# Close up it runs at you (the charge), now and then slamming the ground if you are right under it.
+		start_move("slam" if dist < SLAM_RADIUS and randf() < 0.25 else "charge", dist)
+		return
+	# Farther off it mixes its moves, never the same one twice running: rocks, the burrow (the Keeper, once it is down
+	# to half its health), kicked dirt, and a long charge.
+	var options := {}
+	if throw_cd <= 0.0:
+		options["throw"] = 1.0
+	if keeper and health <= max_health * BURROW_FROM and burrow_cd <= 0.0:
+		options["burrow"] = 1.2 if frustrated else 1.0
+	if kick_cd <= 0.0:
+		options["kick"] = 0.6
+	options["charge"] = 0.7
+	if options.size() > 1:
+		options.erase(last_move)
+	var total := 0.0
+	for k in options:
+		total += float(options[k])
+	var r := randf() * total
+	var pick := "charge"
+	for k in options:
+		r -= float(options[k])
+		if r <= 0.0:
+			pick = k
+			break
+	start_move(pick, dist)
 
-# ---------- Throwing rocks at you up a tree ----------
+const CLOSE_RANGE := 14.0         # nearer than this it runs at you
+var last_move := ""
+
+func start_move(move: String, dist: float) -> void:
+	last_move = move
+	var frustrated := frustration > FRUSTRATED_AFTER
+	match move:
+		"throw":
+			start_throw()
+		"burrow":
+			start_burrow()
+		"slam":
+			state = State.SLAM_WIND
+			timer = SLAM_WINDUP * (0.75 if desperate() else 1.0)
+		"kick":
+			state = State.KICK
+			timer = KICK_WINDUP
+			kicks_left = KICK_COUNT + (2 if desperate() else 0)
+			kick_cd = KICK_CD * (0.5 if frustrated or desperate() else 1.0)
+		_:
+			chain_left = (3 if desperate() else 2) if frustrated else 0
+			start_windup(BOSS_WINDUP * (0.8 if desperate() else 1.0), dist)
+
+# ---------- Throwing rocks ----------
 
 func start_throw() -> void:
 	state = State.THROW
@@ -427,6 +471,8 @@ func hurl_rock(dist: float) -> void:
 	get_parent().add_child(rock)
 
 # ---------- The Keeper's burrow ----------
+
+const BURROW_FROM := 0.5         # it only starts going under once it is down to half its health
 
 func start_burrow() -> void:
 	if not keeper:

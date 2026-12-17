@@ -254,32 +254,59 @@ static func pick_flora(terrain: Terrain, x: float, z: float, biome: int, roll: f
 
 # Plants something at (x, z) for its woodland. False when it is the biome's original planting, which
 # content.gd then does as before.
+# ---------- The forest's woods ----------
+# Each kind of wood is led by its own trees but has others mixed through it, the way real woods blend: birch in the
+# oak wood, a maple or two among the spruce. The mixed forest (round the start) has them all together, with now and
+# then a giant redwood standing over the rest. And the trees are of all ages: young ones coming up between the big
+# ones, and the odd dead snag still standing (forest_tree).
+const FOREST_MIX := {
+	"Mixed forest": {"oak": 0.26, "spruce": 0.26, "birch": 0.22, "maple": 0.22, "redwood": 0.04},
+	"Oak woodland": {"oak": 0.62, "birch": 0.16, "spruce": 0.14, "maple": 0.08},
+	"Birch grove": {"birch": 0.74, "spruce": 0.12, "maple": 0.08, "oak": 0.06},
+	"Autumn maple wood": {"maple": 0.68, "birch": 0.18, "oak": 0.14},
+	"Spruce taiga": {"spruce": 0.78, "birch": 0.16, "maple": 0.06},
+	"Ancient grove": {"redwood": 0.42, "spruce": 0.42, "maple": 0.08, "oak": 0.08},
+}
+const YOUNG := 0.2          # this share of trees are young (half to two thirds grown)
+const SNAG := 0.05          # and this share are dead, still standing
+const REDWOOD_ROOM := 18.0
+
+static func forest_tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, wood: String) -> void:
+	var mix: Dictionary = FOREST_MIX[wood]
+	var r := rng.randf()
+	var kind := "oak"
+	for k in mix:
+		r -= float(mix[k])
+		if r <= 0.0:
+			kind = k
+			break
+	var age_roll := rng.randf()
+	if age_roll < SNAG:
+		if c.inland(x, z) and not c.terrain.near_pool(x, z, 2.5):
+			c.add_dead_tree(x, z, rng)
+		return
+	var age := rng.randf_range(0.45, 0.7) if age_roll < SNAG + YOUNG else rng.randf_range(0.9, 1.1)
+	match kind:
+		"oak":
+			c.add_round_tree(x, z, rng, null, age)
+		"spruce":
+			c.add_spruce(x, z, rng, age)
+		"redwood":
+			if age < 0.8 or not c.near_obstacle(x, z, REDWOOD_ROOM):
+				tree(c, x, z, rng, "redwood", age)
+		_:
+			tree(c, x, z, rng, kind, age)
+
 static func plant(c: Content, x: float, z: float, rng: RandomNumberGenerator, biome: int) -> bool:
 	var w := index_at(c.terrain, x + rng.randf_range(-EDGE_MIX, EDGE_MIX), z + rng.randf_range(-EDGE_MIX, EDGE_MIX), biome)
+	var wood := str(TYPES[biome][w][0]) if TYPES.has(biome) else ""
+	if FOREST_MIX.has(wood):
+		forest_tree(c, x, z, rng, wood)
+		return true
 	if w == 0:
 		return false
 	var roll := rng.randf()
-	match str(TYPES[biome][w][0]):
-		"Oak woodland":
-			if roll < 0.75:
-				c.add_round_tree(x, z, rng, null)
-			else:
-				c.add_spruce(x, z, rng)
-		"Birch grove":
-			tree(c, x, z, rng, "birch")
-		"Autumn maple wood":
-			if roll < 0.85:
-				tree(c, x, z, rng, "maple")
-			else:
-				tree(c, x, z, rng, "birch")
-		"Spruce taiga":
-			c.add_spruce(x, z, rng)
-		"Ancient grove":
-			if roll < 0.45:
-				if not c.near_obstacle(x, z, 18.0):
-					tree(c, x, z, rng, "redwood")
-			else:
-				c.add_spruce(x, z, rng)
+	match wood:
 		"Cypress bayou":
 			swamp_tree(c, x, z, rng, "cypress")
 		"Mangrove tangle":
@@ -376,12 +403,12 @@ static func willow_spot(c: Content, x: float, z: float, rng: RandomNumberGenerat
 		return true
 	return stray
 
-static func tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String) -> void:
+static func tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String, age := 1.0) -> void:
 	if c.terrain.near_pool(x, z, 2.5) or not c.inland(x, z):
 		return
 	if c.terrain.streams != null and c.terrain.streams.near(x, z, 6.0):
 		return
-	Trees.place(c, x, z, rng, kind)
+	Trees.place(c, x, z, rng, kind, Color.WHITE, age)
 
 # A row of hawthorns along the field boundary, the way old hedgerows divide a meadow.
 static func hedge(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:

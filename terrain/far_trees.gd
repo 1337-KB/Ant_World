@@ -13,12 +13,13 @@ extends RefCounted
 # sites in the forest, about one elsewhere, and six or seven in the swamp (drawn a little thinner so far swamps stay
 # cheap); oaks stay well apart, redwoods and baobabs need room, cherries grow in little groves and hawthorns in hedges.
 const STANDS := {
-	"Mixed forest": [0.8, [["spruce", 0.8], ["oak", 0.2]]],
-	"Oak woodland": [0.45, [["oak", 0.45], ["spruce", 0.55]]],
-	"Birch grove": [1.0, [["birch", 1.0]]],
-	"Autumn maple wood": [1.0, [["maple", 0.29], ["maple_scarlet", 0.28], ["maple_gold", 0.28], ["birch", 0.15]]],
-	"Spruce taiga": [1.0, [["spruce", 1.0]]],
-	"Ancient grove": [0.8, [["redwood", 0.3], ["spruce", 0.7]]],
+	# (the forest's woods match woodlands.gd FOREST_MIX: each led by its own trees with others mixed through it)
+	"Mixed forest": [0.9, [["spruce", 0.3], ["oak", 0.16], ["birch", 0.25], ["maple", 0.25], ["redwood", 0.04]]],
+	"Oak woodland": [0.5, [["oak", 0.5], ["birch", 0.2], ["spruce", 0.2], ["maple", 0.1]]],
+	"Birch grove": [1.0, [["birch", 0.74], ["spruce", 0.12], ["maple", 0.08], ["oak", 0.06]]],
+	"Autumn maple wood": [1.0, [["maple", 0.23], ["maple_scarlet", 0.22], ["maple_gold", 0.23], ["birch", 0.18], ["oak", 0.14]]],
+	"Spruce taiga": [1.0, [["spruce", 0.78], ["birch", 0.16], ["maple", 0.06]]],
+	"Ancient grove": [0.8, [["redwood", 0.42], ["spruce", 0.42], ["maple", 0.08], ["oak", 0.08]]],
 	"Cypress swamp": [1.2, [["cypress", 0.82], ["willow", 0.18]]],
 	"Cypress bayou": [1.2, [["cypress", 0.85], ["willow", 0.15]]],
 	"Mangrove tangle": [1.2, [["mangrove", 0.82], ["willow", 0.18]]],

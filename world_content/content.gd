@@ -452,8 +452,8 @@ func add_pine(x: float, z: float, rng: RandomNumberGenerator, leaf: Color) -> vo
 	Trees.place(self, x, z, rng, "pine", leaf)   # see trees.gd
 
 # A tall forest spruce: a thin trunk and many stacked, narrowing skirts of needles that droop at the tips.
-func add_spruce(x: float, z: float, rng: RandomNumberGenerator) -> void:
-	Trees.place(self, x, z, rng, "spruce")
+func add_spruce(x: float, z: float, rng: RandomNumberGenerator, age := 1.0) -> void:
+	Trees.place(self, x, z, rng, "spruce", Color.WHITE, age)
 
 # Oaks have a wide crown, so each one keeps this far from the next oak. Otherwise the branches run into each other.
 const OAK_SPACING := 34.0
@@ -471,7 +471,10 @@ func oak_too_close(x: float, z: float) -> bool:
 					return true
 	return false
 
-func add_round_tree(x: float, z: float, rng: RandomNumberGenerator, _bark: StandardMaterial3D) -> void:
+func add_round_tree(x: float, z: float, rng: RandomNumberGenerator, _bark: StandardMaterial3D, age := 1.0) -> void:
+	if age < 0.8:
+		Trees.place(self, x, z, rng, "oak", Color.WHITE, age)   # a young oak: its small crown fits between the big ones
+		return
 	if oak_too_close(x, z):
 		return
 	var key := Vector2i(floori(x / 40.0), floori(z / 40.0))
