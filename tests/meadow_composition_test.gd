@@ -128,6 +128,7 @@ func run() -> void:
 	print("[meadow-test] plants ", counts.y, "/", counts.x, "; patch keep range ", low, " to ", high)
 
 	RenderingServer.global_shader_parameter_add("ant_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -1000, 0))
+	RenderingServer.global_shader_parameter_add("ant_fwd", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.FORWARD)
 	game.hill_grass.setup(game)
 	for x in range(-1, 2):
 		for z in range(-1, 2):
@@ -143,9 +144,10 @@ func run() -> void:
 	check(far_mesh.surface_get_array_index_len(0) < near_mesh.surface_get_array_index_len(0), "Far grass must use simpler tufts.")
 	var far_normals: PackedVector3Array = far_mesh.surface_get_arrays(0)[Mesh.ARRAY_NORMAL]
 	var first_face := Vector2(far_normals[0].x, far_normals[0].z).normalized()
-	var second_face := Vector2(far_normals[5].x, far_normals[5].z).normalized()
+	var second_face := Vector2(far_normals[3].x, far_normals[3].z).normalized()
 	check(absf(first_face.dot(second_face)) < 0.9, "Far blades should not disappear from the same viewing angle.")
-	check(far_mesh.surface_get_array_index_len(0) == 18, "Far grass should use the reduced geometry mesh.")
+	check(far_mesh.surface_get_array_index_len(0) == 12, "Far fans should use four triangles.")
+	check(near_mesh.surface_get_array_index_len(0) == 30, "Near fans should use ten triangles.")
 	var far_triangles := far.multimesh.instance_count * far_mesh.surface_get_array_index_len(0) / 3
 	check(far_triangles <= 4.0 * HillGrass.TILE * HillGrass.TILE * 5.0 * 1.3, "Far tufts exceeded the geometry budget for the original blades.")
 	var shadow_on := GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -251,6 +253,7 @@ func run() -> void:
 	Woodlands.kinds_seed = -1
 	Woodlands.kinds_by_region = {}
 	RenderingServer.global_shader_parameter_remove("ant_pos")
+	RenderingServer.global_shader_parameter_remove("ant_fwd")
 	if failures.is_empty():
 		print("[meadow-test] PASS")
 	quit(0 if failures.is_empty() else 1)

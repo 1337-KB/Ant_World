@@ -20,8 +20,8 @@ var m: Main
 const TILE := 8.0
 const NEAR_R := 18.0        # tiles whose centre is closer than this get the thick ring
 const FAR_R := 44.0         # and tiles out to here get the sparse ring
-const NEAR_DENSITY := 15.0  # six-blade tufts per square unit
-const FAR_DENSITY := 2.4    # four-blade tufts in the sparse, wider far ring
+const NEAR_DENSITY := 13.0  # six-blade tufts per square unit
+const FAR_DENSITY := 2.0    # four-blade tufts in the sparse, wider far ring
 const AHEAD := 2.0          # tiles are built this far beyond the visible edge, so they already exist when the fade-in reaches them
 const FAR_FROM := 10.0      # the sparse ring starts here, overlapping the thick one while it fades
 const GRID := 5             # ground heights per tile side: every 2 units
@@ -80,26 +80,19 @@ uniform float fade_in0 = 0.0;
 uniform float fade_in1 = 0.1;
 uniform float fade_out0 = 26.0;
 uniform float fade_out1 = 30.0;
-varying float hv;
-varying vec4 tint;
-varying float seed_v;
+varying vec3 blade_color;
 varying float style;   // 0 meadow, 1 dry grass, 2 swamp, 3 forest
-varying vec2 gxz;      // where the blade stands, for the regional colour
-varying float blade_tone;
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
-	gxz = o.xz;
 	// Distance from the player's camera, not the camera of this pass: in the shadow pass that is the sun, so every
 	// blade would count as far away and collapse before it could cast a shadow.
 	float d = length(o - MAIN_CAM_INV_VIEW_MATRIX[3].xyz);
 	float s = smoothstep(fade_in0, fade_in1, d) * (1.0 - smoothstep(fade_out0, fade_out1, d));
-	hv = UV.y;
-	tint = COLOR;
+	float hv = UV.y;
 	style = floor(COLOR.a);
 	float seed = fract(COLOR.a);
-	seed_v = seed;
-	blade_tone = UV2.x;
+	float blade_tone = UV2.x;
 	if (style > 2.5) {
 		// Break up the repeated six-blade silhouette without moving the roots.
 		float curl = fract(seed * 7.31 + blade_tone * 1.73);
@@ -137,16 +130,13 @@ void vertex() {
 		}
 		VERTEX = inverse(M) * w;
 	}
-}
-
-void fragment() {
-	// Edge smoothing (MSAA) can sample just outside a thin blade, where the height up the blade runs a little below 0 or above 1.
-	// A negative number raised to a power is not a number at all (NaN), which shows as a black dot with a glowing halo.
-	float h = clamp(hv, 0.0, 1.0);
+	// Interpolate the root, bend and tip colours across each opaque ribbon.
+	// Only the fine rib and edge shading need the individual pixel's UV.
+	float h = hv;
 	vec3 root_c = vec3(0.10, 0.23, 0.04);
 	vec3 tip_c = vec3(0.36, 0.55, 0.16);
 	if (style > 2.5) {
-		float warmth = fract(seed_v * 5.37 + blade_tone * 1.21);
+		float warmth = fract(seed * 5.37 + blade_tone * 1.21);
 		root_c = vec3(0.034, 0.098, 0.032);
 		tip_c = mix(vec3(0.12, 0.39, 0.14), vec3(0.40, 0.49, 0.115), warmth * warmth);
 	} else if (style > 1.5) {
@@ -156,14 +146,17 @@ void fragment() {
 		root_c = vec3(0.26, 0.19, 0.08);      // savanna: dark root, rich gold, pale straw at the tip
 		tip_c = vec3(0.86, 0.72, 0.36);
 	}
-	vec3 col = mix(root_c, tip_c, pow(max(h, 0.0001), 0.8)) * tint.rgb;
+	vec3 col = mix(root_c, tip_c, h * (1.3 - 0.3 * h)) * COLOR.rgb;
+	col *= 0.96 + 0.12 * blade_tone;
+	blade_color = rt_ground(col, o.xz) * mix(0.72, 1.0, h);
+}
+
+void fragment() {
+	vec3 col = blade_color;
 	if (style > 2.5) {
 		float rib = 1.0 - smoothstep(0.01, 0.105, abs(UV.x - 0.5));
 		col *= 0.90 + 0.18 * UV.x + 0.17 * rib;
 	}
-	col *= 0.96 + 0.12 * blade_tone;
-	col = rt_ground(col, gxz);                                     // the regional colour, as on the ground below
-	col *= mix(0.72, 1.0, h);                                      // a little darker at the root: blades shade each other
 	col *= 0.9 + 0.2 * (1.0 - abs(UV.x - 0.5) * 1.2);              // slightly darker along the blade's edges
 	ALBEDO = col;
 	ROUGHNESS = 0.6;
@@ -437,9 +430,14 @@ func build_tile(key: Vector3i) -> void:
 	buf.resize(n * 16)
 	var k := 0
 	var width_scale := 1.0 if tier == 0 else 1.8
+	# A shifted R2 sequence covers each tile evenly at any slider value.
+	# Small jitter breaks the lattice. The sequence is independent of n,
+	# so raising density adds tufts without moving the existing ones.
+	var shift_x := rng.randf()
+	var shift_z := rng.randf()
 	for i in n:
-		var lx := rng.randf() * TILE
-		var lz := rng.randf() * TILE
+		var lx := fposmod(shift_x + i * 0.754877666 + rng.randf() * 0.026, 1.0) * TILE
+		var lz := fposmod(shift_z + i * 0.569840291 + rng.randf() * 0.026, 1.0) * TILE
 		var gx := mini(int(lx / step + 0.5), GRID - 1)
 		var gz := mini(int(lz / step + 0.5), GRID - 1)
 		var gi := gx * GRID + gz
