@@ -102,6 +102,12 @@ void vertex() {
 	seed_v = seed;
 	fade_s = s;
 	blade_tone = UV2.x;
+	if (style > 2.5) {
+		// Break up the repeated three-blade silhouette without moving the roots.
+		float curl = fract(seed * 7.31 + blade_tone * 1.73);
+		VERTEX.xz *= 0.82 + hv * (0.05 + 0.58 * curl);
+		VERTEX.y *= 1.14 - 0.33 * curl * hv;
+	}
 	if (s <= 0.0) {
 		VERTEX *= 0.0;   // fully faded: collapse it so it costs nothing
 	}
@@ -143,8 +149,9 @@ void fragment() {
 	vec3 root_c = vec3(0.10, 0.23, 0.04);
 	vec3 tip_c = vec3(0.36, 0.55, 0.16);
 	if (style > 2.5) {
-		root_c = vec3(0.075, 0.14, 0.04);
-		tip_c = vec3(0.24, 0.38, 0.12);
+		float warmth = fract(seed_v * 5.37 + blade_tone * 1.21);
+		root_c = vec3(0.034, 0.098, 0.032);
+		tip_c = mix(vec3(0.12, 0.39, 0.14), vec3(0.40, 0.49, 0.115), warmth * warmth);
 	} else if (style > 1.5) {
 		root_c = vec3(0.04, 0.13, 0.04);      // swamp: dark and damp
 		tip_c = vec3(0.24, 0.40, 0.11);
@@ -153,6 +160,10 @@ void fragment() {
 		tip_c = vec3(0.86, 0.72, 0.36);
 	}
 	vec3 col = mix(root_c, tip_c, pow(max(h, 0.0001), 0.8)) * tint.rgb;
+	if (style > 2.5) {
+		float rib = 1.0 - smoothstep(0.01, 0.105, abs(UV.x - 0.5));
+		col *= 0.90 + 0.18 * UV.x + 0.17 * rib;
+	}
 	col *= 0.96 + 0.12 * blade_tone;
 	col = rt_ground(col, gxz);                                     // the regional colour, as on the ground below
 	col *= mix(0.72, 1.0, h);                                      // a little darker at the root: blades shade each other

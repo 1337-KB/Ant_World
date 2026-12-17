@@ -65,7 +65,7 @@ float tri_cells(vec3 p, vec3 w) {
 }
 
 // The surface of one kind of earth at this spot: its colour, bump height, shininess and so on.
-void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, float c1, float c2,
+void surf(float view_distance, int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, float c1, float c2,
 		out vec3 o_albedo, out float o_h, out float o_rough, out float o_spec, out float o_ao, out float o_str) {
 	float k = 1.0;          // brightness variation
 	float h = g2;           // the height of the detail, 0 to 1
@@ -81,23 +81,43 @@ void surf(int id, vec3 base, vec3 wp, vec3 w, float g1, float g2, float g3, floa
 		float g4 = tri_grain(wp * 0.2, w);
 		float moss_zone = smoothstep(0.38, 0.6, g1 * 0.65 + g4 * 0.35);
 		float mound = smoothstep(0.0, 0.55, c1);   // 0 at the seams between cells, 1 in the middle: a cushion
-		// Short turf under everything: olive green, mottled in big soft patches of lighter yellow-green and
-		// darker green, with a few small blue-grey flecks. No blades, as in a photo of a meadow from above.
+		// Humus shows through the short turf in irregular pockets.
 		float patch = smoothstep(0.3, 0.75, g1 * 0.55 + g4 * 0.45);
 		float fine = tri_grain(wp * 6.0, w);
-		vec3 soil = mix(vec3(0.13, 0.19, 0.07), vec3(0.28, 0.35, 0.12), patch) * (0.9 + 0.2 * g2);
-		soil = mix(soil, vec3(0.24, 0.28, 0.34), step(0.94, fine) * 0.6);   // the odd small fleck
-		vec3 moss = mix(vec3(0.13, 0.18, 0.06), vec3(0.27, 0.33, 0.12), mound * (0.45 + 0.55 * g2));
+		float turf = smoothstep(0.22, 0.53, patch * 0.6 + g2 * 0.4);
+		vec3 soil = mix(vec3(0.155, 0.088, 0.043), vec3(0.15, 0.295, 0.095), turf);
+		vec3 moss = mix(vec3(0.085, 0.18, 0.062), vec3(0.26, 0.40, 0.105), mound * (0.35 + 0.65 * g2));
 		float leaf_m = smoothstep(0.54, 0.64, g2 * 0.6 + g3 * 0.4) * 0.6;   // leaf litter in patches, not everywhere
 		vec3 leaf_c = mix(vec3(0.34, 0.20, 0.09), vec3(0.46, 0.33, 0.19), g3);
 		float twig_m = (1.0 - smoothstep(0.0, 0.035, c1)) * step(0.72, g2) * step(0.5, g3);   // rare, thin
 		vec3 col = mix(soil, leaf_c, leaf_m * (1.0 - moss_zone * 0.85));
 		col = mix(col, moss, moss_zone * (0.35 + 0.65 * mound));
 		col = mix(col, vec3(0.40, 0.32, 0.23), twig_m);
+		// One rotated, tapered leaf per occupied cell. Keep its outline inside
+		// the cell and fade it out before the central vein becomes subpixel.
+		float close_up = (1.0 - smoothstep(9.0, 26.0, view_distance)) * smoothstep(0.6, 0.9, wnrm.y);
+		float leaf = 0.0;
+		if (close_up > 0.0) {
+			vec2 grid = wp.xz * 1.65;
+			vec3 r = fract(floor(grid).xyx * vec3(0.1031, 0.1030, 0.0973));
+			r += dot(r, r.yzx + 33.33);
+			r = fract((r.xxy + r.yzz) * r.zyx);
+			vec2 p = fract(grid) - 0.5 + (r.xy - 0.5) * 0.38;
+			vec2 axis = normalize(r.yz - 0.4999);
+			vec2 q = vec2(dot(p, axis), dot(p, vec2(-axis.y, axis.x))) / (0.15 + 0.13 * r.x);
+			q.y += 0.09 * (q.x * q.x - 0.5);
+			float edge = q.x * q.x + abs(q.y) * 2.65;
+			leaf = close_up * smoothstep(0.44, 0.67, r.z + 0.36 * (g1 - 0.5));
+			col *= 1.0 - 0.32 * leaf * (1.0 - smoothstep(0.95, 1.38, edge));
+			leaf *= 1.0 - smoothstep(0.87, 1.04, edge);
+			vec3 litter = mix(vec3(0.24, 0.079, 0.025), vec3(0.55, 0.31, 0.09), r.y);
+			litter *= 0.78 + 0.28 * smoothstep(-0.04, 0.04, q.y) + 0.39 * (1.0 - smoothstep(0.0, 0.055, abs(q.y)));
+			col = mix(col, litter, leaf);
+		}
 		col = mix(col, base * 0.85, 0.12);   // a little of the biome's own green
 		base = col;
-		k = 0.92 + 0.16 * g4;
-		h = moss_zone * mound * 0.5 + leaf_m * 0.1 + twig_m * 0.2 + g3 * 0.05;
+		k = 0.62 + 0.28 * g4 + 0.32 * fine + 0.16 * c2;
+		h = moss_zone * mound * 0.5 + leaf_m * 0.1 + twig_m * 0.2 + g3 * 0.05 + fine * 0.035 + leaf * 0.065;
 		ao = 0.93 + 0.07 * smoothstep(0.0, 0.5, c1);   // dark in the seams between moss cushions
 		rough = 0.95;
 		strength = 0.6;
@@ -421,7 +441,7 @@ void fragment() {
 		float s_i;
 		float o_i;
 		float t_i;
-		surf(idi, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a_i, h_i, r_i, s_i, o_i, t_i);
+		surf(length(VERTEX), idi, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a_i, h_i, r_i, s_i, o_i, t_i);
 		if (alt_id >= 0 && alt_k > 0.02) {
 			vec3 a3;
 			float h3;
@@ -429,7 +449,7 @@ void fragment() {
 			float s3;
 			float o3;
 			float t3;
-			surf(alt_id, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a3, h3, r3, s3, o3, t3);
+			surf(length(VERTEX), alt_id, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a3, h3, r3, s3, o3, t3);
 			a_i = mix(a_i, a3, alt_k);
 			h_i = mix(h_i, h3, alt_k);
 			r_i = mix(r_i, r3, alt_k);
@@ -445,7 +465,7 @@ void fragment() {
 			float s2;
 			float o2;
 			float t2;
-			surf(snow_w > 0.5 ? earth_id : 9, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a2, h2, r2, s2, o2, t2);
+			surf(length(VERTEX), snow_w > 0.5 ? earth_id : 9, COLOR.rgb, wpos, w, g1, g2, g3, c1, c2, a2, h2, r2, s2, o2, t2);
 			float k = snow_w > 0.5 ? 1.0 - snow_w : snow_w;
 			a_i = mix(a_i, a2, k);
 			h_i = mix(h_i, h2, k);
