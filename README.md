@@ -378,6 +378,8 @@ Check that the species shader gives the same colours as the mesh recolouring, an
 
 ### Movement benchmark
 
+For a repeatable streaming test, set `$env:ANT_STREAM_SPRINT = "1"` before running the movement benchmark. This moves the ant straight ahead at sprint speed using game time, following ground height above obstacles. Terrain and water readiness checks still apply. The report includes the share of samples with scenery visible 48 units ahead (`ahead_ready`) and counts blocked steps by reason (`wait_reasons`). Entries with a `frame_` prefix record the state after each frame and can overlap the blocked steps. Clear the flag with `Remove-Item Env:ANT_STREAM_SPRINT` to resume ordinary keyboard tests.
+
 For slower machines, **Esc → Picture → Fast preset** saves Low quality, Near draw distance, 50% render resolution and half the usual grass density. It turns off dust and grass shadows. Each option can still be adjusted separately.
 
 Set `$env:ANT_RENDER_PROFILE = "1"` before a movement benchmark to measure individual rendering costs in a paused view. Clear it with `Remove-Item Env:ANT_RENDER_PROFILE` before comparing ordinary walking runs.

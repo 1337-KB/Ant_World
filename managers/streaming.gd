@@ -60,12 +60,16 @@ func generate_terrain() -> void:
 # The lowest chunk layer a column gets generated down to before you are near it.
 var col_deep_from := {}   # column -> its lowest generated layer (CY_MIN once the deep ground is done too)
 var deep_wanted: Array = []
+# Retain the immutable surface samples only until the deep layers are built
+# or the column is evicted. Saved edits are still applied per chunk.
+var shallow_samples := {}
 
 # The deep ground of a column was just generated, so the chunks that touch it are drawn again to include it. A chunk's
 # mesh reads one layer above and below itself, so only layers down here and the old bottom layer can change; the
 # surface layers above stay as they are. (Re-meshing every layer of nine columns kept the mesh queue hundreds long
 # while you walked.)
 func finish_deep(col: Vector2i) -> void:
+	shallow_samples.erase(col)
 	var top := int(col_deep_from.get(col, Main.HEIGHT_CHUNKS - 1))   # the lowest layer it had before
 	col_deep_from[col] = Main.CY_MIN
 	m.content.spawn_cave_contents(col)
@@ -288,6 +292,8 @@ func gen_start_layers(job: Dictionary) -> void:
 	else:
 		from_cy = m.terrain.shallow_layer(found, cache)
 		col_deep_from[found] = from_cy
+		if from_cy > Main.CY_MIN:
+			shallow_samples[found] = cache
 		to_cy = Main.HEIGHT_CHUNKS
 	var layers: Array = []
 	for cy in range(from_cy, to_cy):
@@ -361,7 +367,13 @@ func gen_step(budget_ms: float) -> void:
 		m.terrain.ready_pools(found)
 		var job := {"col": found, "deep": deep, "stage": 0}
 		gen_inflight[Vector3i(found.x, found.y, 1 if deep else 0)] = true
-		worker_tasks.append(WorkerThreadPool.add_task(gen_cache_worker.bind(job)))
+		if deep and shallow_samples.has(found):
+			job["cache"] = shallow_samples[found]
+			gen_start_layers(job)
+			if m.save.terrain_failed:
+				return
+		else:
+			worker_tasks.append(WorkerThreadPool.add_task(gen_cache_worker.bind(job)))
 		if (Time.get_ticks_usec() - start) / 1000.0 > budget_ms:
 			return
 
@@ -373,33 +385,53 @@ func gen_sync() -> void:
 			return
 		OS.delay_msec(2)
 
+# Rank by distance to the entire sprint path, including the one-column
+# border that each mesh needs. Don't skip the ground directly underfoot.
+func order_surface(cc: Vector2i, travel: Vector2) -> void:
+	if travel.length_squared() <= 1.0 or data_wanted.size() < 2:
+		return
+	var path := (travel * (5.0 / Chunk.SIZE)).limit_length(5.0)
+	var direction := travel.normalized()
+	var buckets := {}
+	for c: Vector2i in data_wanted:
+		var offset := Vector2(c - cc)
+		var nearest := path * clampf(offset.dot(path) / path.length_squared(), 0.0, 1.0)
+		var score := offset.distance_to(nearest) + 0.20 * offset.length() + 0.25 * maxf(0.0, -offset.dot(direction))
+		var rank := -1 if offset.length_squared() <= 2.0 else int(score * 4.0)
+		if not buckets.has(rank):
+			buckets[rank] = []
+		buckets[rank].append(c)
+	var ranks := buckets.keys()
+	ranks.sort()
+	data_wanted.clear()
+	for rank in ranks:
+		data_wanted.append_array(buckets[rank])
+
 # Decides what to generate, draw and un-draw for an ant standing at this spot.
 func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 	var cc := col_of(center)
 
 	data_wanted = []
-	for c in columns_around(cc, data_r):
+	var columns := columns_around(cc, data_r)
+	for c in columns:
 		if not col_data.has(c):
 			data_wanted.append(c)
 	# While you are moving, the ground ahead of you is generated before the ground beside and behind you.
-	if m.ant != null:
-		var heading := Vector2(m.ant.velocity.x, m.ant.velocity.z)
-		if heading.length() > 1.0:
-			heading = heading.normalized()
-			var head_n := mini(data_wanted.size(), 400)   # only the nearest few hundred are worth reordering
-			var head: Array = data_wanted.slice(0, head_n)
-			head.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
-				var da := Vector2(a - cc)
-				var db := Vector2(b - cc)
-				return da.length() - 0.6 * da.dot(heading) < db.length() - 0.6 * db.dot(heading))
-			data_wanted = head + data_wanted.slice(head_n)
+	var travel := Vector2(m.ant.velocity.x, m.ant.velocity.z) if m.ant != null else Vector2.ZERO
+	order_surface(cc, travel)
+	# Surface layers already include at least 24 units of soil. Delay the
+	# outer cave ring while running above it. Digging can still force any
+	# column via make_deep_now, and underground travel keeps the full ring.
+	var deep_radius := Main.DEEP_COLS
+	if not m.loading and travel.length_squared() > 16.0 and center.y >= m.terrain.ground_height(center.x, center.z) - 4.0:
+		deep_radius = 2.5
 	deep_wanted = []
-	for c in columns_around(cc, Main.DEEP_COLS):
+	for c in columns_around(cc, deep_radius):
 		if col_data.has(c) and int(col_deep_from.get(c, Main.CY_MIN)) > Main.CY_MIN:
 			deep_wanted.append(c)
 
 	# Resident columns can outlive their scenery, so their regions need asking for again.
-	for c in columns_around(cc, data_r):
+	for c in columns:
 		if col_data.has(c):
 			try_queue_region(Vector2i(floori(c.x / 2.0), floori(c.y / 2.0)))
 
@@ -633,6 +665,7 @@ func evict_far(center: Vector3, cc: Vector2i) -> void:
 		if edited_cols.has(c) and m.save.page_column(c) != OK:
 			continue
 		col_data.erase(c)
+		shallow_samples.erase(c)
 		col_deep_from.erase(c)
 		edited_cols.erase(c)
 		m.save.col_caches.erase(c)
@@ -898,6 +931,11 @@ func process_remesh_queue() -> void:
 
 	var started := 0
 	var limit := max_mesh_jobs if m.loading else mini(max_mesh_jobs, play_jobs_per_queue)
+	if not m.loading and m.ant != null and not remesh_queue.is_empty():
+		prioritize_collision(m.ant.global_position)
+		# A small extra batch when the queue exceeds a full strip of ground.
+		if remesh_queue.size() > 48:
+			limit = mini(max_mesh_jobs, limit + 2)
 	while mesh_inflight.size() < limit and started < 8 and not remesh_queue.is_empty():
 		var best := -1
 		var best_d := INF
@@ -928,6 +966,27 @@ func process_remesh_queue() -> void:
 		mesh_inflight[nxt] = true
 		started += 1
 		worker_tasks.append(WorkerThreadPool.add_task(mesh_worker.bind(nxt, SurfaceMesher.neighbors_of(m.world, nxt))))
+
+# The three layers checked by ground_ready can include a buried layer
+# requeued after a cave job. Never let it sit behind distant surface work.
+func prioritize_collision(pos: Vector3) -> void:
+	var center := World.world_to_chunk(floori(pos.x), floori(pos.y), floori(pos.z))
+	var urgent: Array[Vector3i] = []
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			for dy in range(-1, 2):
+				var cp := center + Vector3i(dx, dy, dz)
+				if remesh_set.has(cp) and not mesh_inflight.has(cp):
+					if dx == 0 and dz == 0:
+						urgent.push_front(cp)
+					else:
+						urgent.append(cp)
+	if urgent.is_empty():
+		return
+	urgent.reverse()
+	for cp in urgent:
+		remesh_queue.erase(cp)
+		remesh_queue.push_front(cp)
 
 # Ground right around the ant must always be solid. A chunk that has no mesh yet (deep ground that was
 # only just made, so you could dig straight into it) would have nothing to stand on until its turn in

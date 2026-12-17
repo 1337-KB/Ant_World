@@ -26,11 +26,11 @@ func check(condition: bool, message: String) -> void:
 		failures.append(message)
 
 
-func picture() -> Probe:
+func picture(opening := 60.0) -> Probe:
 	var ft := Probe.new()
 	ft.radius = 240.0
 	ft.step = 8.0
-	ft.hole = 60.0
+	ft.hole = opening
 	ft.rebuild_dist = 20.0
 	ft.tree_skip = 100.0
 	ft.tree_chance = 0.5
@@ -72,6 +72,15 @@ func same(moved: Probe, fresh: Probe, label: String) -> void:
 
 
 func run() -> void:
+	var backing := picture(0.0)
+	build(backing, Vector2.ZERO)
+	var stride := backing.n - 1
+	check(backing.indices.size() == stride * stride * 6, "The backing grid has missing faces.")
+	var walk := Vector2(15.0, -4.0)
+	backing.update(walk)
+	check(backing.job.is_empty() and backing.backing.get_shader_parameter("player_xz") == walk,
+		"The opening must follow the player even between grid rebuilds.")
+	backing.free()
 	var moved := picture()
 	build(moved, Vector2(3, -5))
 	var walked := build(moved, Vector2(37, 11))

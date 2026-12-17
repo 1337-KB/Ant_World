@@ -47,6 +47,9 @@ func run() -> void:
 	node_added.connect(func(_n: Node) -> void: nodes_added += 1)
 	node_removed.connect(func(_n: Node) -> void: nodes_removed += 1)
 	var settle := await settle_world()
+	if OS.get_environment("ANT_STREAM_SPRINT") == "1" and game.loading:
+		fail("World still loading at sprint start.")
+		return
 	var cols_start := game.stream.mesh_radius
 	var stand := await sample(STAND_SECONDS, false)
 	if OS.get_environment("ANT_RENDER_PROFILE") == "1":
@@ -150,6 +153,13 @@ func profile_render() -> void:
 	paused = false
 
 func sample(seconds: float, walking: bool) -> Dictionary:
+	# Optional streaming stress route. Move at sprint speed over obstacles
+	# without bypassing the terrain or water readiness checks.
+	var route := walking and OS.get_environment("ANT_STREAM_SPRINT") == "1"
+	var ahead_ready := 0
+	var blocked := {}
+	if route:
+		game.ant.process_mode = Node.PROCESS_MODE_DISABLED
 	var perf := game.perf
 	perf.window.clear()
 	perf.worst.clear()
@@ -178,7 +188,16 @@ func sample(seconds: float, walking: bool) -> Dictionary:
 	last = Time.get_ticks_usec()
 	start = last
 	while (Time.get_ticks_usec() - start) / 1.0e6 < seconds:
-		if walking:
+		if route:
+			game.ant.velocity = Vector3.FORWARD * Ant.SPEED * Ant.SPRINT_MULT
+			var next := last_pos + game.ant.velocity * minf(0.25, root.get_process_delta_time())
+			next.y = game.terrain.ground_height(next.x, next.z) + 1.0
+			if game.player_movement_ready(last_pos, next):
+				game.ant.global_position = next
+			else:
+				var reason := game.stream.movement_wait_reason
+				blocked[reason] = int(blocked.get(reason, 0)) + 1
+		elif walking:
 			hold(KEY_W, true)
 			hold(KEY_SHIFT, true)
 		await process_frame
@@ -202,6 +221,8 @@ func sample(seconds: float, walking: bool) -> Dictionary:
 		travelled += Vector2(pos.x - last_pos.x, pos.z - last_pos.z).length()
 		last_pos = pos
 		if not game.stream.movement_wait_reason.is_empty():
+			var state := "frame_" + game.stream.movement_wait_reason
+			blocked[state] = int(blocked.get(state, 0)) + 1
 			waits += 1
 		if game.settings_menu != null and game.settings_menu.is_open:
 			menu_frames += 1
@@ -218,10 +239,17 @@ func sample(seconds: float, walking: bool) -> Dictionary:
 		if (now - start) / 1.0e6 >= next_probe:
 			next_probe += 0.5
 			var s := scenery(pos)
+			if route:
+				var ahead := pos + Vector3.FORWARD * 48.0
+				var key := game.stream.region_key(ahead.x, ahead.z)
+				if game.stream.region_ground_built(key) and game.stream.region_nodes.has(key) and game.stream.region_nodes[key].visible:
+					ahead_ready += 1
 			gaps.append(s.x)
 			ready_near += s.y
 			probes += 1
-	if walking:
+	if route:
+		game.ant.process_mode = Node.PROCESS_MODE_INHERIT
+	elif walking:
 		hold(KEY_W, false)
 		hold(KEY_SHIFT, false)
 	var count := float(frames.size())
@@ -238,6 +266,7 @@ func sample(seconds: float, walking: bool) -> Dictionary:
 	for key in perf.window:
 		systems[key] = [snappedf(float(perf.window[key]) / 1000.0 / count, 0.01), snappedf(float(perf.worst.get(key, 0)) / 1000.0, 0.1)]
 	return {
+		"sprint_route": route, "wait_reasons": blocked, "ahead_ready": float(ahead_ready) / maxi(probes, 1) if route else null,
 		"frames": frames.size(), "fps": snappedf(count / (total_ms / 1000.0), 0.1),
 		"frame_avg": snappedf(total_ms / count, 0.01), "frame_p50": snappedf(percentile(sorted, 0.5), 0.01),
 		"frame_p95": snappedf(percentile(sorted, 0.95), 0.01), "frame_p99": snappedf(percentile(sorted, 0.99), 0.01),

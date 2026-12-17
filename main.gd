@@ -479,10 +479,12 @@ func _ready() -> void:
 	cold = Cold.new()
 	add_child(cold)
 	cold.setup(self)
-	# The detailed ground only reaches about 210 units. Past that, a medium-detail picture (grid of 8)
+	# The detailed ground reaches 84 to 276 units. A medium-detail picture (grid of 8)
 	# out to 560, and past that a coarse one (grid of 16) to the horizon. Each is drawn lower than the
 	# one inside it, so the finer one always wins where they overlap.
-	mid_terrain = make_far_terrain(560.0, 8.0, 120.0, 2.5, 40.0, 215.0, 0.14, false)
+	# Keep the backing grid continuous. Its opening follows the ant each
+	# frame, independently of the slower, snapped grid rebuilds.
+	mid_terrain = make_far_terrain(560.0, 8.0, 0.0, 2.5, 40.0, 48.0, 0.14, false)
 	far_terrain = make_far_terrain(900.0, 16.0, 440.0, 4.0, 64.0, 480.0, 0.55, true)
 	atmos.setup_headlamp()   # needs the ant's camera, which exists once the ant is in the scene
 	gfx.start()              # same: it adds depth of field and floating dust to that camera
@@ -566,7 +568,7 @@ func apply_draw_distance(cols: int) -> void:
 	tree_fade_end = ground_r - 6.0
 	if material != null:
 		material.set_shader_parameter("fade_end", ground_r - 12.0)
-		material.set_shader_parameter("fade_start", ground_r - 72.0)
+		material.set_shader_parameter("fade_start", maxf(52.0, ground_r - 72.0))
 	if mid_terrain != null:
 		mid_terrain.set_handover(tree_fade_end)
 	# Scenery already standing keeps the distance it was made with, so update it.

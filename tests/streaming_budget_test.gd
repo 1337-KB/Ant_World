@@ -81,6 +81,7 @@ func run() -> void:
 	game = Main.new()
 	var detached := detached_of(game)
 	test_generation_budget()
+	test_surface_priority()
 	test_region_order()
 	test_deep_remesh()
 	test_lake_bed_parts()
@@ -94,6 +95,27 @@ func run() -> void:
 			printerr("[streaming-budget-test] FAIL: ", failure)
 	quit(0 if failures.is_empty() else 1)
 
+
+func test_surface_priority() -> void:
+	var stream := Streaming.new()
+	var cc := Vector2i(-8, 5)
+	var left := cc + Vector2i(-3, 0)
+	var right := cc + Vector2i(3, 0)
+	var side := cc + Vector2i(0, 3)
+	var border := cc + Vector2i(-1, -1)
+	stream.data_wanted = [left, side, right, border]
+	stream.order_surface(cc, Vector2(10.2, 0))
+	check(stream.data_wanted == [border, right, side, left], "The sprint path or immediate mesh border lost priority.")
+	stream.order_surface(cc, Vector2(-10.2, 0))
+	check(stream.data_wanted == [border, left, side, right], "Turning around did not reverse surface priority.")
+	var far := Vector3i(9, 2, 0)
+	var below := Vector3i(0, 1, 0)
+	var beside := Vector3i(1, 2, 0)
+	stream.remesh_queue.assign([far, beside, below])
+	for cp in stream.remesh_queue:
+		stream.remesh_set[cp] = true
+	stream.prioritize_collision(Vector3(1, 33, 1))
+	check(stream.remesh_queue == [below, beside, far], "Nearby collision must precede distant terrain without losing queued meshes.")
 
 func test_generation_budget() -> void:
 	var stream := TestStreaming.new()

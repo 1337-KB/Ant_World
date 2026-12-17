@@ -16,7 +16,24 @@ const FarTrees := preload("res://terrain/far_trees.gd")   # the stand-in trees
 # Their settings are given when they are made (see make_far_terrain in main.gd).
 var radius := 900.0            # how far out the picture reaches
 var step := 16.0               # distance between grid points
-var hole := 24.0               # nothing is drawn this close to the middle (the detailed ground, or a finer picture, covers it)
+var hole := 24.0               # fixed hole radius, or zero for a moving opening under the ant
+var backing: ShaderMaterial
+const BACKING_SHADER := """
+shader_type spatial;
+uniform vec2 player_xz;
+varying vec2 world_xz;
+void vertex() {
+	world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+}
+void fragment() {
+	// Leave nearby excavations and tunnel entrances completely open.
+	if (distance(world_xz, player_xz) < 36.0) {
+		discard;
+	}
+	ALBEDO = COLOR.rgb;
+	ROUGHNESS = 1.0;
+}
+"""
 var rebuild_dist := 32.0       # rebuild the picture when you are this far from its middle
 var sink := 2.5                # drawn this far under the real ground, so the detailed ground always wins
 var tree_skip := 285.0         # real trees are drawn up to about here, so none are added closer
@@ -108,6 +125,11 @@ func _ready() -> void:
 	mat.roughness = 1.0
 	mesh_node = MeshInstance3D.new()
 	mesh_node.material_override = mat
+	if hole == 0.0:
+		backing = ShaderMaterial.new()
+		backing.shader = Shader.new()
+		backing.shader.code = BACKING_SHADER
+		mesh_node.material_override = backing
 	mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mesh_node.extra_cull_margin = 2000.0
 	add_child(mesh_node)
@@ -184,7 +206,7 @@ func mound_mesh() -> ArrayMesh:
 
 # Stand-ins are made from at least this close (or the edge of the picture's hole), so they can stand in for real trees
 # that are still loading, not only for the ones past the hand-over.
-const LOADING_COVER := 110.0
+const LOADING_COVER := 48.0
 
 # Where the real trees hand over to the stand-ins (Main.apply_draw_distance). Stand-ins are made from a
 # little inside it, so the fade has trees to fade in, and the picture is rebuilt to match.
@@ -206,6 +228,8 @@ func color_of(kind: int) -> Color:
 # is snapped to `step`, so where the new picture overlaps the last one its samples are copied over rather than worked
 # out again: walking only costs the strip of new ground along the edge.
 func update(pos: Vector2) -> void:
+	if backing != null:
+		backing.set_shader_parameter("player_xz", pos)
 	if job.is_empty() and center.distance_to(pos) > rebuild_dist and height_fn.is_valid():
 		var snap_pos := Vector2(roundf(pos.x / step) * step, roundf(pos.y / step) * step)
 		# Packed arrays are copied when read from a dictionary, so they are sized first and then stored.
