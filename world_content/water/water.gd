@@ -162,6 +162,16 @@ func lake_loaded_cols(p: Dictionary) -> int:
 				n += 1
 	return n
 
+# True once the ground around one spot (its column and the ones beside it) has been generated.
+func water_ready_near(pos: Vector3) -> bool:
+	var c := m.stream.col_of(pos)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var cq := c + Vector2i(dx, dz)
+			if m.stream.col_in_world(cq) and not m.stream.col_data.has(cq):
+				return false
+	return true
+
 # True once the ground around a lake's whole bound has been generated.
 func water_ground_ready(p: Dictionary) -> bool:
 	var seed_v: Vector2 = p["seed"]
@@ -266,6 +276,8 @@ func _rebuild_water(p: Dictionary) -> void:
 	if partial:
 		var loaded := lake_loaded_cols(p)
 		p["built_cols"] = loaded
+		if m.ant != null and water_ready_near(m.ant.global_position):
+			p["near_col"] = m.stream.col_of(m.ant.global_position)   # drawn with the ground around you (ant_needs_water)
 		p["dirty"] = true   # look again as the rest of the ground arrives (refresh_water)
 		if loaded == 0:
 			body.mesh = quick_lake_mesh(p, level)
@@ -587,10 +599,26 @@ func refresh_water(delta: float) -> void:
 	for p in built_water:
 		if p["dirty"]:
 			if p.get("lake", false) and not water_ground_ready(p) \
-					and lake_loaded_cols(p) - int(p.get("built_cols", 0)) < LAKE_REDRAW_COLS:
+					and lake_loaded_cols(p) - int(p.get("built_cols", 0)) < LAKE_REDRAW_COLS \
+					and not ant_needs_water(p):
 				continue   # drawn as far as its ground goes; redrawn once a few more columns of it exist
 			rebuild_water(p)
 			return
+
+# A big lake still being drawn bit by bit is redrawn at once when you reach a part of it whose ground has arrived
+# since it was last drawn, so you can swim in straight away (main.gd will not let you walk into water not drawn yet).
+func ant_needs_water(p: Dictionary) -> bool:
+	if m.ant == null:
+		return false
+	var a := m.ant.global_position
+	var seed_v: Vector2 = p["seed"]
+	var bound: Vector2 = p["bound"]
+	if absf(a.x - seed_v.x) > bound.x + 12.0 or absf(a.z - seed_v.y) > bound.y + 12.0:
+		return false
+	var c := m.stream.col_of(a)
+	if p.get("near_col", Vector2i(1 << 30, 0)) == c or not water_ready_near(a):
+		return false
+	return true
 
 # ---------- Drinking ----------
 

@@ -116,7 +116,9 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 		env.set("fog_depth_curve", 1.0)
 	var daylight := smoothstep(-0.12, 0.2, h)
 	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82) * lerpf(0.12, 1.0, daylight), mist_now * 0.5)
-	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
+	if not volumetric_ok() and "volumetric_fog_enabled" in env:
+		env.set("volumetric_fog_enabled", false)
+	elif VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", mist_now > 0.05)
 		env.set("volumetric_fog_density", 0.012 * mist_now * (1.0 + 2.5 * thick_mist))
 		env.set("volumetric_fog_albedo", Color(0.9, 0.88, 0.8))
@@ -148,6 +150,11 @@ func update_daynight(delta: float) -> void:
 	# Over snow the shade is blue, as the white ground bounces the sky's light back. It eases in and out as you cross the biome edge.
 	snow_blue = move_toward(snow_blue, 1.0 if current_biome == 3 else 0.0, delta * 0.4)
 	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.55, 0.7, 1.0), 0.5 * snow_blue * day)
+	# At night on the snow the sky's glow is dimmer and deep blue, so the moonlit snow stands out against its own
+	# shadows, and the snow is no brighter than a moonlit night allows.
+	var night_snow := snow_blue * (1.0 - day)
+	env.ambient_light_energy *= lerpf(1.0, 0.55, night_snow)
+	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.36, 0.46, 0.78), 0.7 * night_snow)
 
 	# The sun rises in the east (+X), passes a little to the south of overhead and sets in the west (-X), so shadows
 	# swing from the west in the morning to the east in the evening. The moon is always opposite the sun.
@@ -157,7 +164,10 @@ func update_daynight(delta: float) -> void:
 	update_mist(delta, h, phase)
 	sun.light_color = Color(1.0, 0.95, 0.85).lerp(Color(1.0, 0.6, 0.3), warm) * biome_tint
 	sun.shadow_enabled = h > 0.02
-	moon.basis = Basis.looking_at(sun_pos, Vector3.UP)
+	# The moon is opposite the sun, but rides lower, across the southern sky (about 50 degrees up at midnight), so
+	# its light comes in at a slant and things cast shadows you can see, not just a dot under themselves.
+	var moon_pos := Vector3(-cos(phase), -sin(phase) * 0.7, 0.6).normalized()
+	moon.basis = Basis.looking_at(-moon_pos, Vector3.UP)
 	moon.light_energy = MOON_ENERGY * smoothstep(0.0, 0.3, -h)
 	moon.shadow_enabled = h < -0.05   # moonlight casts shadows too, so the night has shape
 	if wet > 0.001:
@@ -206,6 +216,7 @@ func update_biome(delta: float) -> void:
 	var b := m.terrain.biome_at(m.ant.global_position.x, m.ant.global_position.z)
 	m.ant.terrain_speed = Main.BIOME_WALK_SPEED[b] * (m.weather.walk_factor() if m.weather != null else 1.0) * (m.cold.walk_factor() if m.cold != null else 1.0)
 	m.ant.sprint_cost_mult = Main.BIOME_SPRINT_COST[b]
+	m.ant.in_swamp = b == Main.SWAMP   # its water is slow and full of leeches (ant.gd)
 	var mm := m.terrain.mound_near(m.ant.global_position.x, m.ant.global_position.z)
 	if not mm.is_empty() and not mm["dead"]:
 		var md := Vector2(m.ant.global_position.x - float(mm["x"]), m.ant.global_position.z - float(mm["z"])).length()
@@ -248,7 +259,7 @@ func apply_gloom(delta: float, day: float) -> void:
 		env.set("fog_depth_begin", lerpf(float(env.get("fog_depth_begin")), 4.0, gloom))
 		env.set("fog_depth_end", lerpf(float(env.get("fog_depth_end")), SWAMP_FOG_END, gloom))
 		env.set("fog_depth_curve", lerpf(1.0, 0.6, gloom))   # thickens quickly near you, so the trees fade out in layers
-	if VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
+	if volumetric_ok() and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", true)
 		env.set("volumetric_fog_density", maxf(float(env.get("volumetric_fog_density")), SWAMP_MIST * gloom))
 		env.set("volumetric_fog_albedo", Color(0.9, 0.88, 0.8).lerp(Color(0.62, 0.68, 0.58), gloom))
@@ -273,6 +284,8 @@ func apply_wet(day: float) -> void:
 # The weather's own looks on top of the rain's (weather.gd sets the amounts): thunderstorm clouds are
 # darker still; a sandstorm turns everything tan and closes the view in to a few steps; falling snow
 # whitens the distance; a lightning bolt lights up the whole sky for a blink.
+var normal_far := 0.0   # the camera's own draw distance, put back when a storm clears (apply_weather)
+
 func apply_weather(day: float) -> void:
 	if storm > 0.001:
 		sun.light_energy *= lerpf(1.0, 0.45, storm)
@@ -309,6 +322,7 @@ func apply_weather(day: float) -> void:
 			sun.light_energy *= lerpf(1.0, 0.5, blizzard)
 		if "fog_depth_end" in env:
 			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.35, snow_fall * openness))
+	limit_view()
 	if flash > 0.001:
 		var f := flash * openness
 		env.ambient_light_energy += 2.2 * f
@@ -316,6 +330,33 @@ func apply_weather(day: float) -> void:
 		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(Color(0.75, 0.8, 0.95), f * 0.8)
 		sky_mat.sky_horizon_color = sky_mat.sky_horizon_color.lerp(Color(0.85, 0.88, 1.0), f * 0.8)
 		sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+
+# In a thick sandstorm or a white-out you can see only a few steps, but the whole world past the fog would still be
+# drawn, unseen, on top of the storm's own cost. So as it thickens the camera stops drawing anything past where the
+# fog turns solid (the sky there is the storm's colour by then, so there is no edge to see).
+# The light-catching mist (volumetric fog) is among the costliest things the graphics card draws, more so with the
+# swamp's fireflies all lighting it: on Low it is left out (the ordinary fog still hangs there), and the F2 test can
+# switch it off to measure it (perf_monitor.gd).
+var volumetric_blocked := false
+func volumetric_ok() -> bool:
+	return VOLUMETRIC_MIST and m.gfx != null and m.gfx.quality >= 1 and not volumetric_blocked
+
+func limit_view() -> void:
+	if not is_instance_valid(m.ant) or not is_instance_valid(m.ant.camera):
+		return
+	var cam := m.ant.camera
+	if normal_far <= 0.0:
+		normal_far = cam.far
+	var far := normal_far
+	var thick := maxf(dust, blizzard) * openness
+	if thick > 0.5 and "fog_depth_end" in env:
+		var see := float(env.get("fog_depth_end")) * 1.1 + 10.0
+		far = minf(far, see / clampf((thick - 0.5) * 2.0, 0.02, 1.0))
+	# The swamp's own fog is solid by SWAMP_FOG_END, so nothing past it needs drawing. (Its fog is set after this runs
+	# each frame (apply_gloom), so its own distance is used, not the fog's current one.)
+	if gloom > 0.5:
+		far = minf(far, (SWAMP_FOG_END * 1.1 + 10.0) / clampf((gloom - 0.5) * 2.0, 0.02, 1.0))
+	cam.far = far
 
 func setup_environment() -> void:
 	sky_mat = ProceduralSkyMaterial.new()
@@ -372,7 +413,7 @@ func setup_environment() -> void:
 
 	# A cool moon that shines opposite the sun.
 	moon = DirectionalLight3D.new()
-	moon.light_color = Color(0.73, 0.79, 0.93)
+	moon.light_color = Color(0.64, 0.73, 0.95)   # cold and blue, as moonlight looks
 	moon.light_energy = 0.0
 	moon.shadow_enabled = false
 	moon.directional_shadow_max_distance = 120.0

@@ -38,6 +38,11 @@ var model: FishModel
 var species := 0
 var preset_species := -1      # set by whoever makes it (the lake picks); -1 for any
 var tail_rate := 6.0
+# Turning: the head turns first and the body follows (fish_model.gd pose), curving into a C.
+const MAX_BEND := 1.1
+var tail_yaw := INF
+var fish_roll := 0.0            # it rolls a little into its turns (and flicks out of them)
+var swim_wave := 0.0
 
 func _ready() -> void:
 	max_health = 40.0 if aggressive else 16.0
@@ -174,8 +179,29 @@ func _physics_process(delta: float) -> void:
 
 	# Tail wag follows how fast it swims.
 	tail_rate = lerpf(tail_rate, (5.0 + vel.length() * 2.2) * 2.0 / sqrt(fish_size), minf(1.0, 4.0 * delta))   # big fish beat their tails slower
+
+# The body's bend and swimming wave, every frame (smooth between physics steps).
+func _process(delta: float) -> void:
+	super(delta)
+	if model == null or not active or dying >= 0.0 or not visible:
+		return
+	var f := -global_transform.basis.z
+	if Vector2(f.x, f.z).length() < 0.05:
+		return
+	var yaw := atan2(-f.x, -f.z)
+	if tail_yaw == INF:
+		tail_yaw = yaw
+	var speed := vel.length()
+	var length := model.L * fish_size
+	tail_yaw = wrapf(tail_yaw + wrapf(yaw - tail_yaw, -PI, PI) * minf(1.0, (speed / length * 2.0 + 0.6) * delta), -PI, PI)
+	var lag := wrapf(yaw - tail_yaw, -PI, PI)
+	swim_wave = wrapf(swim_wave + delta * tail_rate, 0.0, TAU * 64.0)
+	model.pose(clampf(-lag, -MAX_BEND, MAX_BEND), swim_wave, 0.12 + 0.025 * speed)
+	# Turning, the body rolls toward the inside of the turn, more the faster it goes, and rights itself as it straightens.
+	fish_roll = lerpf(fish_roll, clampf(lag * 0.7 * clampf(speed / 2.0, 0.3, 1.0), -0.45, 0.45), minf(1.0, 6.0 * delta))
+	model.rotation.z = fish_roll
 	if tail != null:
-		tail.rotation.y = sin(time * tail_rate) * (0.25 + 0.05 * vel.length())
+		tail.rotation.y = sin(swim_wave - 3.6) * (0.25 + 0.05 * speed)   # last in the wave down the body
 
 func wander(speed: float, delta: float) -> Vector3:
 	wander_wait -= delta

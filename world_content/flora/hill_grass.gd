@@ -254,13 +254,17 @@ func update(delta: float) -> void:
 		rescan(p)
 	var start := Time.get_ticks_usec()
 	var built := 0
-	while not wanted.is_empty() and built < 3:
+	# Behind a loading screen (main.gd settle_world) there is nothing to keep smooth: build much more each frame.
+	var loading: bool = bool(m.get("loading"))
+	var budget := BUDGET_USEC * (8 if loading else 1)
+	var most := 24 if loading else 3
+	while not wanted.is_empty() and built < most:
 		var key: Vector3i = wanted.pop_front()
 		if tiles.has(key):
 			continue
 		build_tile(key)
 		built += 1
-		if (Time.get_ticks_usec() - start) > BUDGET_USEC:
+		if (Time.get_ticks_usec() - start) > budget:
 			break
 	# Tiles over ground that was just dug: one per frame, so digging never stalls.
 	# (After a density change every tile is dirty: then a few go each frame, nearest first.)

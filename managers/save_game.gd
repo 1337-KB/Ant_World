@@ -107,6 +107,10 @@ func restore_early() -> void:
 		m.progression.fungus_harvests = clampi(int(pr.get("fungus_harvests", 0)), 0, Progression.FARM_WATER_GOAL)
 		for k in pr.get("relics_taken", []):
 			m.content.relics_taken[k] = true
+		for k in pr.get("guardians_beaten", []):
+			m.content.guardians_beaten[k] = true
+		for k in pr.get("vine_resin_taken", []):
+			SwampVines.resin_taken[k] = true
 		TermiteQueen.ward_up = not m.progression.done.has("relics")
 
 # ---------- Changed ground ----------
@@ -644,7 +648,7 @@ func capture() -> Dictionary:
 		"bed": m.sleeping.spawn_bed if m.sleeping != null else Vector3.INF,
 		"upgrades": m.upgrades.save_state() if m.upgrades != null else {},
 		"scars": m.settling.save_state() if m.settling != null else [],
-		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys(), "farm_harvests": m.progression.farm_harvests, "fungus_harvests": m.progression.fungus_harvests},
+		"progress": {"tier": m.progression.tier, "done": m.progression.done.duplicate(), "colonies": m.progression.colonies_destroyed, "great": m.progression.great_destroyed, "relics_taken": m.content.relics_taken.keys(), "guardians_beaten": m.content.guardians_beaten.keys(), "vine_resin_taken": SwampVines.resin_taken.keys(), "farm_harvests": m.progression.farm_harvests, "fungus_harvests": m.progression.fungus_harvests},
 		"journal": m.journal.save_data(),
 		"rival": m.rival.save_state(),
 		"dominion": m.dominion.save_state(),

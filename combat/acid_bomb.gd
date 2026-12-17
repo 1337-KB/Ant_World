@@ -3,6 +3,8 @@ extends Node3D
 
 const BLAST_RADIUS := 6.0
 const DAMAGE := 40.0
+const BOSS_DAMAGE := 15.0     # bosses shrug most of it off (their own armor and stun rules still apply on top)
+const RELOAD := 4.0           # seconds between throws (abilities.gd), so bombs cannot be spammed
 const FUSE := 3.0
 const CONTACT_RADIUS := RockShot.HIT_RADIUS
 const STEP := 0.25
@@ -17,6 +19,7 @@ var shell: MeshInstance3D
 var trail: CPUParticles3D
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	shell = build_model()
 	add_child(shell)
 	trail = Effects.make(20, 0.45, 0.1, false,
@@ -98,10 +101,11 @@ func explode() -> void:
 			continue
 		if global_position.distance_to(creature.hit_center()) <= BLAST_RADIUS + creature.hit_radius:
 			creature.acid_hit_ms = Time.get_ticks_msec()
+			var dmg := BOSS_DAMAGE if creature.is_boss else DAMAGE
 			if is_instance_valid(thrower):
-				thrower.damage_creature(creature, DAMAGE)
+				thrower.damage_creature(creature, dmg)
 			else:
-				creature.take_damage(DAMAGE)
+				creature.take_damage(dmg)
 	Effects.acid_bomb_splash(get_parent(), global_position, BLAST_RADIUS)
 	shell.hide()
 	trail.emitting = false

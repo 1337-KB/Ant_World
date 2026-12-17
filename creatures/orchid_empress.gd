@@ -649,6 +649,7 @@ func land_dive() -> void:
 func animate(delta: float) -> void:
 	if model == null:
 		return
+	model.on_ground = not airborne()
 	clock += delta
 	var rear := 0.0
 	var display := 0.0

@@ -28,7 +28,7 @@ const SPECIES := {
 		{"name": "Sand wolf spider", "hue": 0.02, "sat": 0.5, "val": 1.55, "size": 0.9, "health": 0.85, "speed": 1.15,
 			"w": [0.2, 3.0, 0.5, 0.0, 0.0, 3.0, 1.5]},
 		{"name": "Fishing spider", "sat": 0.6, "val": 0.55, "size": 1.15, "health": 1.2, "speed": 1.05,
-			"w": [0.5, 0.0, 0.3, 0.0, 4.0, 0.0, 0.2], "wood": {"Cypress bayou": 2.0, "Willow marsh": 2.0, "Mangrove tangle": 2.0}},
+			"w": [0.5, 0.0, 0.3, 0.0, 4.0, 0.0, 0.2], "wood": {"Cypress bayou": 2.0, "Cypress swamp": 2.0, "Mangrove tangle": 2.0}},
 		{"name": "Rusty wolf spider", "hue": -0.02, "sat": 1.6, "val": 1.1,
 			"w": [1.0, 0.0, 0.5, 0.0, 0.0, 0.5, 0.5], "wood": {"Autumn maple wood": 4.0, "Oak woodland": 1.5, "Larch woods": 2.0}},
 		{"name": "Frost spider", "sat": 0.15, "val": 1.25, "size": 0.95,

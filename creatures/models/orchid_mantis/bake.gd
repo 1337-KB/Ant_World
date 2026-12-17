@@ -10,8 +10,10 @@ extends SceneTree
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- ant_worker   (and ant_soldier, ant_queen)
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- grasshopper
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- pseudoscorpion
+#   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- scorpion   (the Sand Scorpion boss)
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- centipede
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- beetle   (or dung_beetle)
+#   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- keeper   (the Keeper of the Stones)
 # To sculpt only some parts again and keep the rest from the last bake, list them after the kind:
 #   godot --path . --script res://creatures/models/orchid_mantis/bake.gd -- orchid head,femur
 # The baked scene also carries what the rig needs to know about that kind: for a mantis (orchid_mantis_model.gd), the
@@ -29,9 +31,11 @@ const KINDS := {
 	"ant_queen": ["res://creatures/models/ant/ant_design.gd", "res://creatures/models/ant/ant_queen.scn", "AntQueen", {"caste": 2}],
 	"grasshopper": ["res://creatures/models/grasshopper/grasshopper_design.gd", "res://creatures/models/grasshopper/grasshopper.scn", "Grasshopper", {}],
 	"pseudoscorpion": ["res://creatures/models/pseudoscorpion/pseudoscorpion_design.gd", "res://creatures/models/pseudoscorpion/pseudoscorpion.scn", "Pseudoscorpion", {}],
+	"scorpion": ["res://creatures/models/scorpion/scorpion_design.gd", "res://creatures/models/scorpion/scorpion.scn", "Scorpion", {}],
 	"centipede": ["res://creatures/models/centipede/centipede_design.gd", "res://creatures/models/centipede/centipede.scn", "Centipede", {}],
 	"beetle": ["res://creatures/models/beetle/beetle_design.gd", "res://creatures/models/beetle/ground_beetle.scn", "GroundBeetle", {"scarab": false}],
 	"dung_beetle": ["res://creatures/models/beetle/beetle_design.gd", "res://creatures/models/beetle/dung_beetle.scn", "DungBeetle", {"scarab": true}],
+	"keeper": ["res://creatures/models/beetle/keeper_design.gd", "res://creatures/models/beetle/keeper.scn", "Keeper", {"scarab": false}],
 }
 
 func _initialize() -> void:

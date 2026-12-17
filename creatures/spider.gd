@@ -802,6 +802,8 @@ func can_see_ant() -> bool:
 	var hit := cast(from, ant.global_position + Vector3(0, 0.5, 0))
 	return hit.is_empty()
 
+var pose := GroundPose.new()
+
 # Rest on the ground below, tilt with it, and fall if there isn't any.
 # A ray that hits a surface from behind means we have ended up inside the ground,
 # so in that case we climb back out instead of sinking further.
@@ -813,8 +815,10 @@ func stick_to_ground(delta: float) -> void:
 		if climbing:
 			climb_stick(delta)
 			if climbing:
+				pose.relax(self, body_root, delta)
 				return
 		if water_float(delta):
+			pose.relax(self, body_root, delta)
 			return
 	var found := false
 	var inside := false
@@ -828,11 +832,15 @@ func stick_to_ground(delta: float) -> void:
 			inside = true   # a back face or a ceiling: we are inside rock
 			continue
 		found = true
+		if fall_speed > 7.0:
+			pose.impact(clampf(fall_speed / 16.0, 0.3, 1.0))   # it lands with a thump
 		fall_speed = 0.0
 		up = Creature.safe_up(up, n, minf(1.0, 8.0 * delta))
 		global_position = global_position.lerp(hit["position"], minf(1.0, 18.0 * delta))
+		pose.ground(self, body_root, hit["position"], n, delta)   # its body on all its feet, and its weight (ground_pose.gd)
 		break
 	if not found:
+		pose.relax(self, body_root, delta)
 		if inside:
 			global_position.y += 7.0 * delta   # scramble up out of the ground (a steep bank it is climbing)
 		else:

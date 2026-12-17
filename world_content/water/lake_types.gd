@@ -14,6 +14,7 @@ extends RefCounted
 #   fish            [aggressive share, weights for pumpkinseed, shiner, perch]
 #   size, depth     ranges for lakes that may be reshaped
 #   island          chance of an island
+#   (bank plants are in BANKS below)
 const TYPES := {
 	"clear": {"name": "Clear lake", "shallow": Color(0.16, 0.34, 0.4), "deep": Color(0.01, 0.06, 0.13), "murk": 0.18,
 		"shores": [Blocks.GRAVEL, Blocks.SAND, Blocks.STONE], "plants": [0.4, [1.0, 1.0, 0.3]], "lilies": 0.4,
@@ -40,6 +41,38 @@ const TYPES := {
 		"shores": [Blocks.GRAVEL, Blocks.SNOW], "plants": [0.2, [1.0, 1.0, 0.2]], "lilies": 0.0,
 		"bed": [2.5, 1.5, 0.2, 0.1, 0.4, 0.6], "fish": [0.3, [0.3, 1.0, 2.0]], "size": [35.0, 58.0], "depth": [13.0, 17.0], "island": 0.15},
 }
+
+# What grows on each kind of lake's bank (content.gd region_shore): [how thick (0 to 1), how far out from the shore
+# (times the lake's radius, from the water's edge at about 0.8), and the mix by flora kind (flora.gd NAMES)].
+# Cattails (6) only grow right at the water's edge; up the bank the rest of the mix grows. Bushes (27 hedge, 20 berry)
+# are kept rare, so the shore stays open. Each lake also gets its own look on top (bank_look): bare, lush or in between,
+# with open stretches round it.
+const BANKS := {
+	"clear": [0.55, 1.2, {6: 3.0, 18: 2.0, 0: 2.0, 3: 1.5, 2: 1.0, 27: 0.5, 20: 0.4}],
+	"bog": [0.85, 1.25, {6: 5.0, 10: 2.5, 18: 2.0, 20: 0.5, 27: 0.3}],
+	"green": [0.85, 1.2, {6: 3.0, 19: 2.0, 0: 2.0, 3: 2.0, 22: 1.5, 27: 0.4, 20: 0.4}],
+	"reed": [1.0, 1.15, {6: 7.0, 18: 1.5, 1: 0.6, 27: 0.3}],
+	"oasis": [0.5, 1.15, {6: 1.5, 29: 2.0, 9: 1.0, 20: 0.4}],
+	"waterhole": [0.3, 1.15, {21: 2.0, 6: 0.8}],
+	"tarn": [0.35, 1.15, {11: 2.0, 10: 2.0, 18: 1.0, 26: 0.5}],
+	"icy": [0.25, 1.15, {26: 3.0, 11: 1.0, 10: 1.0}],
+}
+
+static func bank_of(p: Dictionary) -> Array:
+	return BANKS.get(str(p.get("type", "clear")), BANKS["clear"])
+
+## One lake's own look, the same every time it loads (from where it is): [how thick, against its kind's
+## (0.15 bare, up to 1.5 lush), how many open stretches round it, where they start].
+static func bank_look(p: Dictionary) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([roundi(float(p.get("x", 0.0))), roundi(float(p.get("z", 0.0))), 9173])
+	var roll := rng.randf()
+	var thick := rng.randf_range(0.6, 1.1)
+	if roll < 0.2:
+		thick = 0.15    # a bare shore: a few plants here and there
+	elif roll < 0.4:
+		thick = 1.5     # a lush one
+	return [thick, rng.randi_range(2, 4), rng.randf() * TAU]
 
 # Which kinds suit each biome: forest, desert, highlands, tundra, swamp, savanna, plains.
 const BY_BIOME := [

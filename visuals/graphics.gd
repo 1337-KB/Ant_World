@@ -141,6 +141,8 @@ func apply() -> void:
 	sun.directional_shadow_split_3 = 0.5
 	sun.directional_shadow_blend_splits = q > 1   # blending the shadow slices costs extra on every pixel, so only High
 	sun.directional_shadow_fade_start = 0.85
+	# How far shadows reach. Every slice is the whole wood drawn once more, so the lower levels keep them nearer.
+	sun.directional_shadow_max_distance = [90.0, 120.0, 150.0][q]
 	sun.light_angular_distance = 0.0 if q < 2 else 0.5   # the sun is a disc, not a point, so shadow edges soften with distance
 
 	var moon := m.atmos.moon
@@ -150,6 +152,7 @@ func apply() -> void:
 	moon.directional_shadow_split_3 = 0.5
 	moon.directional_shadow_blend_splits = q > 1
 	moon.directional_shadow_fade_start = 0.85
+	moon.directional_shadow_max_distance = [80.0, 100.0, 120.0][q]
 	moon.light_angular_distance = 0.0 if q == 0 else 0.7
 
 	# Your headlamp's shadows redraw the scene several extra times a frame, so only the top level has them.
@@ -197,6 +200,19 @@ func apply() -> void:
 
 	if motes != null:
 		motes.visible = q >= 1
+
+	# Tree leaves, by far the most work for the graphics card in a wood (trees.gd): where the full set of leaf cards
+	# gives way to the lite set, and how far leaves cast shadows. Trees placed from now on use these.
+	Trees.leaf_lod = [45.0, 60.0, Trees.LEAF_LOD][q]
+	# Ground casting shadows only near you (streaming.gd ground_shadow_cols).
+	if m.stream != null:
+		m.stream.ground_shadow_cols = [3.5, 6.0, 99.0][q]
+		m.stream.update_ground_shadows()
+	# The light-catching mist (atmosphere.gd volumetric_ok): off on Low, a coarser grid on Medium.
+	RenderingServer.environment_set_volumetric_fog_volume_size([64, 48, 64][q], [64, 48, 64][q])
+	# How soon the simpler versions of a mesh take over (in pixels of error allowed): the tree wood above all.
+	vp.mesh_lod_threshold = [4.0, 2.0, 1.0][q]
+	Trees.shade_end = [55.0, 80.0, 0.0][q]
 
 # Dust and pollen drifting in the air around you. They ride along with the camera.
 func make_motes() -> void:

@@ -37,6 +37,8 @@ var lake_sites_made := {}   # regions whose lake-bed shells already have sites
 # glowing mushroom patches (which also drop Glow) and crystal clusters (more of them the deeper you go).
 const RELIC_CHANCE := 0.002   # chance a region holds a relic (never in the forest)
 var relics_taken := {}        # region key -> true once its relic was collected, so it never comes back
+var guardians_beaten := {}    # region key -> true once the boss guarding its relic was beaten (it never comes back)
+var guarded_relics := {}      # region key -> the relic Pickup still sealed by its guardian, while it is loaded
 
 var cave_decor: Array = []   # mushroom patches stuck to cave surfaces, so they can drop away when the ground is dug
 
@@ -147,12 +149,20 @@ func basis_from_up(n: Vector3) -> Basis:
 	var z := x.cross(n).normalized()
 	return Basis(x, n, z)
 
+const CAVE_SEE := 45.0
 func add_glow_shrooms(pos: Vector3, nrm: Vector3, surf_basis: Basis, rng: RandomNumberGenerator) -> void:
 	var node := Node3D.new()
 	m.stream.region_node(m.stream.region_key(pos.x, pos.z)).add_child(node)
 	node.global_transform = Transform3D(surf_basis, pos + nrm * 0.03)
 	cave_decor.append(node)
 	GlowShrooms.cluster(node, surf_basis.inverse() * Vector3.UP, rng)   # a clump of glowing mushrooms: see glow_shrooms.gd
+	# Two dozen caps and stems as a couple of meshes (mesh_merge.gd), and not drawn past CAVE_SEE: they are in caves,
+	# out of sight behind the rock from farther than that (the graphics card would draw them anyway).
+	MeshMerge.flatten(node)
+	for ch in node.get_children():
+		if ch is GeometryInstance3D:
+			(ch as GeometryInstance3D).visibility_range_end = CAVE_SEE
+			(ch as GeometryInstance3D).visibility_range_end_margin = 5.0
 	if rng.randf() < 0.5:
 		var light := OmniLight3D.new()
 		light.light_color = GlowShrooms.LIGHT
@@ -190,6 +200,12 @@ func add_obstacle(o: Dictionary) -> void:
 	if not m.stream.obstacles_by_region.has(key):
 		m.stream.obstacles_by_region[key] = []
 	m.stream.obstacles_by_region[key].append(o)
+	# Run ahead fast and the land can be built round you: a tree can grow up right where you stand. If this one has,
+	# the ant is moved out to the nearest clear spot (main.gd free_ant), once its collision is in place.
+	if not m.loading and is_instance_valid(m.ant):
+		var a := m.ant.global_position
+		if Vector2(a.x - pos.x, a.z - pos.z).length() < float(o["radius"]) + 0.4 and a.y < pos.y + 6.0 and a.y > pos.y - 1.5:
+			m.free_ant()
 
 # The trees and boulders in this region and the eight around it.
 func obstacles_near(x: float, z: float) -> Array:
@@ -206,6 +222,11 @@ func near_obstacle(x: float, z: float, margin: float = 1.5) -> bool:
 	if terrain.near_mound(x, z, margin) or terrain.cabin_near(x, z, margin) or terrain.farm_near(x, z, margin):
 		return true
 	var key := m.stream.region_key(x, z)
+	for sx in range(-1, 2):   # a relic's shrine (shrine_at) keeps its ground clear
+		for sz in range(-1, 2):
+			var sh = shrine_at(key + Vector2i(sx, sz))
+			if sh != null and Vector2(x - sh.x, z - sh.y).length() < sh.z + margin:
+				return true
 	var candidate := terrain.antlion_candidate(key)
 	if candidate != Vector2.INF and candidate.distance_to(Vector2(x, z)) < Terrain.ANTLION_RADIUS + margin and terrain.antlion_site(key) != Vector2.INF:
 		return true
@@ -265,7 +286,7 @@ func add_plant(x: float, z: float, rng: RandomNumberGenerator, biome: int, bark:
 		return   # this patch is a different kind of woodland: birch, maple, cypress, baobab... (woodlands.gd)
 	match biome:
 		Main.SWAMP:
-			add_willow(x, z, rng)
+			Woodlands.swamp_tree(self, x, z, rng, "cypress")   # bald cypress, willows on the banks (woodlands.gd)
 		Main.SAVANNA:
 			add_acacia(x, z, rng)
 		Main.DESERT:
@@ -941,6 +962,7 @@ func wake_pickups(point: Vector3, radius: float) -> void:
 	for p in Registry.of("pickups"):
 		if (p as Pickup).global_position.distance_to(point) < radius + 2.0:
 			(p as Pickup).freeze = false
+			(p as Pickup).set_physics_process(true)
 	# Dew drops, crumbs and aphids whose ground was dug away drop down onto the ground below (or are gone if
 	# there is none close), instead of hanging in the air.
 	for f in Registry.of("finds"):
@@ -965,10 +987,14 @@ func wake_pickups(point: Vector3, radius: float) -> void:
 # Rare glowing relics lie in the far biomes. Each one marks a tall beam of light. Collect them to break
 # the ward on the Great Mound's queen.
 
-# Where a region's relic is, or null when it has none. The same answer every time.
+# Where a region's relic is, or null when it has none (or it was taken). The same answer every time.
 func relic_site(key: Vector2i) -> Variant:
 	if relics_taken.has(key):
 		return null
+	return relic_spot(key)
+
+# Where a region's relic lies (or lay: its shrine stays after it is taken), or null when it has none.
+func relic_spot(key: Vector2i) -> Variant:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(key) ^ 77041
 	if rng.randf() > RELIC_CHANCE:
@@ -981,22 +1007,87 @@ func relic_site(key: Vector2i) -> Variant:
 		return null
 	if terrain.near_pool(x, z, 1.8) or terrain.near_mound(x, z, 12.0):
 		return null
+	if rb == Main.HIGHLANDS and terrain.arena_at(key) == Vector3.INF:
+		return null   # a stone circle needs its flat fighting ground round it (terrain.gd arena_at)
 	return Vector2(x, z)
+
+# Relics are not left lying in the open: each stands in a shrine of its own, by biome.
+#   highlands   a ring of standing stones, the relic on the altar stone in the middle (stone_circle.gd)
+func shrine_radius(biome: int) -> float:
+	match biome:
+		Main.HIGHLANDS: return StoneCircle.RADIUS
+	return 0.0
+
+# The shrine round a region's relic spot, as Vector3(x, z, radius), or null. Cached: near_obstacle asks often.
+var shrine_cache := {}
+func shrine_at(key: Vector2i) -> Variant:
+	if shrine_cache.has(key):
+		return shrine_cache[key]
+	var out = null
+	var spot = relic_spot(key)
+	if spot != null:
+		var r := shrine_radius(terrain.biome_at(spot.x, spot.y))
+		if r > 0.0:
+			out = Vector3(spot.x, spot.y, r)
+	shrine_cache[key] = out
+	return out
 
 func region_relic(job: Dictionary) -> void:
 	var key: Vector2i = job["key"]
-	var site = relic_site(key)
-	if site == null:
+	var spot = relic_spot(key)
+	if spot == null:
 		return
+	var rest := Vector3(spot.x, terrain.ground_height(spot.x, spot.y), spot.y)
+	var guard := Vector3.INF
+	var guardian := ""
+	if shrine_at(key) != null:
+		var srng := RandomNumberGenerator.new()
+		srng.seed = hash(Vector3i(key.x, key.y, 5113))   # its own dice: the same shrine every time
+		match terrain.biome_at(spot.x, spot.y):
+			Main.HIGHLANDS:
+				var built := StoneCircle.build(self, m.stream.region_node(key), spot, srng)
+				rest = built["rest"]
+				guard = built["guard"]
+				guardian = "beetle"
+	if relics_taken.has(key):
+		return   # the shrine stands empty
+	var site: Vector2 = spot
 	var p := Pickup.new()
 	p.kind = "relic"
 	p.amount = 1
-	var pos := Vector3(site.x, terrain.ground_height(site.x, site.y) + 0.3, site.y)
+	var pos := Vector3(site.x, rest.y + 0.3, site.y)
 	p.home = pos
 	p.freeze = true
 	p.depleted.connect(func(): relics_taken[key] = true)
 	m.stream.region_node(key).add_child(p)
 	p.global_position = pos
+	if guardian != "" and not guardians_beaten.has(key):
+		p.sealed = "The Keeper of the Stones guards this relic. Beat it first."
+		guarded_relics[key] = p
+		spawn_guardian(key, guardian, guard)
+
+# The boss that guards a relic's shrine. Beat it and the relic is yours (and it never comes back).
+func spawn_guardian(key: Vector2i, kind: String, at: Vector3) -> void:
+	var c: Creature = null
+	match kind:
+		"beetle":
+			c = m.pop.spawn_beetle(at, false)
+			(c as Beetle).become_keeper()   # black, scaled, horned, red-eyed (keeper_design.gd)
+			c.make_boss("Keeper of the Stones", 2.6, 6.0, 1.8)
+			c.boss_loot = 50
+	if c == null:
+		return
+	c.set_active(true)
+	c.died.connect(func(_c: Creature) -> void: guardian_beaten(key))
+
+func guardian_beaten(key: Vector2i) -> void:
+	guardians_beaten[key] = true
+	var p = guarded_relics.get(key)
+	guarded_relics.erase(key)
+	if p != null and is_instance_valid(p):
+		(p as Pickup).sealed = ""
+		Effects.shockwave(m, (p as Pickup).global_position, 4.0, Color(0.85, 0.75, 1.0))   # the seal breaks
+	m.show_message("The Keeper of the Stones has fallen. The relic on the altar is yours to take.")
 
 # The closest relic to a spot, as {pos, dist}, or an empty dictionary if none lies within about 800 units.
 func nearest_relic(from: Vector2) -> Dictionary:
@@ -1041,8 +1132,16 @@ func region_step(budget_ms: float) -> void:
 			continue
 		var item: Array = items.pop_front()
 		var t_item := m.perf.mark()
+		var before_node: Node3D = m.stream.region_nodes.get(region_job["key"])
+		var before := before_node.get_child_count() if before_node != null else 0
 		run_region_item(region_job, item)
 		var shown_node: Node3D = m.stream.region_nodes.get(region_job["key"])
+		if shown_node != null:
+			# What this step put up says which step made it (the F3 panel's "drawn near you", perf_monitor.gd).
+			for k in range(before if shown_node == before_node else 0, shown_node.get_child_count()):
+				var made := shown_node.get_child(k)
+				if not made.has_meta("made_by"):
+					made.set_meta("made_by", str(item[0]))
 		if shown_node != null and shown_node.visible:
 			m.stream.fade_in_new(shown_node)   # what this step put up fades in, rather than popping (streaming.gd)
 		var spawns: Array = region_job.get("spawns", [])
@@ -1101,6 +1200,8 @@ func new_region_job(key: Vector2i) -> Dictionary:
 	items.append(["swamp_trees"])
 	items.append(["sundews"])
 	items.append(["tundra"])
+	items.append(["sunflowers"])   # last, on its own dice: nothing placed before it moves
+	items.append(["swamp_vines"])  # after every tree is in place (swamp_vines.gd: its own dice per bridge)
 	return {"key": key, "rng": rng, "items": items, "grass": {}, "meadow": {}, "pebbles": {}, "flora": {}}
 
 func run_region_item(job: Dictionary, item: Array) -> void:
@@ -1175,6 +1276,10 @@ func run_region_item(job: Dictionary, item: Array) -> void:
 			region_sundews(job)
 		"tundra":
 			region_tundra(job)
+		"swamp_vines":
+			SwampVines.region(self, job["key"])
+		"sunflowers":
+			region_sunflowers(job)
 		"desert":
 			DesertLandmarks.region(self, job)   # a bleached skull or a rusty tin can: see desert_landmarks.gd
 		"savanna":
@@ -1369,8 +1474,70 @@ func region_thicket(job: Dictionary) -> void:
 			continue
 		add_plant(x, z, rng, biome, get_bark())
 
-# Swamps are thick with trees: cypress, mangrove and willow standing close together, many of them right in
-# the water, under a heavy, gloomy canopy. Extra trees on their own dice, after everything else in the
+# Plains: now and then a stand of sunflowers (sunflower_maker.gd), 3 to 8 together, standing over the grass and all
+# facing east. On its own dice, after everything else in the square.
+const SUNFLOWER_CHANCE := 0.09   # of a plains square having a stand (about one stand every 100 units)
+const SUNFLOWER_SPREAD := 6.0    # how far a stand reaches from its middle
+const SUNFLOWER_GAP := 2.2       # between two stems
+
+func region_sunflowers(job: Dictionary) -> void:
+	var key: Vector2i = job["key"]
+	var rect := m.stream.region_rect(key)
+	var mid := rect.get_center()
+	if terrain.biome_at(mid.x, mid.y) != Main.PLAINS:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector3i(key.x, key.y, 7151))
+	if rng.randf() > SUNFLOWER_CHANCE:
+		return
+	var centre := rect.position + Vector2(rng.randf_range(7.0, Main.REGION_SIZE - 7.0), rng.randf_range(7.0, Main.REGION_SIZE - 7.0))
+	var placed: Array[Vector2] = []
+	for t in rng.randi_range(3, 8) * 3:
+		if placed.size() >= 8:
+			break
+		var a := rng.randf() * TAU
+		var p := centre + Vector2(cos(a), sin(a)) * sqrt(rng.randf()) * SUNFLOWER_SPREAD
+		if not rect.grow(-1.0).has_point(p) or terrain.biome_at(p.x, p.y) != Main.PLAINS:
+			continue
+		if not inland(p.x, p.y) or terrain.near_pool(p.x, p.y, 2.0) or near_obstacle(p.x, p.y, 2.0) or m.ant_colonies.blocks(p.x, p.y):
+			continue
+		if terrain.streams != null and terrain.streams.near(p.x, p.y, 5.0):
+			continue
+		if placed.any(func(q: Vector2) -> bool: return q.distance_to(p) < SUNFLOWER_GAP):
+			continue
+		placed.append(p)
+		add_sunflower(p.x, p.y, rng)
+
+func add_sunflower(x: float, z: float, rng: RandomNumberGenerator) -> void:
+	var v := SunflowerMaker.pick(rng)
+	var body := new_plant_body(x, z, true, 1.5)
+	body.position.y += 0.9   # (plant bodies sit a unit down; the stem stands on the ground)
+	body.rotation.y = rng.randf_range(-0.3, 0.3)   # all roughly facing east, like real sunflowers
+	var mi := MeshInstance3D.new()
+	mi.mesh = v["mesh"]
+	mi.material_override = SunflowerMaker.material()
+	fade_far(mi)
+	body.add_child(mi)
+	# Solid in simple shapes, not the whole mesh (cheap for physics): the stem to climb, and the head to stand on.
+	var top: Vector3 = v["top"]
+	var stem := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = maxf(float(v["stem_r"]), 0.18)
+	cyl.height = top.y
+	stem.shape = cyl
+	stem.position = Vector3(top.x * 0.4, top.y * 0.5, 0.0)
+	body.add_child(stem)
+	var head := CollisionShape3D.new()
+	var disc := CylinderShape3D.new()
+	disc.radius = float(v["head_r"]) * 0.75
+	disc.height = 0.25
+	head.shape = disc
+	head.transform = Transform3D(Basis(Quaternion(Vector3.UP, v["face"])), v["head"])
+	body.add_child(head)
+	add_obstacle({"pos": Vector3(x, terrain.ground_height(x, z), z), "radius": 0.8})
+
+# Swamps are thick with trees: bald cypress (or mangrove) standing close together, willows along the banks, under a
+# heavy, gloomy canopy. Extra trees on their own dice, after everything else in the
 # square, so nothing outside the swamp moves.
 const SWAMP_EXTRA_TREES := 5.0   # on top of the usual sites: about twice as thick as the forest
 
@@ -1743,8 +1910,12 @@ shader_type spatial;
 uniform float fade_start = 60.0;
 uniform float fade_end = 90.0;
 varying vec3 wnrm;
+varying float low;   // 0 at the bottom of the stone, 1 at its top (the mesh is a ball of radius 0.5)
+varying vec3 wp;
 void vertex() {
 	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	low = clamp(VERTEX.y + 0.5, 0.0, 1.0);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 void fragment() {
 	float vis = 1.0 - smoothstep(fade_start, fade_end, length(VERTEX));
@@ -1752,9 +1923,14 @@ void fragment() {
 	if (vis < dither) {
 		discard;
 	}
-	float snow = COLOR.a * smoothstep(0.2, 0.5, wnrm.y);
-	ALBEDO = mix(COLOR.rgb, vec3(0.9, 0.94, 1.0), snow);
+	// Snow lies only on the top, in an uneven cap, so the stone shows round the sides; and the stone is darker where
+	// it sits in the ground, so it rests in it instead of floating on top.
+	float edge = 0.62 + 0.12 * sin(wp.x * 9.0 + wp.z * 7.0) * sin(wp.z * 11.0 - wp.x * 5.0);
+	float snow = COLOR.a * smoothstep(edge - 0.08, edge + 0.08, wnrm.y);
+	ALBEDO = mix(COLOR.rgb, vec3(0.86, 0.9, 0.97), snow);
 	ROUGHNESS = mix(1.0, 0.65, snow);
+	AO = mix(0.35, 1.0, smoothstep(0.1, 0.55, low));
+	AO_LIGHT_AFFECT = 0.6;
 }
 """
 
@@ -2059,7 +2235,9 @@ func add_flora_instance(buckets: Dictionary, species: int, x: float, z: float, r
 	buckets[key][species]["xf"].append(Transform3D(bs, base))
 	buckets[key][species]["pos"].append(base)
 
-# Lake banks: cattails at the water's edge, then bushes, ferns and flowers up the bank.
+# Lake banks: a narrow band round the water, made of what suits the kind of lake (lake_types.gd BANKS): cattails at
+# the water's edge, then ferns, flowers or moss up the bank, and only the odd bush. Each lake has its own look
+# (LakeTypes.bank_look): some bare, some lush, with open stretches of shore between the plants.
 func region_shore(job: Dictionary, tries: int) -> void:
 	var rng: RandomNumberGenerator = job["rng"]
 	var buckets: Dictionary = job["flora"]
@@ -2074,26 +2252,36 @@ func region_shore(job: Dictionary, tries: int) -> void:
 		var sp := region_spot(job, 0.0)
 		for p in lakes:
 			var r: float = p["radius"]
+			var bank := LakeTypes.bank_of(p)
 			var d := terrain.pool_dist(p, sp.x, sp.y)
-			if d < r * 0.78 or d > r * 1.7:
+			if d < r * 0.78 or d > r * float(bank[1]):
 				continue
 			var gh := terrain.ground_height(sp.x, sp.y)
 			var level: float = p["level0"]
 			if gh < level - 0.2:
 				continue   # underwater
-			var species := 6   # cattail
-			if gh > level + 0.8:
-				var roll := rng.randf()
-				if roll < 0.45:
-					species = 27   # hedge bush
-				elif roll < 0.65:
-					species = 20   # berry bush
-				elif roll < 0.8:
-					species = 18   # fern
-				elif roll < 0.9:
-					species = 0    # daisy
-				else:
-					species = 3    # buttercup
+			# How thick the bank is here: the kind's, this lake's own, and its open stretches (a few gaps round it).
+			var look := LakeTypes.bank_look(p)
+			var ang := atan2(sp.y - float(p["z"]), sp.x - float(p["x"]))
+			var patch := 0.5 + 0.5 * sin(ang * float(look[1]) + float(look[2]))
+			if rng.randf() > float(bank[0]) * float(look[0]) * lerpf(0.15, 1.3, patch):
+				continue
+			var mix: Dictionary = (bank[2] as Dictionary).duplicate()
+			var edge := gh <= level + 0.8
+			if not edge:
+				mix.erase(6)   # cattails stand in the wet edge only
+			elif mix.has(6):
+				mix[6] = float(mix[6]) * 3.0   # and are most of what grows there
+			var species := 6
+			var total := 0.0
+			for k in mix:
+				total += float(mix[k])
+			var roll := rng.randf() * total
+			for k in mix:
+				roll -= float(mix[k])
+				if roll <= 0.0:
+					species = int(k)
+					break
 			var n := 3 if species == 6 else rng.randi_range(1, 3)
 			for i in n:
 				add_flora_instance(buckets, species, sp.x + rng.randf_range(-1.6, 1.6), sp.y + rng.randf_range(-1.6, 1.6), rng)

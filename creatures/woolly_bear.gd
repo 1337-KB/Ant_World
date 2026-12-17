@@ -18,6 +18,12 @@ var feet: Array = []
 var curl_t := 0.0
 var curl := 0.0
 var crawl_phase := 0.0
+# Turning: the head turns first and the rest of the body follows along the path it took, so the body curves.
+# tail_yaw is the way the tail end faces; it catches up with the head as the caterpillar creeps on.
+const MAX_BEND := 1.7          # radians between head and tail at most (a bit under a right angle)
+var tail_yaw := INF
+var bend := 0.0
+var idle_t := 0.0
 
 func _ready() -> void:
 	max_health = 45.0
@@ -88,6 +94,7 @@ func build_model() -> void:
 			var z := lerpf(-LENGTH * 0.5, LENGTH * 0.5, float(i) / float(SEGMENTS - 1))
 			leg.position = Vector3(side * RADIUS * 0.45, 0.13, z)
 			leg.set_meta("z", z)
+			leg.set_meta("x", leg.position.x)
 			body_root.add_child(leg)
 			feet.append(leg)
 
@@ -117,18 +124,43 @@ func animate(delta: float) -> void:
 	if moving:
 		crawl_phase += delta * 5.0
 	var c := curl * curl * (3.0 - 2.0 * curl)
+	# The bend: how far the head has turned from where the tail still points. The tail catches up faster the
+	# faster it creeps (it follows the head's path); standing still it settles slowly and sways now and then,
+	# the head swinging about as it feels for leaves.
+	var f := -global_transform.basis.z
+	var yaw := atan2(-f.x, -f.z)
+	if tail_yaw == INF:
+		tail_yaw = yaw
+	var lag := wrapf(yaw - tail_yaw, -PI, PI)
+	tail_yaw = wrapf(tail_yaw + lag * minf(1.0, (cur_speed / LENGTH * 1.6 + 0.35) * delta), -PI, PI)
+	lag = wrapf(yaw - tail_yaw, -PI, PI)
+	idle_t += delta
+	var sway := 0.0 if moving else 0.35 * sin(idle_t * 0.6 + float(get_instance_id() % 97)) * sin(idle_t * 0.23)
+	bend = clampf(-lag + sway, -MAX_BEND, MAX_BEND) * (1.0 - c)
 	for mi in coat:
 		var mat: ShaderMaterial = mi.material_override
 		mat.set_shader_parameter("crawl", 0.12 if moving and c < 0.05 else 0.0)
 		mat.set_shader_parameter("crawl_phase", crawl_phase)
 		mat.set_shader_parameter("curl", c)
+		mat.set_shader_parameter("bend", bend)
 	# Rolled up, it lies on its side as a bristly ring.
 	body_root.rotation = Vector3(0, 0, c * PI * 0.5)
 	body_root.position = Vector3(-c * RADIUS * 0.2, c * RADIUS * 0.9, 0)
-	for f in feet:
-		(f as Node3D).visible = c < 0.15
-	# The prolegs lift as the hump passes over them.
-	for f in feet:
-		if f.has_meta("z"):
-			var w := sin(float(f.get_meta("z")) * 1.6 + crawl_phase)
-			(f as Node3D).position.y = 0.13 + (0.1 * maxf(w, 0.0) if moving else 0.0)
+	for leg in feet:
+		(leg as Node3D).visible = c < 0.15
+	# The prolegs lift as the hump passes over them, and follow the body's curve (as fur.gd bends the coat).
+	for leg in feet:
+		if leg.has_meta("z"):
+			var z: float = leg.get_meta("z")
+			var w := sin(z * 1.6 + crawl_phase)
+			var at := bent(Vector3(float(leg.get_meta("x", 0.0)), 0.0, z))
+			(leg as Node3D).position = Vector3(at.x, 0.13 + (0.1 * maxf(w, 0.0) if moving else 0.0), at.z)
+
+# Where a point of the straight body ends up with the body bent (the same arc as the coat's shader, fur.gd).
+func bent(p: Vector3) -> Vector3:
+	if absf(bend) < 0.001:
+		return p
+	var kap := bend / LENGTH
+	var zh := -LENGTH * 0.5
+	var ph := kap * (p.z - zh)
+	return Vector3((1.0 - cos(ph)) / kap + p.x * cos(ph), p.y, zh + sin(ph) / kap - p.x * sin(ph))

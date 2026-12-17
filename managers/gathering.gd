@@ -142,6 +142,9 @@ func try_pick() -> bool:
 	var ant := m.ant
 	if target is Pickup:
 		var p := target as Pickup
+		if p.sealed != "":
+			m.show_message(p.sealed)
+			return true
 		var cap := int(ant.carry_cap(p.kind))
 		if cap <= 0:
 			# A soldier carries no food, but eats sugar on the spot when hurt.

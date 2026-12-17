@@ -20,6 +20,7 @@ func _init() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	# A loose tangle of silk with strands streaming out behind (web_look.gd), turned to face where it flies.
 	look = WebLook.instance(WebLook.bolus_mesh())
 	add_child(look)

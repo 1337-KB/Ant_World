@@ -463,7 +463,7 @@ static func solve(leg: Dictionary, foot: Vector3) -> void:
 # Moves every leg one frame through its step cycle and solves it.
 #   phase    the gait clock in cycles (each leg adds its own "phase" offset)
 #   drive    0 (standing) to 1 (walking); stride and lift scale with it
-static func gait(legs: Array, phase: float, drive: float, duty: float, stride: float, lift: float, delta: float) -> void:
+static func gait(legs: Array, phase: float, drive: float, duty: float, stride: float, lift: float, delta: float, node: Node3D = null) -> void:
 	for leg: Dictionary in legs:
 		var rest: Vector3 = leg["rest"]
 		var target := rest
@@ -478,6 +478,9 @@ static func gait(legs: Array, phase: float, drive: float, duty: float, stride: f
 				dz = lerpf(0.5, -0.5, smoothstep(0.0, 1.0, s))
 				up = sin(PI * s)
 			target = rest + Vector3(0, up * lift * clampf(drive, 0.4, 1.0), dz * stride * clampf(drive, 0.0, 1.0))
+		if node != null:
+			var reach := float(leg["l1"]) + float(leg["l2"])
+			target = FootGround.onto(node, target, rest.y, reach * 0.65, reach * 0.55)   # onto the real ground (foot_ground.gd)
 		var cur: Vector3 = leg["foot"]
 		cur = cur.lerp(target, clampf(delta * 28.0, 0.0, 1.0)) if delta > 0.0 else target
 		leg["foot"] = cur

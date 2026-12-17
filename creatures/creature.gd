@@ -11,6 +11,7 @@ signal died(creature: Creature)
 # main). Collision rays alone cannot tell "inside the rock" from "in a cave", which let creatures walk
 # into the ground of a termite mound and sink through it.
 static var earth_at: Callable
+static var dig_at: Callable   # (point, radius): digs a real hole, set by main.gd
 const IN_EARTH := 0.25     # this far in, its body is clearly inside the earth, not brushing a bumpy floor
 
 # How deep the middle of its body would be at p.
@@ -190,6 +191,7 @@ func hit_center() -> Vector3:
 func _ready() -> void:
 	Registry.add(self, "creatures", 8.0 * size)
 	health = max_health
+	Smoothing.begin(self)   # drawn smoothly between physics steps, from where it is placed (smoothing.gd)
 
 func _notification(what: int) -> void:
 	Registry.track_transform(self, "creatures", what)
@@ -208,7 +210,16 @@ func resize(to: float) -> void:
 
 ## Out or hidden. With `smooth` (the day turning, atmosphere.gd) it does not just vanish: going
 ## in, it walks home to its den and sinks into it; coming out, it climbs out of the den.
+# Sent away during a boss fight (population.gd hold_arena): kept in shelter whatever the time of day, until the fight is
+# over; held_wants is whether it should be out when it is let go.
+var held_for_boss := false
+var held_wants := true
+
 func set_active(value: bool, smooth: bool = false) -> void:
+	if held_for_boss:
+		held_wants = value
+		if value:
+			return
 	if not smooth or not is_inside_tree() or is_boss or ridden:
 		shelter = 0
 		active = value
@@ -425,6 +436,9 @@ func react_to_hit(amount: float) -> void:
 		k *= 0.3
 	flinch = maxf(flinch, k)
 	flinch_side = 1.0 if randf() < 0.5 else -1.0
+	var gp = get("pose")
+	if gp is GroundPose:
+		(gp as GroundPose).recoil(self, away, k / sqrt(maxf(size, 1.0)))   # the body jerks away from the blow
 	knock += away * KNOCK * k / maxf(size, 1.0)
 	if is_boss:
 		return

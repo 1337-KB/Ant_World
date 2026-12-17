@@ -19,20 +19,24 @@ func _ready() -> void:
 	hit_radius = 1.0
 	hit_offset = Vector3(0, 0.25, 0)
 	super()
+	build_body(self)
+
+# Its body, built onto root (itself, or the journal's sketch).
+func build_body(root: Node3D) -> void:
 	var shell := BugParts.chitin(Color(0.39, 0.27, 0.13), 0.75, 0.05)
 	var jaw_mat := BugParts.chitin(Color(0.15, 0.09, 0.04), 0.4, 0.2)
 	var markings := BugParts.chitin(Color(0.24, 0.16, 0.08), 0.8, 0.0)
 	var eye := BugParts.eye(Color(0.045, 0.025, 0.015))
 	BugParts.begin("antlion")
-	BugParts.add(self, BugParts.ellipsoid(0.72, 0.3, 0.58, Color.WHITE, 24, 18, 2.5), shell, Vector3(0, 0.08, 0))
-	BugParts.add(self, BugParts.ellipsoid(0.5, 0.11, 0.35, Color.WHITE), markings, Vector3(0, 0.3, -0.07))
+	BugParts.add(root, BugParts.ellipsoid(0.72, 0.3, 0.58, Color.WHITE, 24, 18, 2.5), shell, Vector3(0, 0.08, 0))
+	BugParts.add(root, BugParts.ellipsoid(0.5, 0.11, 0.35, Color.WHITE), markings, Vector3(0, 0.3, -0.07))
 	for side in [-1.0, 1.0]:
-		BugParts.add(self, BugParts.ellipsoid(0.07, 0.055, 0.07, Color.WHITE), eye, Vector3(side * 0.57, 0.27, -0.17))
-		var palp := BugParts.add(self, BugParts.limb(0.35, [0.0, 0.04, 1.0, 0.012], Color.WHITE, Color.WHITE, 0, 3), shell)
+		BugParts.add(root, BugParts.ellipsoid(0.07, 0.055, 0.07, Color.WHITE), eye, Vector3(side * 0.57, 0.27, -0.17))
+		var palp := BugParts.add(root, BugParts.limb(0.35, [0.0, 0.04, 1.0, 0.012], Color.WHITE, Color.WHITE, 0, 3), shell)
 		BugParts.place(palp, Vector3(side * 0.27, 0.17, -0.42), Vector3(side * 0.4, 0.13, -0.7))
 		var jaw := Node3D.new()
 		jaw.position = Vector3(side * 0.35, 0.17, -0.35)
-		add_child(jaw)
+		root.add_child(jaw)
 		jaws.append(jaw)
 		var mandible := BugParts.shape(20, 12,
 			func(t: float) -> Vector3: return Vector3(side * (0.32 * sin(PI * t * 0.85) - 0.15 * t), 0.12 * t, -1.1 * t),

@@ -21,6 +21,7 @@ uniform float crawl_phase = 0.0;
 uniform float crawl_k = 2.0;        // humps per unit of length (in radians)
 uniform float curl = 0.0;           // caterpillar: 0 straight, 1 rolled into a ball around its belly
 uniform float body_len = 6.0;
+uniform float bend = 0.0;           // caterpillar: how far the body curves sideways, head to tail (radians; + bends the tail to the right)
 varying vec3 lp;
 
 float hash(vec3 p) {
@@ -36,6 +37,16 @@ void vertex() {
 	if (crawl > 0.0) {
 		float w = sin(v.z * crawl_k + crawl_phase);
 		v.y += crawl * max(w, 0.0) * (v.y + 0.6);   // the back arches up where a hump passes, the feet stay down
+	}
+	if (abs(bend) > 0.001) {
+		// Curved along an arc that starts at the head (which keeps facing ahead) and swings the tail out.
+		float kap = bend / body_len;
+		float zh = -body_len * 0.5;
+		float ph = kap * (v.z - zh);
+		float c = cos(ph);
+		float s = sin(ph);
+		v = vec3((1.0 - c) / kap + v.x * c, v.y, zh + s / kap - v.x * s);
+		n = vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
 	}
 	if (curl > 0.001) {
 		float th = curl * 5.4;                       // up to about 310 degrees: head tucked to tail

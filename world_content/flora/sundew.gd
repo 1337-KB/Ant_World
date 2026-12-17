@@ -17,8 +17,24 @@ static var leaf_mat: StandardMaterial3D
 static var hair_mat: StandardMaterial3D
 static var dew_mat: StandardMaterial3D
 
+# A sundew is two hundred little parts (leaves, hairs, drops), which as separate objects cost the graphics card two
+# hundred draws each. So each of LOOKS shapes is built once, merged into a few meshes (mesh_merge.gd), and every sundew
+# wears one of them, turned its own way.
+const LOOKS := 8
+static var looks := {}
+
 func _ready() -> void:
-	rng.seed = hash(Vector2i(roundi(global_position.x * 10.0), roundi(global_position.z * 10.0)))
+	var spot := hash(Vector2i(roundi(global_position.x * 10.0), roundi(global_position.z * 10.0)))
+	rotation.y = float(absi(spot) % 3600) / 3600.0 * TAU
+	var look := absi(spot) % LOOKS
+	if looks.has(look):
+		MeshMerge.apply(self, looks[look])
+		return
+	rng.seed = 7717 + look * 131
+	build()
+	looks[look] = MeshMerge.flatten(self)
+
+func build() -> void:
 	make_mats()
 	var leaves := rng.randi_range(8, 12)
 	for i in leaves:

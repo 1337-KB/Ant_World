@@ -39,8 +39,7 @@ func _notification(what: int) -> void:
 # Rough fieldstones of mixed sizes, sooted black on the side facing the fire, with moss on the outside;
 # split logs and twigs with ridged bark, stacked in a teepee over two crossed logs, charred toward the
 # fire with cracks that glow and breathe; a bed of pale ash with lumps of coal pulsing orange; flames,
-# small flames on the logs, sparks that crackle up now and then, smoke; scattered charcoal, and a few
-# spare twigs set beside it. All the glowing parts follow `power`, so it dies down to red coals.
+# small flames on the logs, sparks that crackle up now and then, smoke; and scattered charcoal. All the glowing parts follow `power`, so it dies down to red coals.
 
 const WOOD_SHADER := """
 shader_type spatial;
@@ -356,7 +355,7 @@ func build_coals(base: float, rng: RandomNumberGenerator) -> void:
 		mi.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
 		add_child(mi)
 
-# Charcoal bits kicked out round the ring, and a few spare twigs laid beside it.
+# Charcoal bits kicked out round the ring.
 func build_bits(base: float, rng: RandomNumberGenerator) -> void:
 	var char_mat := StandardMaterial3D.new()
 	char_mat.albedo_color = Color(0.05, 0.045, 0.04)
@@ -371,14 +370,6 @@ func build_bits(base: float, rng: RandomNumberGenerator) -> void:
 		mi.material_override = char_mat
 		mi.position = Vector3(cos(a) * d, base + r * 0.4, sin(a) * d)
 		add_child(mi)
-	var side := rng.randf() * TAU
-	for i in 3:
-		var d2 := Vector3(cos(side + 1.4), 0.0, sin(side + 1.4))
-		var at := Vector3(cos(side), 0.0, sin(side)) * 1.75 + Vector3(0, base + 0.05 + float(i) * 0.07, 0) + d2 * rng.randf_range(-0.1, 0.1)
-		var mi2 := MeshInstance3D.new()
-		mi2.mesh = log_mesh(at - d2 * 0.55, at + d2 * 0.55, 0.05, 0.045, 2.0, rng, Color(0.4, 0.31, 0.22))
-		mi2.material_override = wood_mat
-		add_child(mi2)
 
 func update_prompt() -> void:
 	var near := player != null and is_instance_valid(player) and player.global_position.distance_to(global_position) < FEED_RANGE

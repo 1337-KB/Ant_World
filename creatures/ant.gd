@@ -13,13 +13,14 @@ const GRAVITY := 20.0
 const STICK_FORCE := 3.0     # constant push into the surface we're walking on
 const TURN_RATE := 4.0       # how fast "up" swings to a new surface
 const CAMERA_FOLLOW := 5.0   # how quickly the camera catches up (lower = floatier)
+const TELEPORT_JUMP := 4.0    # farther than this between physics steps is a teleport, not movement
 const CAMERA_HEIGHT := 2.4 * BODY_SCALE   # how high the camera sits above the ant
 const CAMERA_DISTANCE := 6.5 * BODY_SCALE # how far behind the ant it sits
 const SENSITIVITY := 0.0015  # mouse look speed
 const MOUSE_SMOOTH := 12.0   # how fast mouse movement is applied (lower = softer)
 const A_D_TURNS := true      # true: A and D steer the ant. false: they strafe sideways.
 const LOCK_BODY_FACE_RATE := 12.0   # how quickly the body swings to face where it is walking while locked on
-const KEY_TURN_SPEED := 1.6  # radians per second when steering with A and D
+const KEY_TURN_SPEED := 3.4  # radians per second when steering with A and D (a real ant pivots quickly)
 const CAPACITY := 50         # max of each resource type
 const PICKUP_RANGE := 1.6    # how close you must be to absorb a pickup
 const SOIL_CAPACITY := 150.0 # how much soil you can carry
@@ -137,6 +138,11 @@ var health := MAX_HEALTH
 var fullness := FULL_MAX       # how fed you are (see Hunger above)
 var starve_clock := 0.0
 var starved := false           # the last death was hunger (for the message when you wake)
+# Dying: when your health runs out you do not vanish at once. The ant staggers, keels over onto its back and curls its
+# legs in (ant_model.gd animate_death) while the camera eases in on it; then you wake (respawn) and the death screen
+# comes up over that last picture. Nothing can hurt you, and you cannot move, while it plays.
+const DEATH_TIME := 1.9
+var dying := -1.0              # seconds into dying, or -1 while alive
 var role := 0                  # 0 = worker, 1 = soldier
 var max_health := MAX_HEALTH
 var rocks := 0                 # soldiers make these from soil and throw them
@@ -175,11 +181,27 @@ signal dashed(forward: bool)
 signal dash_hit_creature(c: Node)
 signal attack_landed(defeated: bool)
 signal damage_from(direction: Vector3)
+signal leech_on(count: int)   # a leech latched on in the swamp's water (main.gd says so)
 var body_mat: StandardMaterial3D
 var thorax_mat: StandardMaterial3D   # the thorax has its own material so it can turn to metal when shell armor is worn
 var sleeve_mat: StandardMaterial3D   # the middle of each leg (femur and tibia), armoured like sleeves
 var soldier_parts: Node3D
 var terrain_speed := 1.0       # set by the biome: cold and mud slow the ant
+# The swamp's water: you swim slowly in it, and leeches latch on while you are in it (up to LEECH_MAX), each draining
+# LEECH_DPS until you eat sugar, which gets them off (update_eating). The vines overhead are the way round it
+# (swamp_vines.gd).
+const SWAMP_SWIM := 0.6
+const LEECH_EVERY := 3.0       # seconds in the water between chances of a leech
+const LEECH_CHANCE := 0.4
+const LEECH_MAX := 3
+const LEECH_DPS := 1.2
+const LEECH_LIFE := 20.0       # a leech left alone drops off, full, after this long
+var leech_age := 0.0
+var in_swamp := false          # set by the biome (atmosphere.gd)
+var leeches := 0
+var leech_roll := LEECH_EVERY
+var leech_tick := 1.0
+var leech_meshes: Array[MeshInstance3D] = []
 var trail_boost := 1.0         # set by your pheromone trail: walking a trail is faster (pheromone.gd)
 # Momentum: speed you build up carries on. Landing from a launch or glide, coming out of a forward
 # dash, sprint-hopping and running downhill all add speed on top of your walk or sprint; it bleeds
@@ -278,9 +300,13 @@ func _ready() -> void:
 
 	build_model()
 
-	# Camera rig: ignores the ant's rotation, and eases toward it each frame.
+	# The ant moves in physics steps (30 a second) and is drawn smoothly between them (main.gd).
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
+	# Camera rig: ignores the ant's rotation, and eases toward it each frame. It is moved every frame itself, so it is
+	# not smoothed again; it follows where the ant is drawn, not where its last physics step left it.
 	rig = Node3D.new()
 	rig.top_level = true
+	rig.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(rig)
 
 	pivot = Node3D.new()
@@ -316,11 +342,13 @@ func build_model() -> void:
 	model.scale = Vector3.ONE * BODY_SCALE
 	add_child(model)   # builds itself in _ready, so its materials exist from here on
 
-	# A small glow of its own, so the ant stays visible in shadow (under a boss, in a tunnel).
+	# A small glow of its own, so the ant stays visible in shadow (under a boss, in a tunnel). Neutral and cool, and
+	# fading fast, so it lights the ant without leaving a warm patch on the ground (it showed on snow at night).
 	var self_light := OmniLight3D.new()
-	self_light.light_color = Color(1.0, 0.85, 0.65)
-	self_light.light_energy = 0.15
-	self_light.omni_range = 3.0
+	self_light.light_color = Color(0.82, 0.87, 1.0)
+	self_light.light_energy = 0.12
+	self_light.omni_range = 2.2
+	self_light.omni_attenuation = 2.0
 	self_light.shadow_enabled = false
 	self_light.position = Vector3(0, 0.9, 0)
 	add_child(self_light)
@@ -402,6 +430,35 @@ func update_xray(_delta: float) -> void:
 	xray_mat.render_priority = 20
 	set_xray(model, xray_mat)
 
+# The antennae reach toward the nearest thing close ahead: a creature, a pickup, a find (dew drop, crumb...).
+const SNIFF_RANGE := 3.5
+var sniff_timer := 0.0
+
+func update_sniff(delta: float) -> void:
+	sniff_timer -= delta
+	if sniff_timer > 0.0 or model == null:
+		return
+	sniff_timer = 0.25
+	var at := global_position
+	var fwd := -global_transform.basis.z
+	var best: Node3D = null
+	var best_d := SNIFF_RANGE
+	var near: Array = Registry.nearby("creatures", at, SNIFF_RANGE)
+	near.append_array(Registry.of("pickups"))
+	near.append_array(Registry.of("finds"))
+	for n in near:
+		var n3 := n as Node3D
+		if n3 == null or not is_instance_valid(n3) or n3 == self or not n3.is_inside_tree() or not n3.visible:
+			continue
+		var off := n3.global_position - at
+		var d := off.length()
+		if d < best_d and d > 0.2 and off.normalized().dot(fwd) > -0.1:
+			best = n3
+			best_d = d
+	model.sniff_on = best != null and not dying
+	if best != null:
+		model.sniff_target = best.global_position + global_transform.basis.y * 0.25
+
 func set_xray(node: Node, mat: Material) -> void:
 	if node is MeshInstance3D:
 		(node as MeshInstance3D).material_overlay = mat
@@ -409,6 +466,7 @@ func set_xray(node: Node, mat: Material) -> void:
 		set_xray(child, mat)
 
 func update_model(delta: float) -> void:
+	update_sniff(delta)
 	update_follow_through(delta)
 	update_crouch(delta)
 	sway_body()
@@ -586,28 +644,51 @@ func _process(delta: float) -> void:
 	if A_D_TURNS and not lock_engaged and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not controls_locked:
 		if Settings.held(KEY_A): turn_target += 1.0
 		if Settings.held(KEY_D): turn_target -= 1.0
-	key_turn = lerpf(key_turn, turn_target * KEY_TURN_SPEED, minf(1.0, 6.0 * delta))
+	key_turn = lerpf(key_turn, turn_target * KEY_TURN_SPEED, minf(1.0, 12.0 * delta))
 	# A and D turn the whole ant, and the camera swings round with it.
 	basis = basis.rotated(basis.y, key_turn * delta).orthonormalized()
 
-	# Camera position follows the ant exactly, but orientation eases toward the ant's.
-	rig.global_position = global_position
+	# Camera position follows the ant exactly (where it is drawn), but orientation eases toward the ant's.
+	var drawn := get_global_transform_interpolated().origin
+	if drawn.distance_to(global_position) > TELEPORT_JUMP:
+		reset_physics_interpolation()   # a respawn or a teleport: be there at once, not slide there
+		drawn = global_position
+	rig.global_position = drawn
 	var target := global_transform.basis.orthonormalized()
 	if cam_yaw != 0.0:
 		target = target.rotated(target.y, cam_yaw).orthonormalized()   # locked on: the camera looks at the enemy while the body points elsewhere
 	var current := rig.global_transform.basis.orthonormalized()
 	rig.global_transform.basis = current.slerp(target, minf(1.0, CAMERA_FOLLOW * delta)).orthonormalized()
 	keep_camera_in_open(delta)
+	if dying >= 0.0 and model != null:
+		model.animate_death(clampf(dying / DEATH_TIME, 0.0, 1.0), delta)
+		# The camera eases in on the body and tilts down to it.
+		cam_arm.spring_length = lerpf(cam_arm.spring_length, minf(cam_len, CAMERA_DISTANCE * 0.6), minf(1.0, delta * 1.5))
+		pivot.rotation.x = lerpf(pivot.rotation.x, -0.65, minf(1.0, delta * 1.2))
+		return
 	update_model(delta)
 	update_xray(delta)
 
 func _physics_process(delta: float) -> void:
+	# Timed for the F3 screen (perf_monitor.gd): how much of each physics step each kind of creature takes.
+	if not PerfMonitor.timing_physics:
+		physics_step(delta)
+		return
+	var t0 := Time.get_ticks_usec()
+	physics_step(delta)
+	PerfMonitor.add_physics("Ant", Time.get_ticks_usec() - t0)
+
+func physics_step(delta: float) -> void:
+	if dying >= 0.0:
+		dying_step(delta)
+		return
 	var pull := sand_pull
 	sand_pull = Vector3.ZERO
 	detach_timer -= delta
 	eat_cd -= delta
 	dash_cd -= delta
 	update_eating(delta)
+	update_leeches(delta)
 	invuln -= delta
 	var was_webbed := webbed_time > 0.0
 	webbed_time -= delta
@@ -1128,8 +1209,41 @@ func take_damage(amount: float, source: Vector3 = Vector3.INF) -> void:
 		if armor == 0:
 			armor_wear = 0.0
 	if health <= 0.0:
-		respawn()
-		died.emit()   # after respawning, so the message can say where you woke
+		die()
+
+# Your health has run out: the death plays (DEATH_TIME), then you wake (finish_dying).
+func die() -> void:
+	if dying >= 0.0:
+		return
+	dying = 0.0
+	health = 0.0
+	invuln = 1.0e9
+	eating = 0.0
+	poison_time = 0.0
+	dash_time = 0.0
+	jump_windup = 0.0
+	controls_locked = true
+	if model != null:
+		model.fall_side = -1.0 if randf() < 0.5 else 1.0
+
+func dying_step(delta: float) -> void:
+	dying += delta
+	# It drops where it is: no walking, but it still falls if it died in the air or on a slope.
+	velocity.x = move_toward(velocity.x, 0.0, 30.0 * delta)
+	velocity.z = move_toward(velocity.z, 0.0, 30.0 * delta)
+	velocity.y -= GRAVITY * delta
+	move_and_slide()
+	if dying >= DEATH_TIME:
+		finish_dying()
+
+func finish_dying() -> void:
+	dying = -1.0
+	invuln = 0.0
+	controls_locked = false
+	if pivot != null:
+		pivot.rotation.x = -0.3   # the view back as it starts (the death screen covers the change)
+	respawn()
+	died.emit()   # after respawning, so the message can say where you woke
 
 # Wears one more shell plate. Worn armour shows as steel on the thorax and the leg sleeves: the more plates, the shinier.
 func add_armor() -> void:
@@ -1191,8 +1305,7 @@ func hunger(delta: float) -> void:
 		health -= STARVE_DAMAGE * max_health / MAX_HEALTH   # straight off: armour does not help an empty stomach
 		if health <= 0.0:
 			starved = true
-			respawn()
-			died.emit()
+			die()
 
 func hungry() -> bool:
 	return fullness <= HUNGRY_AT
@@ -1233,9 +1346,71 @@ func update_eating(delta: float) -> void:
 		eating = 0.0
 		eat_cd = 0.3
 		poison_time = 0.0   # sugar cures poison
+		set_leeches(0)       # and the leeches let go
 		poison_dps = 0.0
 
+# Leeches: a chance of one latching on every LEECH_EVERY seconds in the swamp's water; each drains health once a second.
+func update_leeches(delta: float) -> void:
+	if in_swamp and swimming:
+		leech_roll -= delta
+		if leech_roll <= 0.0:
+			leech_roll = LEECH_EVERY
+			if leeches < LEECH_MAX and randf() < LEECH_CHANCE:
+				set_leeches(leeches + 1)
+				leech_on.emit(leeches)
+	if leeches > 0:
+		leech_age += delta
+		if leech_age >= LEECH_LIFE:
+			leech_age = 0.0
+			set_leeches(leeches - 1)
+		leech_tick -= delta
+		if leech_tick <= 0.0:
+			leech_tick = 1.0
+			take_damage(LEECH_DPS * float(leeches))
+	for i in leech_meshes.size():
+		if leech_meshes[i].visible:   # each one pulses as it feeds
+			var k := 1.0 + 0.18 * sin(Time.get_ticks_msec() * 0.006 + float(i) * 2.1)
+			leech_meshes[i].scale = Vector3(1.0 / sqrt(k), 1.0 / sqrt(k), k)
+
+# Shows as many leeches on the body as are on you: dark, glossy, ribbed worms on the gaster and the thorax.
+func set_leeches(n: int) -> void:
+	if n == 0 or leeches == 0:
+		leech_age = 0.0
+	leeches = n
+	if leech_meshes.is_empty() and model != null:
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.09, 0.07, 0.05)
+		mat.roughness = 0.2
+		mat.metallic_specular = 0.8
+		mat.rim_enabled = true
+		mat.rim = 0.4
+		var spots: Array = [[model.gaster_pivot, Vector3(0.12, 0.12, 0.45), Vector3(0.3, 0.4, 0.6)],
+			[model.gaster_pivot, Vector3(-0.1, 0.17, 0.62), Vector3(-0.5, -0.3, 0.3)],
+			[model.torso, Vector3(0.1, 0.06, -0.2), Vector3(0.2, 0.6, 0.4)]]
+		for sp: Array in spots:
+			var mi := MeshInstance3D.new()
+			var cap := CapsuleMesh.new()
+			cap.radius = 0.045
+			cap.height = 0.22
+			cap.radial_segments = 8
+			cap.rings = 4
+			mi.mesh = cap
+			mi.material_override = mat
+			var holder := Node3D.new()
+			(sp[0] as Node3D).add_child(holder)
+			holder.position = sp[1]
+			holder.rotation = sp[2] + Vector3(PI * 0.5, 0, 0)
+			holder.add_child(mi)
+			leech_meshes.append(mi)
+	for i in leech_meshes.size():
+		leech_meshes[i].visible = i < n
+
 func respawn() -> void:
+	set_leeches(0)
+	if dying >= 0.0:
+		dying = -1.0   # (woken some other way, mid-death: the debug key)
+	if model != null:
+		model.revive()
 	health = (REGEN_CAP if has_queen else NO_QUEEN_RESPAWN_HEALTH) * max_health / MAX_HEALTH
 	fullness = maxf(fullness, RESPAWN_FULL)   # you wake fed enough to go and find food
 	starve_clock = 0.0
@@ -1294,7 +1469,7 @@ func swim(delta: float, depth: float) -> void:
 
 	var target := Vector3.ZERO
 	if move.length() > 0.0:
-		target = move.normalized() * SWIM_SPEED
+		target = move.normalized() * SWIM_SPEED * (SWAMP_SWIM if in_swamp else 1.0)
 	target.y += vertical * SWIM_SPEED * 0.7
 	if move.length() == 0.0 and vertical == 0.0:
 		target.y = clampf((depth - FLOAT_DEPTH) * 1.5, -1.5, 2.0)   # drift up to the surface

@@ -289,6 +289,7 @@ var world_map: WorldMap
 var pheromone: Pheromone
 var hiding: Hiding
 var sky_life: SkyLife
+var butterflies: Butterflies
 var swamp_life: SwampLife   # leeches, duckweed, lily pads, bubbles and marsh lights in the swamp: see swamp_life.gd
 var tundra_life: TundraLife   # snow fleas (and frost and aurora): see tundra_life.gd
 var desert_bloom: DesertBloom   # flowers coming up after a sandstorm: see desert_bloom.gd
@@ -311,12 +312,28 @@ func _notification(what: int) -> void:
 		save.save_now(false, true)
 
 func _ready() -> void:
+	# Physics runs 30 steps a second (project settings), and things moved by physics are drawn smoothly between the
+	# steps (physics interpolation). Only what physics moves is smoothed: the ant (ant.gd) and creatures
+	# (creature.gd) switch it on for themselves; everything else, moved every frame or not at all, is left as it is.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	# How deep in the earth a point is (creature.gd earth_at): above 0 is inside. Ground that is not loaded
 	# yet counts as open air.
 	Creature.earth_at = func(p: Vector3) -> float:
 		if world.get_chunk(world.world_to_chunk(floori(p.x), floori(p.y), floori(p.z))) == null:
 			return -1.0
 		return world.sample_density(p)
+	# Digs a real hole in the ground (creature.gd dig_at): the Keeper of the Stones tunnelling under you.
+	Creature.dig_at = func(p: Vector3, r: float) -> void:
+		var dirty := world.dig_sphere(p, r)
+		if dirty.is_empty():
+			return
+		stream.mark_edited(dirty)
+		stream.queue_remesh(dirty, p)
+		dig.clear_decor_near(p, r + 1.0)
+		content.wake_pickups(p, r + 1.0)
+		water.mark_water_dirty(p, r + 1.0)
+		if settling != null:
+			settling.note_dig(p, r)   # it fills back in after a while, like a hole you dig
 	settings = Settings.new()
 	settings.setup(self)
 	get_tree().root.add_child.call_deferred(settings)   # last under the root, so it sees each key first
@@ -371,6 +388,7 @@ func _ready() -> void:
 
 	ant = Ant.new()
 	add_child(ant)
+	FootGround.skip = [ant.get_rid()]   # creatures' feet never stand on you (foot_ground.gd)
 	Campfire.player = ant   # campfires show "[E] relight" or "[E] add fiber" when you are beside them
 	pheromone = Pheromone.new()
 	pheromone.ant = ant
@@ -443,6 +461,9 @@ func _ready() -> void:
 	add_child(steps)
 	sky_life = SkyLife.new()
 	add_child(sky_life)
+	butterflies = Butterflies.new()   # over the plains by day (butterflies.gd)
+	butterflies.m = self
+	add_child(butterflies)
 	swamp_life = SwampLife.new()
 	add_child(swamp_life)
 	swamp_life.setup(self)
@@ -523,8 +544,9 @@ func _ready() -> void:
 			ant.starved = false
 			show_message("You starved. You woke at %s. Carry sugar and eat it with [T]." % outposts.last_spot)
 		else:
-			show_message("You were killed. You woke at %s." % outposts.last_spot))
+			show_message("You were killed. You woke at %s." % outposts.last_spot + ("" if is_instance_valid(queen) else " Place a queen to wake beside her.")))
 	ant.dash_hit_creature.connect(func(_c): show_message("Dash hit!"))
+	ant.leech_on.connect(func(n: int): show_message("A leech latched on! (%d) It drains your health. Eat sugar [T] to get it off, and keep out of the swamp water: take the vines." % n))
 	crafting.crafted.connect(func(t: String):
 		if t != "umbrella":   # the umbrella says its own (umbrella.gd made())
 			show_message(("You are wearing %d shell plate(s)." % ant.armor) if t == "shell_armor" else ("Crafted %s. It is in your hotbar." % Crafting.RECIPES[t]["label"])))
@@ -603,6 +625,15 @@ const SETTLE_QUIET_FRAMES := 20
 const SETTLE_LIMIT_MS := 120000   # never keeps you waiting longer than this, whatever is still going
 func settle_world(report: Callable) -> void:
 	loading = true
+	# The game itself stops behind the screen (creatures, raids, hunger, cold, the ant: nothing can hurt you while
+	# you wait); only the building of the world goes on, run by a helper that keeps going through the pause.
+	get_tree().paused = true
+	var builder := WorldBuilder.new()
+	builder.m = self
+	add_child(builder)
+	# Behind the screen nothing needs to keep real time, so a slow frame runs one physics step, not several to catch
+	# up: the frame's time goes to building instead (end_loading puts it back).
+	Engine.max_physics_steps_per_frame = 1
 	ant.invuln = 1.0e9
 	ant.velocity = Vector3.ZERO
 	var peak := 1
@@ -614,6 +645,28 @@ func settle_world(report: Callable) -> void:
 		peak = maxi(peak, left)
 		quiet = quiet + 1 if left == 0 else 0
 		report.call(1.0 - float(left) / float(peak))
+	builder.queue_free()
+
+# Builds the world while the game is paused behind a loading or death screen (settle_world).
+class WorldBuilder extends Node:
+	var m: Main
+	func _init() -> void:
+		process_mode = Node.PROCESS_MODE_ALWAYS
+	func _process(delta: float) -> void:
+		m.build_world(delta)
+
+# Only the parts of a frame that build the world: the ground and scenery, grass, the far pictures, the water.
+func build_world(delta: float) -> void:
+	var t_main := perf.mark()
+	stream.stream_world(delta)
+	hill_grass.update(delta)
+	stream.process_remesh_queue()
+	var here := Vector2(ant.global_position.x, ant.global_position.z)
+	mid_terrain.update(here)
+	far_terrain.update(here)
+	water.refresh_water(delta)
+	perf.add("main total", t_main)
+	perf.update(delta)
 
 # How much is still waiting to be built around you: terrain to generate and draw, scenery squares, grass tiles, the
 # middle and far pictures, and lakes still being drawn.
@@ -642,7 +695,14 @@ func world_left() -> int:
 			n += 1
 	return n
 
+# At most this many physics steps in one frame while you play. A slow frame runs several steps to catch up, which makes
+# the next frame slower still: capped at 3, a bad moment slows the game a touch instead of spiralling (8 fps became the
+# norm with Godot's usual 8 when each step was expensive). Now 2: at 30 steps a second a frame needs 2 only below
+# 15 fps, and the third catch-up step piled on top of an already slow frame was the regular freeze.
+const PHYSICS_STEPS_MAX := 2
+
 func end_loading(screen: CanvasLayer) -> void:
+	Engine.max_physics_steps_per_frame = PHYSICS_STEPS_MAX
 	stream.finish_fades()   # what was built behind the screen is simply there when it lifts
 	ant.invuln = 1.0          # a moment's grace once you can move
 	if settings_menu != null:
@@ -650,6 +710,63 @@ func end_loading(screen: CanvasLayer) -> void:
 	get_tree().paused = false
 	loading = false
 	screen.call("finish")
+	free_ant()
+	# Trees and rocks round the waking spot can still be finishing (their collision, the next region over) for a moment
+	# after the screen lifts: look again twice, so a tree that grows in late cannot hold you.
+	get_tree().create_timer(1.5, false).timeout.connect(free_ant)
+	get_tree().create_timer(4.0, false).timeout.connect(free_ant)
+
+# After a load or a respawn: if the ant woke inside something solid (a tree trunk, a boulder: a waking spot is picked
+# before the land there is built, so it can land in one), it is moved to the nearest clear ground, searching outward
+# in rings. Checked once the world has had a physics step, so everything just built is solid.
+const FREE_RINGS := 24
+const FREE_STEP := 1.5
+const FREE_MARGIN := 1.2   # room kept round a trunk's or rock's footprint: not wedged against it, under its low boughs
+func free_ant() -> void:
+	await get_tree().physics_frame
+	if not is_instance_valid(ant):
+		return
+	var p := ant.global_position
+	if p.y < terrain.ground_height(p.x, p.z) - 1.0 or clear_at(p):
+		return   # (underground, in a nest chamber: its walls are not in the way)
+	for ring in range(1, FREE_RINGS + 1):
+		var d := float(ring) * FREE_STEP
+		var n := 8 + ring * 2
+		for k in n:
+			var a := TAU * float(k) / float(n) + float(ring) * 0.37
+			var x := p.x + cos(a) * d
+			var z := p.z + sin(a) * d
+			if terrain.near_pool(x, z, 1.0):
+				continue
+			var q := Vector3(x, terrain.ground_height(x, z) + 0.6, z)
+			if clear_at(q):
+				ant.global_position = q
+				ant.velocity = Vector3.ZERO
+				ant.reset_physics_interpolation()
+				return
+
+# No solid thing where the ant would stand: nothing in the way of a ball a little bigger than the ant, and not inside a
+# tree or rock's footprint (a trunk's collision is a hollow shell, so a ball wholly inside it touches nothing).
+func clear_at(p: Vector3) -> bool:
+	var key := stream.region_key(p.x, p.z)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			for o in stream.obstacles_by_region.get(key + Vector2i(dx, dz), []):
+				var op: Vector3 = o["pos"]
+				if Vector2(p.x - op.x, p.z - op.z).length() < float(o["radius"]) + FREE_MARGIN and p.y < op.y + 6.0:
+					return false
+	var probe := PhysicsShapeQueryParameters3D.new()
+	var ball := SphereShape3D.new()
+	ball.radius = 0.55
+	probe.shape = ball
+	probe.collision_mask = 1
+	probe.exclude = [ant.get_rid()]
+	# Room for its body and above it (roots, low branches, a leaning trunk), not only where its feet are.
+	for h in [0.5, 1.6]:
+		probe.transform = Transform3D(Basis.IDENTITY, p + Vector3.UP * h)
+		if not ant.get_world_3d().direct_space_state.intersect_shape(probe, 1).is_empty():
+			return false
+	return true
 
 # After you die (or fall out of the world) you wake at your spawn, which can be far from where you were. The world
 # blurs and darkens with the Nkyimkyim sign blinking in the corner (ui/death_screen.gd) while the land there is
@@ -657,8 +774,12 @@ func end_loading(screen: CanvasLayer) -> void:
 func _on_respawned() -> void:
 	if loading:
 		return
+	# The last frame drawn is still where you fell: keep it on screen, so the camera seems to stay there and the new
+	# spot is never seen being built.
+	var last_frame := get_viewport().get_texture().get_image()
 	stream.stream_update(ant.global_position, stream.mesh_radius + DATA_RADIUS - MESH_RADIUS, stream.mesh_radius)
 	var screen := DeathScreen.new()
+	screen.freeze(last_frame)
 	add_child(screen)
 	if settings_menu != null:
 		settings_menu.process_mode = Node.PROCESS_MODE_DISABLED
@@ -701,6 +822,7 @@ func _process(delta: float) -> void:
 	var t_main := perf.mark()
 	ant.controls_locked = crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open or (settings_menu != null and settings_menu.is_open) or sleeping.asleep
 	abilities.rock_cd -= delta
+	abilities.bomb_cd = maxf(0.0, abilities.bomb_cd - delta)
 	abilities.update_class_menu()
 	ant.has_queen = is_instance_valid(queen)
 	atmos.update_cover(delta)
@@ -752,7 +874,10 @@ func unbuilt_water_at(pos: Vector3) -> bool:
 			continue
 		if pos.y >= float(p.get("level_now", p["level0"])) or pos.y < float(p["floor"]) - 1.0:
 			continue   # dry banks, bridges and tunnels beneath a pool are not unfinished water
-		var ready: bool = p["built"] and (not p.get("lake", false) or water.water_ground_ready(p))
+		# A lake only needs its water drawn at this spot, not over the whole lake: a big lake's far shore can be beyond
+		# the ground generated around you, and waiting for all of it kept you out of the water for good.
+		var ready: bool = p["built"] and (not p.get("lake", false) or water.water_ground_ready(p)
+			or (p.get("cells", {}) as Dictionary).has(Vector2i(roundi(pos.x), roundi(pos.z))))
 		if not ready:
 			return true
 	return false
@@ -976,17 +1101,23 @@ func _unhandled_input(event: InputEvent) -> void:
 					disasters.force()
 			KEY_F7:
 				raids.force()
-			KEY_F6:
-				debug.probe_under()   # what is the ant touching? (finds solid things you cannot see)
+			KEY_BACKSPACE:
+				# What is the ant touching? (finds solid things you cannot see). Not F6: run from the editor, F5 to F8 are
+				# Godot's own run, pause and stop keys.
+				debug.probe_under()
 			KEY_BACKSLASH:
 				debug.teleport(-1 if event.shift_pressed else 1)
 			KEY_F1:
 				show_help = not show_help
 			KEY_F3:
 				perf.toggle()
+			KEY_F2:
+				# Hides one kind of thing at a time, to see what the graphics card spends its time on. (Not F5 to F8: run
+				# from the editor, those are Godot's own run, pause and stop keys.)
+				perf.cycle_hide()
 			KEY_K:
 				ant.respawn()
-				show_message("Respawned at %s." % outposts.last_spot if outposts.last_spot != "the start" else "Respawned at the start. Place a queen or use a nest chamber to set your spawn.")
+				show_message("Respawned at %s." % outposts.last_spot if is_instance_valid(queen) else "Respawned somewhere random. Place a queen to wake beside her.")
 
 	if event is InputEventMouseButton and event.pressed:
 		if crafting.is_open or storage_ui.is_open or abilities.class_menu_open or journal.is_open:

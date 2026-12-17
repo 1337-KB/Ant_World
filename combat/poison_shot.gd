@@ -48,6 +48,7 @@ func _init() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	seed = randf() * 10.0
 	blob = Node3D.new()
 	add_child(blob)

@@ -38,14 +38,290 @@ const VARIANTS := {"oak": 6, "spruce": 6, "pine": 3, "willow": 4, "acacia": 4, "
 static var cache := {}
 
 static func make_variant(kind: String, rng: RandomNumberGenerator, leaf: Color) -> Dictionary:
+	var v: Dictionary
 	match kind:
-		"oak": return OakTree.make(rng)
-		"spruce": return spruce(rng)
-		"pine": return pine(rng, leaf)
-		"willow": return willow(rng)
-		"acacia": return acacia(rng)
-		"dead": return dead(rng)
-		_: return MoreTrees.make(kind, rng)   # the woodland trees: birch, maple, redwood... (more_trees.gd)
+		"oak": v = OakTree.make(rng)
+		"spruce": v = spruce(rng)
+		"pine": v = pine(rng, leaf)
+		"willow": v = willow(rng)
+		"acacia": v = acacia(rng)
+		"dead": v = dead(rng)
+		_: v = MoreTrees.make(kind, rng)   # the woodland trees: birch, maple, redwood... (more_trees.gd)
+	if not v.get("no_collide", false):   # (knee-high scrub stays knee-high)
+		merge_shapes(v)
+		grow(v)
+	# Needles need more of their cards to stay a dense cone; hanging willow strands look blocky grown, so a
+	# willow keeps its full set at any distance (its lite set only casts the shadow).
+	var lm = v.get("leaf_mat")
+	var conifer: bool = lm != null and lm == FoliageCards.conifer_material()
+	v["lite"] = lite_cards(v.get("leaves"), rng, 0.5 if conifer else LITE_SHARE, 1.15 if conifer else LITE_GROW)
+	v["lite_far"] = not (lm != null and lm == FoliageCards.willow_material())
+	if v.get("wood") is ArrayMesh:
+		v["wood"] = with_lods(v["wood"])
+	return v
+
+# ---------- Simpler wood far off ----------
+# An oak's wood is about 14,000 triangles, and it is drawn again for every shadow slice. Far off, most of those
+# triangles are smaller than a pixel. So the wood gets ready-made simpler versions (levels of detail), and Godot
+# draws a simpler one the smaller the tree is on screen, for the picture and for the shadows. They are made once,
+# with the variant, and kept in the bake.
+const WOOD_LOD_MIN := 1500     # a tree with fewer wood triangles than this is left as it is
+
+static func with_lods(mesh: ArrayMesh) -> ArrayMesh:
+	var tris := 0
+	for si in mesh.get_surface_count():
+		tris += mesh.surface_get_array_index_len(si) / 3 if mesh.surface_get_array_index_len(si) > 0 else mesh.surface_get_array_len(si) / 3
+	if tris < WOOD_LOD_MIN:
+		return mesh
+	var im := ImporterMesh.new()
+	for si in mesh.get_surface_count():
+		var arr := mesh.surface_get_arrays(si)
+		if arr[Mesh.ARRAY_INDEX] == null:
+			var st := SurfaceTool.new()
+			st.create_from(mesh, si)
+			st.index()
+			arr = st.commit_to_arrays()
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, mesh.surface_get_material(si))
+	im.generate_lods(60.0, 25.0, [])
+	var out := im.get_mesh()
+	return out if out != null else mesh
+
+# ---------- Lighter leaves ----------
+# Leaf cards are most of what the graphics card does in a wood: every card is a see-through square, and a crown is
+# many cards deep. So each tree also gets a lite set of its cards: about a third of them, picked mostly from the
+# outside of the crown (the inside ones are hidden anyway), each a little bigger. The lite set does two jobs:
+#  - it casts the tree's shadow, near and far (the full set casts none): a third of the cards drawn into the shadow
+#    map, and the shade on the ground is still dappled, as it is under real leaves;
+#  - it is what you see past LEAF_LOD, where a tree is small enough on screen that the difference does not show.
+const LEAF_LOD := 70.0        # the full set gives way to the lite set this far from the camera (on High)
+static var leaf_lod := LEAF_LOD   # set by the graphics level (graphics.gd): nearer on the lower levels
+static var shade_end := 0.0       # how far leaves cast shadows (0: as far as the trees are drawn), set by graphics.gd
+const LEAF_LOD_MARGIN := 10.0 # over this much, crossfading
+const LITE_SHARE := 0.34      # of the cards kept
+const LITE_GROW := 1.3        # how much bigger each kept card is
+
+static func lite_cards(mesh: Mesh, rng: RandomNumberGenerator, share: float, grow_k: float) -> ArrayMesh:
+	if mesh == null or mesh.get_surface_count() != 1:
+		return null
+	var a := mesh.surface_get_arrays(0)
+	var uv2 = a[Mesh.ARRAY_TEX_UV2]
+	var vs: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	if not uv2 is PackedVector2Array or (uv2 as PackedVector2Array).size() != vs.size():
+		return null   # not cards (lumps of leaves): they keep casting their own shadow
+	var u2: PackedVector2Array = uv2
+	var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
+	# Find the cards: four corners on one spot, picture corners (0,0) (1,0) (1,1) (0,1) (Flora.Builder.add_card).
+	# Solid bits in among them (stems, berries: UV2.y = 1) are left out.
+	var starts := PackedInt32Array()
+	var i0 := 0
+	while i0 + 3 < vs.size():
+		if u2[i0].y < 0.5 and uv[i0] == Vector2(0, 0) and uv[i0 + 1] == Vector2(1, 0) and vs[i0] == vs[i0 + 3]:
+			starts.append(i0)
+			i0 += 4
+		else:
+			i0 += 1
+	var cards := starts.size()
+	if cards < 6:
+		return null
+	var mid := Vector3.ZERO
+	for st in starts:
+		mid += vs[st]
+	mid /= float(cards)
+	var reach := 0.01
+	for st in starts:
+		reach = maxf(reach, (vs[st] - mid).length())
+	# Rank: outer cards first, with some chance so the crown does not turn into a shell. (Own dice from the card
+	# count, so the tree's own dice are left as they were.)
+	var dice := RandomNumberGenerator.new()
+	dice.seed = rng.seed ^ cards
+	var ranked: Array = []
+	for i in cards:
+		ranked.append([(vs[starts[i]] - mid).length() / reach + dice.randf() * 0.7, starts[i]])
+	ranked.sort_custom(func(x: Array, y: Array) -> bool: return x[0] > y[0])
+	var keep := maxi(4, int(float(cards) * share))
+	var ns: PackedVector3Array = a[Mesh.ARRAY_NORMAL]
+	var cs: PackedColorArray = a[Mesh.ARRAY_COLOR]
+	var ov := PackedVector3Array()
+	var on := PackedVector3Array()
+	var oc := PackedColorArray()
+	var ou := PackedVector2Array()
+	var ou2 := PackedVector2Array()
+	var oi := PackedInt32Array()
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	var grow_by := 0.0
+	for k in keep:
+		var c: int = ranked[k][1]
+		var base := ov.size()
+		for j in 4:
+			var src := c + j
+			ov.append(vs[src])
+			on.append(ns[src])
+			oc.append(cs[src])
+			ou.append(uv[src])
+			var z := u2[src]
+			z.x *= grow_k
+			ou2.append(z)
+			grow_by = maxf(grow_by, z.x)
+		lo = lo.min(vs[c])
+		hi = hi.max(vs[c])
+		oi.append_array([base, base + 1, base + 2, base, base + 2, base + 3])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = ov
+	arrays[Mesh.ARRAY_NORMAL] = on
+	arrays[Mesh.ARRAY_COLOR] = oc
+	arrays[Mesh.ARRAY_TEX_UV] = ou
+	arrays[Mesh.ARRAY_TEX_UV2] = ou2
+	arrays[Mesh.ARRAY_INDEX] = oi
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	out.custom_aabb = AABB(lo, hi - lo).grow(grow_by)
+	return out
+
+# ---------- Taller trees ----------
+# Every tree is made taller once it is built: the bare trunk below the crown is stretched (GROW_TRUNK) and the crown
+# above it grows a little all round (GROW_CROWN), so trees tower over you without the leaves filling much more of the
+# screen. Same triangles, same number of collision shapes: it costs nothing to draw or to collide with.
+# The far stand-ins (far_trees.gd) grow the same way, so the hand-over between them still matches.
+const GROW_TRUNK := 1.45
+const GROW_CROWN := 1.12
+
+# How the height is stretched: the trunk is stretched GROW_TRUNK times and the crown GROW_CROWN times, easing from
+# one to the next (no kink, so a straight piece of bark and its collision bend alike). The first unit or so above the
+# ground is left as it is, so the roots keep the slope you climb them by.
+# frame: x where the crown starts, y the height its widening blends over, z and w where the stretch eases in.
+
+# The height under y that a smoothstep from a to b covers (its integral).
+static func ease_sum(a: float, b: float, y: float) -> float:
+	if y <= a:
+		return 0.0
+	var w := b - a
+	if y >= b:
+		return w * 0.5 + (y - b)
+	var t := (y - a) / w
+	return w * (t * t * t - t * t * t * t * 0.5)
+
+static func grow_y(y: float, f: Vector4) -> float:
+	return y + (GROW_TRUNK - 1.0) * ease_sum(f.z, f.w, y) + (GROW_CROWN - GROW_TRUNK) * ease_sum(f.x, f.x + f.y, y)
+
+# How much the height is stretched right at y (to turn normals and bark to match).
+static func grow_slope(y: float, f: Vector4) -> float:
+	return 1.0 + (GROW_TRUNK - 1.0) * smoothstep(f.z, f.w, y) + (GROW_CROWN - GROW_TRUNK) * smoothstep(f.x, f.x + f.y, y)
+
+static func grow_wide(y: float, f: Vector4) -> float:
+	return lerpf(1.0, GROW_CROWN, smoothstep(f.x, f.x + f.y, y))
+
+static func grow_point(p: Vector3, f: Vector4) -> Vector3:
+	var w := grow_wide(p.y, f)
+	return Vector3(p.x * w, grow_y(p.y, f), p.z * w)
+
+# Where the crown starts and its blend band, from what the tree was built with (pack: low, high). A tree with no
+# trunk below its crown (low at the ground: the dead trees, the snowy firs) stretches its lower part instead.
+static func grow_frame(low: float, high: float) -> Vector4:
+	if low < high * 0.2:
+		low = high * 0.55
+	var band := maxf(1.0, (high - low) * 0.3)
+	var ease_end := minf(4.0, low * 0.6)
+	return Vector4(low, band, ease_end * 0.3, ease_end)
+
+static func grow(v: Dictionary) -> void:
+	var f := grow_frame(float(v.get("crown_low", 0.0)), float(v.get("crown_high", 10.0)))
+	v["wood"] = grow_mesh(v["wood"], f)
+	if v.get("leaves") != null:
+		v["leaves"] = grow_mesh(v["leaves"], f)
+	if v.has("extra"):
+		v["extra"] = (v["extra"] as Array).map(func(e: Array) -> Array: return [grow_mesh(e[0], f), e[1]])
+	# The swaying crown's material knows where the crown is (pack): move that too.
+	var lm = v.get("leaf_mat")
+	if lm is ShaderMaterial and (lm as ShaderMaterial).shader == PlantSway.get_shader():
+		var lo := float(v.get("crown_low", 0.0))
+		var hi := float(v.get("crown_high", 10.0))
+		var glo := grow_point(Vector3(0, lo, 0), f).y
+		var ghi := grow_point(Vector3(0, hi, 0), f).y
+		lm.set_shader_parameter("base_y", glo)
+		lm.set_shader_parameter("mesh_height", maxf(1.0, ghi - glo))
+	# Collision: the melted triangles move point by point; a hull's points likewise; anything else moves as a whole.
+	var merged: Array = []
+	for pair: Array in v["merged"]:
+		var sh: Shape3D = pair[0]
+		var xf: Transform3D = pair[1]
+		if sh is ConcavePolygonShape3D:
+			var faces := (sh as ConcavePolygonShape3D).get_faces()
+			for i in faces.size():
+				faces[i] = grow_point(xf * faces[i], f)
+			var one := ConcavePolygonShape3D.new()
+			one.backface_collision = true
+			one.set_faces(faces)
+			merged.append([one, Transform3D.IDENTITY])
+		elif sh is ConvexPolygonShape3D:
+			var pts := (sh as ConvexPolygonShape3D).points
+			for i in pts.size():
+				pts[i] = grow_point(xf * pts[i], f)
+			var hull := ConvexPolygonShape3D.new()
+			hull.points = pts
+			merged.append([hull, Transform3D.IDENTITY])
+		else:
+			merged.append([sh, Transform3D(xf.basis, grow_point(xf.origin, f))])
+	v["merged"] = merged
+	if v.get("trunk_shape") is ConvexPolygonShape3D:
+		var at: Vector3 = v["trunk_pos"]
+		var pts := (v["trunk_shape"] as ConvexPolygonShape3D).points
+		for i in pts.size():
+			pts[i] = grow_point(pts[i] + at, f) - at
+		var ts := ConvexPolygonShape3D.new()
+		ts.points = pts
+		v["trunk_shape"] = ts
+
+# A copy of a tree mesh, grown (grow_point). Wood keeps its bark running along each piece (UV holds the direction
+# the piece runs, which the stretch turns more upright); leaf cards keep their spot and grow with the crown.
+static func grow_mesh(mesh: Mesh, f: Vector4) -> ArrayMesh:
+	if mesh == null:
+		return null
+	var out := ArrayMesh.new()
+	var grow_by := 0.0
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	for si in mesh.get_surface_count():
+		var a := mesh.surface_get_arrays(si)
+		var vs: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var ns = a[Mesh.ARRAY_NORMAL]
+		var uv = a[Mesh.ARRAY_TEX_UV]
+		var uv2 = a[Mesh.ARRAY_TEX_UV2]
+		var cards: bool = uv2 is PackedVector2Array and (uv2 as PackedVector2Array).size() == vs.size()
+		var axes: bool = not cards and uv is PackedVector2Array and (uv as PackedVector2Array).size() == vs.size()
+		for i in vs.size():
+			var p := vs[i]
+			var q := grow_point(p, f)
+			vs[i] = q
+			lo = lo.min(q)
+			hi = hi.max(q)
+			if cards:
+				var c2: Vector2 = uv2[i]
+				c2.x *= grow_wide(p.y, f)
+				uv2[i] = c2
+				grow_by = maxf(grow_by, c2.x)
+			else:   # stretched up: tilt the wood's normals and bark to match
+				var k := grow_slope(p.y, f) / grow_wide(p.y, f)
+				if ns is PackedVector3Array:
+					var n: Vector3 = ns[i]
+					ns[i] = Vector3(n.x, n.y / k, n.z).normalized()
+				if axes:
+					var d2: Vector2 = uv[i]
+					var d := Vector3(d2.x, sqrt(maxf(0.0, 1.0 - d2.length_squared())), d2.y)
+					d = Vector3(d.x, d.y * k, d.z).normalized()
+					uv[i] = Vector2(d.x, d.z)
+		a[Mesh.ARRAY_VERTEX] = vs
+		if ns != null:
+			a[Mesh.ARRAY_NORMAL] = ns
+		if uv != null:
+			a[Mesh.ARRAY_TEX_UV] = uv
+		if uv2 != null:
+			a[Mesh.ARRAY_TEX_UV2] = uv2
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	if grow_by > 0.0 and lo.x != INF:
+		out.custom_aabb = AABB(lo, hi - lo).grow(grow_by)   # (cards are pushed out by the shader: see Flora.Builder.build)
+	return out
 
 # Builds the shared variants of these kinds now, so no tree ever causes a hitch when it first appears in play.
 # Called while the game is opening. Each kind has its own dice, so a kind looks the same however many others were
@@ -59,7 +335,8 @@ static func warm(kinds: Array, leaf := Color.WHITE) -> bool:
 		var list: Array = cache.get(key, [])
 		while list.size() < int(VARIANTS.get(kind, 4)):
 			var v := make_variant(str(kind), rng, leaf)
-			merge_shapes(v)
+			if not v.has("merged"):
+				merge_shapes(v)
 			list.append(v)
 			built = true
 		cache[key] = list
@@ -72,7 +349,7 @@ static func warm(kinds: Array, leaf := Color.WHITE) -> bool:
 # (In an exported game the scripts' text is not available, so BAKE_VERSION alone decides: raise it when the trees
 # change in a release.)
 const BAKE_PATH := "user://tree_bake.res"
-const BAKE_VERSION := 1
+const BAKE_VERSION := 3
 const BAKE_SOURCES := ["res://world_content/flora/trees.gd", "res://world_content/flora/oak_tree.gd",
 	"res://world_content/flora/more_trees.gd", "res://world_content/flora/flora.gd"]
 
@@ -165,6 +442,33 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		leaves.set_meta("leafy", true)   # fire hides it when the tree burns (plant_burn.gd)
 		c.fade_far(leaves)
 		body.add_child(leaves)
+		if v.get("lite") != null:   # lighter leaves: see lite_cards
+			var lod := minf(leaf_lod, Main.tree_fade_end * 0.5)
+			var lite_far: bool = v.get("lite_far", true)
+			leaves.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if lite_far:
+				leaves.visibility_range_end = lod
+				leaves.visibility_range_end_margin = LEAF_LOD_MARGIN
+			var shade := MeshInstance3D.new()   # the shadow, near and far
+			shade.mesh = v["lite"]
+			shade.material_override = v["leaf_mat"]
+			shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			shade.set_meta("leafy", true)
+			c.fade_far(shade)
+			if shade_end > 0.0:
+				shade.visibility_range_end = minf(shade_end, Main.tree_fade_end)
+				shade.visibility_range_end_margin = 8.0
+			body.add_child(shade)
+			if lite_far:
+				var far := MeshInstance3D.new()   # what you see past the hand-over
+				far.mesh = v["lite"]
+				far.material_override = v["leaf_mat"]
+				far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				far.set_meta("leafy", true)
+				c.fade_far(far)
+				far.visibility_range_begin = lod
+				far.visibility_range_begin_margin = LEAF_LOD_MARGIN
+				body.add_child(far)
 	for ex: Array in v.get("extra", []):   # a second set of cards, such as Spanish moss
 		var mi := MeshInstance3D.new()
 		mi.mesh = ex[0]
@@ -186,7 +490,11 @@ static func place(c: Content, x: float, z: float, rng: RandomNumberGenerator, ki
 		tcs.shape = v["trunk_shape"]
 		tcs.position = v["trunk_pos"]
 		body.add_child(tcs)
-	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4))})
+	# A tree's obstacle also says where on its trunk a vine can be tied (swamp_vines.gd): a little below its crown.
+	var f := grow_frame(float(v.get("crown_low", 0.0)), float(v.get("crown_high", 10.0)))
+	var crown := grow_y(float(v.get("crown_low", 0.0)) if float(v.get("crown_low", 0.0)) > 0.5 else f.x, f)
+	c.add_obstacle({"pos": Vector3(x, c.terrain.ground_height(x, z), z), "radius": float(v.get("obstacle_r", float(v["trunk_r"]) * 1.4)),
+		"tree": true, "trunk_r": float(v["trunk_r"]), "anchor": clampf(crown * 0.8, 4.0, 14.0)})
 	return body
 
 # A tree's wood is solid in up to two hundred pieces (a cylinder or a hull for each limb thick enough to stand on).
@@ -234,7 +542,8 @@ static func tube_faces(faces: PackedVector3Array, xf: Transform3D, r: float, h: 
 # Turn the finished wood and leaves into shareable resources.
 static func pack(wb: Flora.Builder, lb: Flora.Builder, low: float, high: float, amp: float, trunk_r: float, trunk_h: float, shapes: Array, radial: bool = false) -> Dictionary:
 	OakTree.end_shapes()
-	var v := {"wood": wb.build(), "leaves": null, "leaf_mat": null, "shapes": shapes, "trunk_r": trunk_r}
+	var v := {"wood": wb.build(), "leaves": null, "leaf_mat": null, "shapes": shapes, "trunk_r": trunk_r,
+		"crown_low": low, "crown_high": high}   # (grow: where the crown is)
 	if lb.has_cards:
 		v["leaves"] = lb.build()
 		match lb.card_kind:   # camera-facing cards (foliage_cards.gd)

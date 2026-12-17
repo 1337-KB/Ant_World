@@ -98,7 +98,7 @@ func warm_creatures() -> void:
 	var scorpion := BiomeHunter.new()
 	scorpion.kind = BiomeHunter.Kind.PSEUDOSCORPION
 	for c: Node in [TermiteWorker.new(), TermiteSoldier.new(), TermiteQueen.new(), Beetle.new(), DungBeetle.new(),
-			Grasshopper.new(), Centipede.new(), mantis, scorpion]:
+			Grasshopper.new(), Centipede.new(), mantis, scorpion, Scorpion.new()]:
 		holder.add_child(c)
 		c.free()
 	holder.free()
@@ -246,6 +246,9 @@ func spawn_tundra(c: Crawler, pos: Vector3) -> Crawler:
 	if c.diurnal:
 		c.set_active(not m.atmos.night_creatures)
 	return c
+
+func spawn_scorpion(pos: Vector3) -> Crawler:
+	return spawn_tundra(Scorpion.new(), pos)
 
 func spawn_biome_hunter(kind: BiomeHunter.Kind, pos: Vector3) -> void:
 	var hunter := BiomeHunter.new()
@@ -570,7 +573,55 @@ const BOSS_AWAKE_BUSY := 130.0   # ...and finishes a move it is in the middle of
 
 var current_boss: Creature = null
 
-# Spawns a boss of the given kind ("spider", "beetle", "centipede", "mantis").
+# ---------- Nothing else joins a boss fight ----------
+# While you fight a boss, every other creature near it (and near you) slips away into shelter, so a beetle or a spider
+# cannot wander in and spoil the fight. They come back out once the boss is beaten, or once you leave the fight.
+# The boss's own brood, a night raid on your colony and the nest queens stay as they are.
+const ARENA_CLEAR := 55.0
+var held: Array = []
+var hold_timer := 0.0
+
+func hold_arena(delta: float) -> void:
+	hold_timer -= delta
+	if hold_timer > 0.0:
+		return
+	hold_timer = 0.5
+	var boss := current_boss
+	if boss == null or not is_instance_valid(boss) or boss.health <= 0.0 or boss.dying >= 0.0:
+		release_arena()
+		return
+	var near: Array = Registry.nearby("creatures", boss.global_position, ARENA_CLEAR)
+	near.append_array(Registry.nearby("creatures", m.ant.global_position, ARENA_CLEAR * 0.6))
+	for c in near:
+		if not is_instance_valid(c):
+			continue
+		var cr := c as Creature
+		if cr == null or cr.held_for_boss or cr.is_boss or cr.is_minion or cr.ridden \
+				or cr.is_raider() or cr is TermiteQueen or cr is RedQueen or cr.health <= 0.0:
+			continue
+		var was_out := cr.active
+		cr.set_active(false, walks_home(cr))   # walks off to shelter and fades away (fish just slip away)
+		cr.held_wants = was_out
+		cr.held_for_boss = true
+		held.append(cr)
+
+# Whether it can walk itself into shelter and back out (the others just vanish and reappear).
+func walks_home(cr: Creature) -> bool:
+	return cr is Crawler or cr is Spider or cr is Dragonfly or cr is Firefly
+
+func release_arena() -> void:
+	for c in held:
+		if not is_instance_valid(c):
+			continue   # it was freed while sheltering (despawned, eaten): check before the cast, a freed object cannot be cast
+		var cr := c as Creature
+		if cr == null:
+			continue
+		cr.held_for_boss = false
+		if cr.held_wants:
+			cr.set_active(true, walks_home(cr))   # back out of shelter
+	held.clear()
+
+# Spawns a boss of the given kind ("spider", "beetle", "centipede", "mantis", "scorpion").
 func spawn_boss(kind: String, pos: Vector3) -> void:
 	var c: Creature = null
 	match kind:
@@ -585,6 +636,10 @@ func spawn_boss(kind: String, pos: Vector3) -> void:
 		"centipede":
 			c = spawn_centipede(pos, false)
 			c.make_boss("Elder Centipede", 2.4, 7.0, 1.7, 0.55)
+		"scorpion":
+			c = spawn_scorpion(pos)
+			c.make_boss("Sand Scorpion", 2.6, 8.0, 1.7)
+			c.boss_loot = 60
 		"mantis":
 			var empress := OrchidEmpress.new()
 			empress.molting.connect(_on_empress_molting)
@@ -629,6 +684,7 @@ func update_boss(delta: float) -> void:
 			m.ant.focus_on(best, 1.8)   # the camera swings to the boss the first time you come near
 	current_boss = best
 	m.ui.update_boss_bar(delta, best)
+	hold_arena(delta)
 
 # A boss `d` units from you runs even where its region has gone to sleep, while you are close enough to be fighting
 # it (BOSS_AWAKE) or it is in the middle of a move: in the air, or with a warning ring on show (BOSS_AWAKE_BUSY).

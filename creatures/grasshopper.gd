@@ -106,6 +106,7 @@ func animate(delta: float) -> void:
 			squat = 0.11 * sin(PI * l)
 			pitch = -0.06 * sin(PI * l)
 	body_root.position.y = lift
+	model.on_ground = hop != Hop.FLIGHT   # in a leap the feet hang, they do not reach for the ground
 	body_root.rotation.x = lerpf(body_root.rotation.x, pitch, minf(1.0, delta * 25.0))
 	model.set_crouch(squat)
 	for leg in hind_legs:

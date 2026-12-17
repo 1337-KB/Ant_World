@@ -34,10 +34,21 @@ const BASE_COLOR := Color(0.3, 0.158, 0.075)    # dark brown: the body's colour 
 # Vertex colours are stored as tints of the body colour divided by TINT_ROOM, since they cannot go above 1: that leaves
 # room for parts lighter than the body (the legs, joints, the gaster plates' pale edges). The materials make up for it.
 const TINT_ROOM := 2.0
-const STRIDE := 0.36          # how far a foot travels in one step
+const STRIDE := 0.44          # how far a foot travels in one step (at walking speed; shorter when slower)
 const DUTY := 0.56            # share of a step a foot spends on the ground
 const STEP_HEIGHT := 0.1
-const STEP_RATE := 30.0       # gait speed in radians per second at full walking speed
+# How fast the feet step. A foot on the ground stays planted while the body passes over it, so the stepping rate
+# follows the speed: speed x share of the step on the ground / stride. At walking pace that is about 12 steps a
+# second, the quick patter of a real ant. It is held under MAX_STEP_HZ, and under a third of the frame rate (faster
+# than that, steps between frames would flicker at random): past that, as in a sprint, the feet blur and slip a touch.
+const REF_SPEED := 6.0 / 0.65 # model units per second at speed 1 (the player's walk, and a red ant's)
+const MAX_STEP_HZ := 13.0
+const PIVOT_HZ := 5.0         # stepping while turning on the spot
+const SWIM_HZ := 3.8          # paddling
+# Antennae. Walking, each taps the ground ahead in turn, left then right. Something close (sniff_target, set by the
+# ant) and both reach out toward it.
+const TAP_HZ := 2.2
+const TAP_DIP := 0.8          # how far down a tap points the scape (radians)
 const REACH := 0.8            # rest pose: hip to ankle distance as a share of femur + tibia (lower = higher knees)
 const QUEEN_LENGTH := 2.8     # a queen model's length from jaw tips to gaster tip, in model units
 const SCENES := {
@@ -98,6 +109,11 @@ var antennae: Array = []             # {side, root, scape, segs: Array[MeshInsta
 var legs: Array = []                 # see build_leg()
 var socket := Vector3.ZERO           # where the right antenna comes out of the head, from head_pivot (set by the bake)
 var walk_phase := 0.0
+var dt_avg := 1.0 / 60.0      # the frame time, smoothed (for the stepping cap)
+var sniff_target := Vector3.ZERO   # world point the antennae reach toward
+var sniff_on := false
+var sniff := 0.0              # eased 0..1
+var ground_t := 0.0           # how long the feet have been walking on the ground (see the easing below)
 var head_z0 := 0.0
 var dig_pulse := 0.0               # set to 1 when the ant bites into the ground (digging.gd); runs down to 0
 var dig_duration := 0.25
@@ -144,7 +160,39 @@ func build() -> void:
 	for leg: Dictionary in legs:
 		hub += (leg["hip"] as Vector3) / float(legs.size())
 	BugParts.end()
+	lighten_far()
 	animate(0.0, 0.0, 0.0, true, false)
+
+# ---------- Lighter far off ----------
+# An ant is about eighty parts and eighty thousand triangles (the sculpted head alone is twenty-four thousand), and a
+# nest or a raid puts a dozen in view. Far off the legs and antennae are thinner than a pixel and the sculpt's detail
+# is lost. So the big body parts get simpler versions that Godot swaps in with distance (made once per mesh and
+# shared), and the thin parts are not drawn past THIN_SEE units.
+const THIN_SEE := 45.0
+const THIN_TRIS := 1500        # parts with fewer triangles than this are the thin ones (legs, antennae, hairs)
+static var lodded := {}        # mesh instance id -> the same mesh with levels of detail
+
+func lighten_far() -> void:
+	var stack: Array[Node] = [parts]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		stack.append_array(n.get_children())
+		var mi := n as MeshInstance3D
+		if mi == null or not (mi.mesh is ArrayMesh):
+			continue
+		var am := mi.mesh as ArrayMesh
+		var tris := 0
+		for si in am.get_surface_count():
+			var il := am.surface_get_array_index_len(si)
+			tris += (il if il > 0 else am.surface_get_array_len(si)) / 3
+		if tris < THIN_TRIS:
+			mi.visibility_range_end = THIN_SEE
+			mi.visibility_range_end_margin = 5.0
+			continue
+		var id := am.get_instance_id()
+		if not lodded.has(id):
+			lodded[id] = Trees.with_lods(am)
+		mi.mesh = lodded[id]
 
 # Rebuilds the body as another caste. Materials are kept, so anything holding them stays valid.
 func set_caste(c: int) -> void:
@@ -666,6 +714,80 @@ func air_foot(leg: Dictionary, rise: float, lift: float) -> Vector3:
 	var pushed := rest - Vector3(0, minf(lift, 0.8), 0)     # the ground it pushed off, left behind (the leg goes straight)
 	return tuck.lerp(pushed, smoothstep(0.3, 0.75, rise))
 
+# ---------- Dying ----------
+# The ant's death, over `k` from 0 to 1 (ant.gd die(), about DEATH_TIME long): it staggers, its legs giving way and the
+# head dropping; it keels over onto its side and then its back; and its legs curl in over the body the way a dead ant's
+# do, twitching a few times before they still. The antennae droop and stop. The whole model turns about its own long
+# axis (`roll` is how far, toward the side `fall_side`), lifted so it lies on the ground rather than sinking into it.
+var fall_side := 1.0
+var dead_k := 0.0
+var alive_pos := Vector3.INF   # where the model sat on the ant before it fell (put back by revive)
+
+func animate_death(k: float, delta: float) -> void:
+	dead_k = k
+	time += delta
+	var stagger := smoothstep(0.0, 0.25, k)
+	var over := smoothstep(0.18, 0.62, k)            # how far it has rolled: 0 upright, 1 on its back
+	var curl := smoothstep(0.35, 0.85, k)             # how far the legs have drawn in
+	var twitch := (1.0 - smoothstep(0.55, 1.0, k)) * smoothstep(0.3, 0.45, k)
+	# The roll: onto its side, then on over onto its back, about the middle of its body.
+	var roll := lerpf(0.0, PI * 0.93, over) * fall_side
+	var lie := 0.16 * sin(over * PI * 0.5)            # lifted by about its own half-height while on its side and back
+	if alive_pos == Vector3.INF:
+		alive_pos = position
+	rotation = Vector3(0.0, 0.0, roll)
+	position = alive_pos + Vector3(0.0, lie * scale.y, 0.0)
+	# The body sags as the legs give, and the gaster and head go slack.
+	torso.transform = Transform3D(Basis.from_euler(Vector3(0.12 * stagger, 0.0, 0.0)), hub + Vector3(0, -0.06 * stagger * (1.0 - over), 0) - Basis.from_euler(Vector3(0.12 * stagger, 0.0, 0.0)) * hub)
+	head_pivot.rotation = Vector3(lerpf(0.0, 0.45, stagger), 0.0, 0.0)
+	gaster_pivot.rotation = Vector3(lerpf(0.0, -0.18, stagger), 0.0, 0.0)
+	body_root.position.y = 0.0
+	for i in legs.size():
+		var leg: Dictionary = legs[i]
+		var hip: Vector3 = leg["hip"]
+		var rest: Vector3 = leg["rest"]
+		# Splayed as it staggers, then drawn in tight to the underside, feet together over the body.
+		var splay := rest + (rest - Vector3(hip.x, rest.y, hip.z)) * 0.25 * stagger * (1.0 - curl)
+		var tucked := hip.lerp(rest, 0.28) + Vector3(-float(leg["side"]) * 0.05, -0.04, 0.0)
+		var foot := splay.lerp(tucked, curl)
+		var j := sin(time * (19.0 + float(i) * 2.3) + float(i)) * 0.05 * twitch
+		foot += Vector3(0.0, j, j * 0.6)
+		var cur: Vector3 = leg["foot"]
+		cur = cur.lerp(foot, clampf(delta * 18.0, 0.0, 1.0))
+		leg["foot"] = cur
+		solve_leg(leg, cur)
+	# The antennae droop and fold back along the head.
+	for an: Dictionary in antennae:
+		var side: float = an["side"]
+		var yaw := lerpf(0.95, 0.6, curl)
+		var pitch := lerpf(0.62, -0.25, stagger)
+		var sdir := Vector3(sin(yaw) * cos(pitch) * side, sin(pitch), -cos(yaw) * cos(pitch))
+		var scape_len: float = an["scape_len"]
+		place(an["scape"], Vector3.ZERO, sdir * scape_len)
+		var p := sdir * scape_len
+		var fp := lerpf(-0.3, -0.9, curl) + sin(time * 23.0 + side) * 0.08 * twitch
+		var fy := 0.1
+		var segs: Array = an["segs"]
+		var lens: Array = an["lens"]
+		for k2 in segs.size():
+			var fd := Vector3(sin(fy) * cos(fp) * side, sin(fp), -cos(fy) * cos(fp))
+			var q := p + fd * float(lens[k2])
+			place(segs[k2], p, q)
+			p = q
+			fp -= 0.09
+			fy += 0.04
+
+# Back on its feet (once it has woken somewhere: ant.gd respawn).
+func revive() -> void:
+	dead_k = 0.0
+	rotation = Vector3.ZERO
+	if alive_pos != Vector3.INF:
+		position = alive_pos
+		alive_pos = Vector3.INF
+	sway(Vector3.ZERO, Vector3.ZERO)
+	head_pivot.rotation = Vector3.ZERO
+	gaster_pivot.rotation = Vector3.ZERO
+
 # speed: signed share of walking speed (negative walks backward, above 1 is a sprint).
 # turn: turning speed in radians per second (positive turns left). grounded: feet on a surface.
 # air_rise and air_lift: the jump's progress, in the air (see air_foot). The default hangs the legs ready to land.
@@ -675,8 +797,19 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 	var dir := signf(speed) if absf(speed) > 0.05 else 1.0
 	if swimming:
 		drive = 0.8
-	walk_phase += delta * STEP_RATE * drive * dir
-	var stride := STRIDE * clampf(drive, 0.0, 1.0)
+	var stride := STRIDE * clampf(drive, 0.35, 1.0)
+	if delta > 0.0:
+		dt_avg = lerpf(dt_avg, delta, 0.05)
+	var hz := 0.0
+	if swimming:
+		hz = SWIM_HZ
+	else:
+		if absf(speed) > 0.05:
+			hz = absf(speed) * REF_SPEED * DUTY / stride   # the feet keep to the ground
+		hz = maxf(hz, PIVOT_HZ * clampf(absf(turn) * 0.5, 0.0, 1.0))
+		hz = minf(hz, minf(MAX_STEP_HZ, 0.33 / maxf(dt_avg, 0.001)))
+	walk_phase += delta * TAU * hz * dir
+	ground_t = ground_t + delta if grounded and not swimming else 0.0
 	# Chamber bites cycle smoothly without restarting the overall excavation animation.
 	var dig_k := 1.0
 	if dig_pulse > 0.0:
@@ -701,8 +834,11 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 				dz = lerpf(0.5, -0.5, smoothstep(0.0, 1.0, s))   # lifted, swinging forward
 				lift = sin(PI * s)
 			# When turning, each side's feet also sweep sideways around the body.
-			var side_sweep := turn * 0.05 * float(leg["side"]) * signf(rest.z) if absf(speed) < 0.3 else 0.0
+			# Turning on the spot, the legs shuffle round: front and back feet sweep opposite ways.
+			var side_sweep := clampf(turn, -1.5, 1.5) * 0.09 * float(leg["side"]) * signf(rest.z) if absf(speed) < 0.3 else 0.0
 			foot = rest + Vector3(side_sweep * dz, lift * STEP_HEIGHT * clampf(drive, 0.4, 1.0), dz * stride)
+			if not swimming:
+				foot = FootGround.onto(self, foot, rest.y, (float(leg["lf"]) + float(leg["lt"])) * 0.6, (float(leg["lf"]) + float(leg["lt"])) * 0.5)
 			if swimming:
 				foot.y = rest.y + 0.18 + sin(walk_phase + float(leg["phase"]) * TAU) * 0.06
 		if lunge > 0.0 and rest.z < -0.15:
@@ -714,6 +850,10 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		# pushed, which moves smoothly anyway).
 		var cur: Vector3 = leg["foot"]
 		var rate := 60.0 if not grounded and not swimming and air_rise > 0.75 else 30.0
+		# Walking, the feet follow their steps exactly (eased, a quick patter would be smoothed into sliding feet); the
+		# easing is only for the moment of landing or coming out of the water.
+		if grounded and not swimming:
+			rate = lerpf(30.0, 1000.0, clampf(ground_t / 0.2, 0.0, 1.0))
 		cur = cur.lerp(foot, clampf(delta * rate, 0.0, 1.0)) if delta > 0.0 else foot
 		leg["foot"] = cur
 		solve_leg(leg, cur)
@@ -731,23 +871,35 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 		var breath := 1.0 + sin(time * 1.2) * 0.018
 		gaster_pivot.scale = Vector3(breath, breath, 1.0 + (breath - 1.0) * 0.5)
 
-	# Antennae: the scape swings and the funiculus curls, each side on its own rhythm.
+	# Antennae: the scape swings and the funiculus curls, each side on its own rhythm. Walking, they take turns tapping
+	# the ground ahead; something close, and both reach out toward it.
+	sniff = move_toward(sniff, 1.0 if sniff_on else 0.0, delta * 3.0)
+	var walking := clampf(absf(speed) * 1.5, 0.0, 1.0) * (0.0 if swimming or not grounded else 1.0)
 	for an: Dictionary in antennae:
 		var side: float = an["side"]
 		var busy := 0.6 + 0.4 * minf(drive, 1.0)
-		var yaw := 0.95 + sin(time * 1.7 + side * 1.3) * 0.14 * busy
-		var pitch := 0.62 + sin(time * 1.1 + side) * 0.1
+		var tap := pow(maxf(0.0, sin(time * TAU * TAP_HZ + (0.0 if side > 0.0 else PI))), 3.0) * walking * (1.0 - sniff)
+		var yaw := 0.95 + sin(time * 1.7 + side * 1.3) * 0.14 * busy - tap * 0.3
+		var pitch := 0.62 + sin(time * 1.1 + side) * 0.1 - tap * TAP_DIP
 		var sdir := Vector3(sin(yaw) * cos(pitch) * side, sin(pitch), -cos(yaw) * cos(pitch))
 		var root: Node3D = an["root"]
+		var tdir := Vector3.ZERO
+		if sniff > 0.01 and root.is_inside_tree():
+			tdir = (root.global_transform.affine_inverse() * sniff_target).normalized()
+			tdir = (tdir + Vector3(side * 0.18, 0.05, 0.0)).normalized()   # the two a little apart
+			if tdir.length() > 0.5:
+				sdir = sdir.slerp(tdir, sniff * 0.85)
 		var scape_len: float = an["scape_len"]
 		place(an["scape"], Vector3.ZERO, sdir * scape_len)
 		var p := sdir * scape_len
 		var fy := -0.05 + sin(time * 2.3 + side * 0.7) * 0.1 * busy
-		var fp := -0.3 + sin(time * 1.9 + side * 2.0) * 0.12 * busy
+		var fp := -0.3 + sin(time * 1.9 + side * 2.0) * 0.12 * busy - tap * 0.45
 		var segs: Array = an["segs"]
 		var lens: Array = an["lens"]
 		for k in segs.size():
 			var fd := Vector3(sin(fy) * cos(fp) * side, sin(fp), -cos(fy) * cos(fp))
+			if tdir.length() > 0.5:
+				fd = fd.slerp(tdir, sniff * 0.7)
 			var q := p + fd * float(lens[k])
 			place(segs[k], p, q)
 			p = q

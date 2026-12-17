@@ -64,6 +64,15 @@ func die() -> void:
 	died.emit(self)
 
 func _physics_process(delta: float) -> void:
+	# Timed for the F3 screen (perf_monitor.gd): how much of each physics step each kind of creature takes.
+	if not PerfMonitor.timing_physics:
+		physics_step(delta)
+		return
+	var t0 := Time.get_ticks_usec()
+	physics_step(delta)
+	PerfMonitor.add_physics(String(get_script().get_global_name()), Time.get_ticks_usec() - t0)
+
+func physics_step(delta: float) -> void:
 	if dead:
 		sim_skip = false
 		death_time += delta
@@ -238,6 +247,33 @@ func can_see_ant() -> bool:
 	var hit := cast(from, ant.global_position + Vector3(0, 0.5, 0))
 	return hit.is_empty()
 
+# A big animal stands on its legs, spread wide, not on the point under its middle: a hole narrower than its body (one
+# you dug, a pit between rocks) is bridged, not fallen into. The height it stands at is the second highest of four
+# points round its footprint (so one foot on a pebble does not lift it), never lower than the ground under its middle.
+const BRIDGE_FROM := 1.2       # body radius (times size) from which it does this
+const FOOT_SPREAD := 0.6       # how far out the four points are, as a share of the body radius
+
+func footprint_height(at: Vector3) -> float:
+	var r := body_radius * size * FOOT_SPREAD
+	var fwd := Vector3(forward.x, 0.0, forward.z)
+	fwd = fwd.normalized() if fwd.length() > 0.01 else Vector3.FORWARD
+	var side := fwd.cross(Vector3.UP)
+	var heights: Array[float] = []
+	for off: Vector3 in [fwd * r, -fwd * r, side * r, -side * r]:
+		var from := at + off + Vector3.UP * (1.2 * size)
+		var hit := cast(from, at + off + Vector3.DOWN * (2.0 * size))
+		if hit.is_empty() or body_depth(hit["position"]) > IN_EARTH or (hit["normal"] as Vector3).y <= 0.05:
+			continue
+		heights.append((hit["position"] as Vector3).y)
+	if heights.size() < 2:
+		return -INF
+	heights.sort()
+	return heights[heights.size() - 2]
+
+# ---------- Its body on the ground ----------
+# The body's pose on uneven ground and its weight (springs) live in ground_pose.gd, shared with the spiders.
+var pose := GroundPose.new()
+
 # Rest on the ground below, tilt with it, and fall if there isn't any.
 # A ray that hits a surface from behind means we have ended up inside the ground,
 # so in that case we climb back out instead of sinking further.
@@ -249,8 +285,10 @@ func stick_to_ground(delta: float) -> void:
 		if climbing:
 			climb_stick(delta)
 			if climbing:
+				pose.relax(self, body_root, delta)
 				return
 		if water_float(delta):
+			pose.relax(self, body_root, delta)
 			return
 	# Inside the earth anyway (the ground was dug or built around it, or it was knocked in): it goes
 	# back to the last place it stood, instead of falling through or climbing up through the rock.
@@ -275,13 +313,20 @@ func stick_to_ground(delta: float) -> void:
 			inside = true   # a back face or a ceiling: we are inside rock
 			continue
 		found = true
+		if fall_speed > 7.0:
+			pose.impact(clampf(fall_speed / 16.0, 0.3, 1.0))   # it lands with a thump
 		fall_speed = 0.0
 		up = Creature.safe_up(up, n, minf(1.0, 8.0 * delta))
-		global_position = global_position.lerp(hit["position"], minf(1.0, 18.0 * delta))
+		var rest_at: Vector3 = hit["position"]
+		if body_radius * size > BRIDGE_FROM:
+			rest_at.y = maxf(rest_at.y, footprint_height(rest_at))
+		pose.ground(self, body_root, rest_at, n, delta)
+		global_position = global_position.lerp(rest_at, minf(1.0, 18.0 * delta))
 		if body_depth(global_position) < IN_EARTH:
 			last_good = global_position
 		break
 	if not found:
+		pose.relax(self, body_root, delta)
 		if inside:
 			global_position.y += 7.0 * delta   # scramble up out of the ground (a steep bank it is climbing)
 		else:

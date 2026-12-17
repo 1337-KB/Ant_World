@@ -64,7 +64,7 @@ var glow_mat: StandardMaterial3D
 
 func setup(main: Main) -> void:
 	m = main
-	sand_fx = make_particles(3600, 0.8, Vector3(16.0, 5.0, 16.0), soft_dot(), Color(1, 1, 1), 0.03, 0.05)
+	sand_fx = make_particles(2200, 0.8, Vector3(14.0, 5.0, 14.0), soft_dot(), Color(1, 1, 1), 0.03, 0.05)
 	var sq := sand_fx.draw_pass_1 as QuadMesh   # grains are drawn as short streaks along their flight
 	sq.size = Vector2(0.035, 0.7)
 	var smat := ShaderMaterial.new()
@@ -79,10 +79,12 @@ func setup(main: Main) -> void:
 	spm.spread = 6.0
 	spm.initial_velocity_min = 22.0
 	spm.initial_velocity_max = 34.0
-	sand_puffs = make_particles(110, 3.2, Vector3(18.0, 3.0, 18.0), soft_dot(), Color(1, 1, 1), 1.0, 1.6)
-	var wq := sand_puffs.draw_pass_1 as QuadMesh   # long ragged sheets of dust blowing past (effects.gd wisps)
-	wq.size = Vector2(11.0, 3.5)
-	wq.material = Effects.wisp_material(Color(0.7, 0.54, 0.34, 0.5), 11.0 / 3.5, 0.06)
+	# Long ragged sheets of dust blowing past (effects.gd wisps). Each is a big see-through sheet the graphics card draws
+	# over the whole screen behind it, so there are few of them, a little more solid each, kept off the camera.
+	sand_puffs = make_particles(40, 3.2, Vector3(18.0, 3.0, 18.0), soft_dot(), Color(1, 1, 1), 1.0, 1.4)
+	var wq := sand_puffs.draw_pass_1 as QuadMesh
+	wq.size = Vector2(10.0, 3.2)
+	wq.material = Effects.wisp_material(Color(0.7, 0.54, 0.34, 0.65), 10.0 / 3.2, 0.06, 1.5, Vector2(2.5, 6.0))
 	var ppm := sand_puffs.process_material as ParticleProcessMaterial
 	ppm.direction = Vector3(1.0, 0.02, 0.35)
 	ppm.spread = 8.0
@@ -127,7 +129,7 @@ void fragment() {
 	float d = -VERTEX.z;
 	a *= smoothstep(0.5, 2.5, d) * (1.0 - smoothstep(12.0, 22.0, d));
 	ALBEDO = vec3(0.72, 0.57, 0.38);
-	ALPHA = a * 0.6 * COLOR.a;
+	ALPHA = a * 0.75 * COLOR.a;   // (fewer grains than before, each a little stronger)
 }
 """
 

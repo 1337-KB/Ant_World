@@ -1011,6 +1011,7 @@ func run() -> void:
 	directional_ant.take_damage(2.0)
 	check(direction_hud.damage_marks.is_empty(), "Zero or source-free damage showed a direction.")
 	directional_ant.take_damage(200.0, Vector3.LEFT)
+	directional_ant.finish_dying()   # (the death plays out over DEATH_TIME in play)
 	check(direction_hud.damage_marks.is_empty(), "Damage direction persisted after respawn.")
 	check(is_zero_approx(direction_hud.dodge_protection()), "Dodge feedback appeared without protection.")
 	directional_ant.start_dash()

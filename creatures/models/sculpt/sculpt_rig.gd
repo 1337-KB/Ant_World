@@ -25,6 +25,7 @@ var legs: Array = []
 var phase := 0.0
 var leg_drop := 0.22          # how steeply each foot's last segment slopes down to the ground (radians)
 var knee_out := 0.35          # knees are pushed up and this much outward
+var on_ground := true         # feet find the real ground under them (off while it flies, swims or is in the air)
 
 # Where a leg's knee and ankle go so its foot tip lands on `foot`: the last segment (tarsus) slopes down to the foot from
 # the outside by `drop`, and the femur and tibia bend to reach its top, the knee pushed up and `out` outward. The designs
@@ -140,6 +141,10 @@ func step_legs(speed: float, delta: float, moving: bool, stride: float, duty: fl
 				along = lerpf(0.5, -0.5, smoothstep(0.0, 1.0, s))
 				up = sin(PI * s)
 			target = rest + Vector3(0.0, up * lift * maxf(drive, 0.4), along * stride * drive)
+		if on_ground:
+			# Onto whatever is really under the foot: up onto a stone, down into a dip (foot_ground.gd).
+			var reach := float(leg["l1"]) + float(leg["l2"])
+			target = FootGround.onto(leg.get("space", body), target, rest.y, reach * 0.65, reach * 0.55)
 		var foot: Vector3 = leg["foot"]
 		leg["foot"] = foot.lerp(target, clampf(delta * 20.0, 0.0, 1.0)) if delta > 0.0 else target
 		place(leg)

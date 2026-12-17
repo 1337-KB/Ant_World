@@ -12,6 +12,8 @@ var spray: LiquidStream        # the acid spray (combat/liquid_stream.gd)
 var wet_t := 0.0
 var douse_wet_t := 0.0
 var rock_cd := 0.0
+var bomb_cd := 0.0            # acid bomb reload (AcidBomb.RELOAD); counts down in main.gd
+var bomb_msg_at := 0          # when the "reloading" message may show again
 var class_menu_open := false
 var class_open_frame := -1
 var class_layer: CanvasLayer
@@ -275,8 +277,14 @@ func throw_ammo() -> void:
 	if m.ant.acid_bombs <= 0:
 		m.show_message("No acid bombs. Press Y to craft them from acid.")
 		return
+	if bomb_cd > 0.0:
+		if Time.get_ticks_msec() > bomb_msg_at:
+			bomb_msg_at = Time.get_ticks_msec() + 1500
+			m.show_message("Acid bomb reloading: %.1f s." % bomb_cd)
+		return
 	m.ant.acid_bombs -= 1
 	rock_cd = Main.ROCK_COOLDOWN
+	bomb_cd = AcidBomb.RELOAD
 	var aim := -m.ant.camera.global_transform.basis.z
 	var bomb := AcidBomb.new()
 	bomb.world = m.world

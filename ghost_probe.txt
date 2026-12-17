@@ -1,0 +1,8 @@
+Ant at (361.9, 47.2, -9398.3), biome 0, day 57 2026-12-15T16:54:24
+Straight below: StaticBody3D (@StaticBody3D@126125, body @StaticBody3D@126125) in region at (358.6, 43.1, -9396.8): 4 meshes, 4 drawn, 0 hidden, 0 see-through; shapes [ConcavePolygon (32.9, 51.6, 35.2)]; meta [climbable, burn_r, cover_key, appeared]; process on at (361.9, 47.2, -9398.3)
+Near: terrain ground
+
+Ant at (8.0, 44.0, 8.0), biome 0, day 57 2026-12-15T20:46:19
+Straight below: terrain ground at (8.0, 44.0, 8.0)
+Near: terrain ground
+

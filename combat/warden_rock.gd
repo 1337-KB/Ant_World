@@ -27,6 +27,7 @@ func launch(from: Vector3, target: Vector3, flight: float) -> void:
 	spin = Vector3(randf_range(-6, 6), randf_range(-6, 6), randf_range(-6, 6))
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = randi()
 	var rock: Dictionary = RockMaker.pick(RADIUS, rng)

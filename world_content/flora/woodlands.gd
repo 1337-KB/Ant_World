@@ -15,7 +15,7 @@ const EDGE_MIX := 110.0        # how far trees near a border reach into the neig
 
 const TYPES := {
 	Main.FOREST: [["Mixed forest", 1.0], ["Oak woodland", 1.0], ["Birch grove", 1.0], ["Autumn maple wood", 1.0], ["Spruce taiga", 1.0], ["Ancient grove", 0.35]],
-	Main.SWAMP: [["Willow marsh", 1.0], ["Cypress bayou", 1.0], ["Mangrove tangle", 0.8]],
+	Main.SWAMP: [["Cypress swamp", 1.0], ["Cypress bayou", 1.0], ["Mangrove tangle", 0.45]],
 	Main.SAVANNA: [["Acacia plain", 1.0], ["Baobab stand", 0.8], ["Marula scrub", 1.0]],
 	Main.DESERT: [["Cactus flats", 1.0], ["Joshua tree desert", 1.0], ["Palm oasis", 0.6]],
 	Main.HIGHLANDS: [["Pine slopes", 1.0], ["Larch woods", 1.0], ["Wind-bent ridge", 0.8]],
@@ -130,7 +130,7 @@ const LOOK := {
 		"under": [1.5, {10: 3.0, 12: 3.0, 15: 2.0, 24: 2.0, 18: 1.5, 0: 0.15, 1: 0.15, 2: 0.15, 3: 0.15, 4: 0.15, 22: 0.15}]},
 	"Ancient grove": {"ground": [Color(0.7, 0.95, 0.7), Color(0.12, 0.24, 0.05), 0.55], "light": [Color(0.84, 0.96, 0.88), 0.7],
 		"under": [1.6, {18: 5.0, 10: 4.0, 17: 2.5, 15: 1.5, 0: 0.1, 1: 0.1, 2: 0.1, 3: 0.1, 4: 0.1, 22: 0.1}]},
-	"Willow marsh": {"ground": [Color(0.91, 1.0, 0.83), Color(0.24, 0.27, 0.12), 0.22], "light": [Color(0.98, 1.02, 0.94), 0.2],
+	"Cypress swamp": {"ground": [Color(0.91, 1.0, 0.83), Color(0.24, 0.27, 0.12), 0.22], "light": [Color(0.98, 1.02, 0.94), 0.2],
 		"under": [1.0, {6: 2.0, 18: 1.7, 10: 1.2}]},
 	"Cypress bayou": {"ground": [Color(0.8, 0.85, 0.75), Color(0.1, 0.08, 0.05), 0.3], "light": [Color(0.92, 0.98, 0.9), 0.45],
 		"under": [1.3, {6: 0.8, 18: 1.5, 17: 2.0, 15: 1.7}]},
@@ -281,15 +281,9 @@ static func plant(c: Content, x: float, z: float, rng: RandomNumberGenerator, bi
 			else:
 				c.add_spruce(x, z, rng)
 		"Cypress bayou":
-			if roll < 0.85:
-				tree(c, x, z, rng, "cypress")
-			else:
-				c.add_willow(x, z, rng)
+			swamp_tree(c, x, z, rng, "cypress")
 		"Mangrove tangle":
-			if roll < 0.8:
-				tree(c, x, z, rng, "mangrove")
-			else:
-				c.add_willow(x, z, rng)
+			swamp_tree(c, x, z, rng, "mangrove")
 		"Baobab stand":
 			if roll < 0.35:
 				if not c.near_obstacle(x, z, 20.0):
@@ -356,6 +350,31 @@ static func plant(c: Content, x: float, z: float, rng: RandomNumberGenerator, bi
 		_:
 			return false
 	return true
+
+# ---------- Swamp trees ----------
+# Swamps are bald cypress, as in a real southern swamp (or mangrove in a mangrove tangle). Willows grow where they do
+# in life: on the banks of open water and streams, and round the swamp's drier edges where it meets other land, with
+# only the odd one out in the deep swamp.
+const WILLOW_BANK := 8.0       # this close to a pool's edge is its bank
+const WILLOW_STREAM := 10.0    # and this close to a stream
+const WILLOW_EDGE := 0.55      # below this much swamp (biome weight), it is the swamp's edge
+const WILLOW_STRAY := 0.05     # the chance of a willow anywhere else
+
+static func swamp_tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String) -> void:
+	if willow_spot(c, x, z, rng):
+		c.add_willow(x, z, rng)
+	else:
+		tree(c, x, z, rng, kind)
+
+static func willow_spot(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> bool:
+	var stray := rng.randf() < WILLOW_STRAY
+	if c.terrain.near_pool(x, z, WILLOW_BANK):
+		return true
+	if c.terrain.streams != null and c.terrain.streams.near(x, z, WILLOW_STREAM):
+		return true
+	if float(c.terrain.biome_weights(x, z)[3]) < WILLOW_EDGE:
+		return true
+	return stray
 
 static func tree(c: Content, x: float, z: float, rng: RandomNumberGenerator, kind: String) -> void:
 	if c.terrain.near_pool(x, z, 2.5) or not c.inland(x, z):

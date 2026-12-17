@@ -129,6 +129,10 @@ func run() -> void:
 	var outposts := Outposts.new()
 	outposts.m = game
 	made.append(outposts)
+	var home := Placeable.new()   # (a queen far away: with no queen you wake somewhere random)
+	game.add_child(home)
+	home.global_position = Vector3(5000, 0, 5000)
+	game.queen = home
 	var woke := outposts.pick_spawn(door + Vector3(20, 0, 0))
 	check(Vector2(woke.x, woke.z).distance_to(Vector2(door.x, door.z)) < 1.0 and outposts.last_spot == "the nest you took",
 		"You did not wake at the nest you took, nearest where you fell.")

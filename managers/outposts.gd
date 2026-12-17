@@ -52,8 +52,13 @@ func placement_problem(at: Vector3) -> String:
 			return "Too close to another outpost (at least %d units apart)." % int(MIN_GAP)
 	return ""
 
-# Where to respawn: the queen, the outpost or the nest taken from the red ants (dominion.gd) nearest to where you fell.
+# Where to respawn. With a queen: the nest chamber you last slept in, or else whichever of the queen, your outposts and
+# the nests taken from rival ants (dominion.gd) is nearest to where you fell. Without a queen there is no home to wake
+# in: you wake somewhere random in the world (random_spot), and have to find your way.
 func pick_spawn(died_at: Vector3) -> Vector3:
+	if not is_instance_valid(m.queen):
+		last_spot = "a strange place, far from home"
+		return random_spot()
 	# The nest chamber you last used comes first (sleeping.gd).
 	if m.sleeping != null:
 		var bed := m.sleeping.respawn_spot()
@@ -79,6 +84,29 @@ func pick_spawn(died_at: Vector3) -> Vector3:
 			best = p + Vector3.UP * SPAWN_LIFT
 			last_spot = "the nest you took"
 	return best
+
+const RANDOM_EDGE := 600.0    # a random waking spot keeps this far inside the world's edge
+const RANDOM_TRIES := 300
+
+## Somewhere random in the world to wake up: on dry, fairly level ground, out of lakes, ponds and rivers, and clear of
+## rival ant nests (their clearings, ant_colonies.gd).
+func random_spot() -> Vector3:
+	var t := m.terrain
+	var reach := float(Main.HALF) - RANDOM_EDGE
+	for i in RANDOM_TRIES:
+		var x := randf_range(-reach, reach)
+		var z := randf_range(-reach, reach)
+		if t.near_pool(x, z, 1.4) or m.ant_colonies.blocks(x, z):
+			continue
+		var sm := t.streams.sample(x, z)
+		if not sm.is_empty() and float(sm["d"]) < float(sm["w"]) + 8.0:
+			continue
+		var h := t.ground_height(x, z)
+		var slope := maxf(absf(t.ground_height(x + 3.0, z) - h), absf(t.ground_height(x, z + 3.0) - h))
+		if slope > 2.0 or (i < RANDOM_TRIES / 2 and h < t.ground_height(x + 12.0, z) - 6.0):
+			continue   # steep, or (while there is choice) the bottom of a pit
+		return Vector3(x, h + SPAWN_LIFT, z)
+	return m.ant.spawn_point   # (no dry ground found at all: the start)
 
 # Where home is from p: your queen, your nearest outpost or taken nest, or the start with no queen.
 func home_from(p: Vector3) -> Vector3:

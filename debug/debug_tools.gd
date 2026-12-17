@@ -96,6 +96,13 @@ func build_spots() -> void:
 			spots.append({"name": "Nearest " + kind[1], "xz": SavannaLandmarks.viewpoint(site)})
 		else:
 			print("[savanna] no %s found in the world" % kind[1])
+	var circle := nearest_shrine(Main.HIGHLANDS)
+	if circle != Vector3.INF:
+		# Just outside the ring of stones, looking in at the altar (the Keeper waits inside). First in the list, so the
+		# first press of the teleport key goes there.
+		spots.insert(0, {"name": "Nearest highlands relic (stone circle)", "xz": Vector2(circle.x + circle.z + 6.0, circle.y)})
+	else:
+		print("[relic] no highlands stone circle found near the start")
 	for kind in [["hollow_log", "hollow log (forest)"], ["antler", "shed antler (tundra)"]]:
 		var site := RareFinds.find_nearest(m.content, kind[0], Main.STORAGE_XZ)
 		if not site.is_empty():
@@ -275,19 +282,41 @@ func force_worm() -> void:
 	var spot := m.ant.global_position - cam.global_transform.basis.z * 5.0 + m.ant.basis.y * 0.8
 	m.pop.spawn_worm(spot)
 
-# Slash key: a boss bursts out in front of you, cycling spider, beetle, centipede, worm. For testing.
+# Slash key: a boss bursts out in front of you, cycling spider, beetle, centipede, worm, mantis, scorpion. For testing.
 var boss_index := 0
 func force_boss() -> void:
 	var cam := m.ant.camera
 	var spot := m.ant.global_position - cam.global_transform.basis.z * 14.0
 	spot.y = m.terrain.ground_height(spot.x, spot.z) + 0.5
-	var kinds := ["spider", "beetle", "centipede", "worm", "mantis"]
+	var kinds := ["spider", "beetle", "centipede", "worm", "mantis", "scorpion"]
 	var kind: String = kinds[boss_index % kinds.size()]
 	boss_index += 1
 	if kind == "worm":
 		m.pop.spawn_worm(m.ant.global_position - cam.global_transform.basis.z * 6.0 + m.ant.basis.y * 0.8, true)
 	else:
 		m.pop.spawn_boss(kind, spot)
+
+# The nearest relic shrine of a biome to the start, searched region by region in widening rings, as
+# Vector3(x, z, radius), or Vector3.INF if there is none within reach.
+func nearest_shrine(biome: int) -> Vector3:
+	var here := m.stream.region_key(Main.STORAGE_XZ.x, Main.STORAGE_XZ.y)
+	for r in 120:
+		var best := Vector3.INF
+		var best_d := INF
+		for dx in range(-r, r + 1):
+			for dz in range(-r, r + 1):
+				if maxi(absi(dx), absi(dz)) != r:
+					continue   # only the ring at distance r
+				var sh = m.content.shrine_at(here + Vector2i(dx, dz))
+				if sh == null or m.terrain.biome_at(sh.x, sh.y) != biome:
+					continue
+				var d := Vector2(sh.x, sh.y).distance_to(Main.STORAGE_XZ)
+				if d < best_d:
+					best_d = d
+					best = sh
+		if best != Vector3.INF:
+			return best
+	return Vector3.INF
 
 func teleport(step: int) -> void:
 	if spots.is_empty():
@@ -342,7 +371,7 @@ func print_nearest_lakes() -> void:
 	for i in mini(5, found.size()):
 		print("  ", found[i].round(), "  distance ", int(found[i].length()))
 
-# ---------- What am I standing on? (F6) ----------
+# ---------- What am I standing on? (Backspace) ----------
 
 # For tracking down things you bump into but cannot see: lists everything solid within a few units of the ant, what
 # it is, where it belongs, and whether anything of it is drawn (hidden, see-through, still fading in, or no mesh).

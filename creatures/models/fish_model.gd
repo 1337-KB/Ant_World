@@ -13,7 +13,9 @@ extends Node3D
 #                duck-bill snout, olive-brown with dark wavy bars, a dark bar under the eye and red
 #                fins. Its eyes glow faintly red, the game's warning that it bites.
 #
-# Fish.gd wags `tail` (rotation.y) at the base of the tail fin.
+# Fish.gd wags `tail` (rotation.y) at the base of the tail fin, and bends the body with pose(): the body is skinned
+# to a short spine of four bones (the head end stiff, the back three turning), so it curves into a C to turn and
+# sends a wave down to the tail as it swims, as a real fish does.
 
 enum { PUMPKINSEED, SHINER, PERCH, PICKEREL }
 
@@ -38,6 +40,10 @@ var tail: Node3D
 var skin_mat: StandardMaterial3D
 var fin_mat: StandardMaterial3D
 var L := 1.5
+var body: MeshInstance3D
+var skel: Skeleton3D
+const SPINE := [0.3, 0.5, 0.68, 0.85]    # where the bones turn, along the body (t, 0 snout to 1 tail base)
+static var skinned := {}                 # kind -> the body mesh with its bone weights, shared
 
 func _ready() -> void:
 	BugParts.begin("fish%d" % kind)
@@ -50,6 +56,7 @@ func _ready() -> void:
 	build_head()
 	BugParts.end()
 	build_fins()
+	rig()
 
 # Body height and width along the body (t = 0 snout, 1 tail base).
 func height(t: float) -> float:
@@ -108,7 +115,7 @@ func build_body() -> void:
 			# The gill cover's back edge.
 			c *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.012, absf(t - head_t + 0.04 * up)))
 			return c, 2.0)
-	BugParts.add(self, mesh, skin_mat)
+	body = BugParts.add(self, mesh, skin_mat)
 
 func build_head() -> void:
 	var head_t: float = K["head"]
@@ -167,6 +174,7 @@ func build_fins() -> void:
 	var h0: float = K["h"]
 	# Dorsal fin(s), standing up along the back (the fin's plane is vertical: x -> up).
 	var dorsal := Node3D.new()
+	dorsal.name = "dorsal"
 	dorsal.rotation.z = PI * 0.5
 	add_child(dorsal)
 	var outs: Array = []
@@ -194,6 +202,7 @@ func build_fins() -> void:
 		first = false
 	# Anal fin underneath (the plane is vertical too, pointing down).
 	var anal := Node3D.new()
+	anal.name = "anal"
 	anal.rotation.z = -PI * 0.5
 	add_child(anal)
 	var az0 := z_at(0.6 if kind != PICKEREL else 0.7)
@@ -231,3 +240,90 @@ func build_fins() -> void:
 		Vector2(0.0, 0.08 + tl * (1.0 - fork * 0.75)),
 		Vector2(span * (1.0 - fork) * 0.35, 0.08 + tl * (1.0 - fork * 0.55)), Vector2(span, 0.08 + tl), Vector2(ped_h * 0.8, 0.08)])
 	BugParts.add(tail_plane, fin(ol2, col, 60.0), fin_mat)
+
+# ---------- The spine ----------
+
+func spine_z(i: int) -> float:
+	return z_at(SPINE[i])
+
+# Each point of the body follows the bones around it: fully the nearest bone in the middle of its piece, blending
+# into the next across each joint, so the skin bends smoothly.
+func weights_at(z: float) -> Array:
+	var centres: Array = [spine_z(0)]
+	for i in range(1, 4):
+		var end := spine_z(i + 1) if i < 3 else z_at(1.0)
+		centres.append((spine_z(i) + end) * 0.5)
+	if z <= centres[0]:
+		return [0, 0, 1.0]
+	for i in 3:
+		if z <= centres[i + 1]:
+			var u := (z - float(centres[i])) / (float(centres[i + 1]) - float(centres[i]))
+			u = u * u * (3.0 - 2.0 * u)
+			return [i, i + 1, u]
+	return [3, 3, 1.0]
+
+func skinned_body(src: Mesh) -> ArrayMesh:
+	if skinned.has(kind):
+		return skinned[kind]
+	var out := ArrayMesh.new()
+	for si in src.get_surface_count():
+		var a := src.surface_get_arrays(si)
+		var vs: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var bones := PackedInt32Array()
+		var ws := PackedFloat32Array()
+		bones.resize(vs.size() * 4)
+		ws.resize(vs.size() * 4)
+		for i in vs.size():
+			var w := weights_at(vs[i].z)
+			bones[i * 4] = w[0]
+			bones[i * 4 + 1] = w[1]
+			ws[i * 4] = 1.0 - float(w[2])
+			ws[i * 4 + 1] = float(w[2])
+		a[Mesh.ARRAY_BONES] = bones
+		a[Mesh.ARRAY_WEIGHTS] = ws
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	skinned[kind] = out
+	return out
+
+func rig() -> void:
+	skel = Skeleton3D.new()
+	skel.name = "Spine"
+	add_child(skel)
+	var skin := Skin.new()
+	for i in 4:
+		skel.add_bone("b%d" % i)
+		var rest := Transform3D(Basis.IDENTITY, Vector3(0, 0, spine_z(i) - (spine_z(i - 1) if i > 0 else 0.0)))
+		if i > 0:
+			skel.set_bone_parent(i, i - 1)
+		skel.set_bone_rest(i, rest)
+		skel.set_bone_pose(i, rest)
+		skin.add_bind(i, Transform3D(Basis.IDENTITY, Vector3(0, 0, -spine_z(i))))
+	body.mesh = skinned_body(body.mesh)
+	body.skin = skin
+	body.skeleton = NodePath("../Spine")
+	# The fins and the tail ride on the bone under them.
+	for pair: Array in [[tail, 3], [find_fin("dorsal"), 1], [find_fin("anal"), 2]]:
+		var n: Node3D = pair[0]
+		if n == null:
+			continue
+		var at := BoneAttachment3D.new()
+		at.bone_idx = int(pair[1])
+		skel.add_child(at)
+		var xf := Transform3D(Basis.IDENTITY, Vector3(0, 0, spine_z(int(pair[1]))))
+		var keep := n.transform
+		remove_child(n)
+		at.add_child(n)
+		n.transform = xf.affine_inverse() * keep
+
+func find_fin(fin_name: String) -> Node3D:
+	return get_node_or_null(fin_name) as Node3D
+
+# bend: how far the body curves, head to tail (radians; + swings the tail to the right). wave: the swimming
+# wave's phase; amp: its size.
+func pose(bend: float, wave: float, amp: float) -> void:
+	if skel == null:
+		return
+	for i in range(1, 4):
+		var k := float(i) / 3.0
+		var a := bend / 3.0 + amp * k * sin(wave - float(i) * 0.9)
+		skel.set_bone_pose_rotation(i, Quaternion(Vector3.UP, a))

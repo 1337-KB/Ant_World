@@ -6,7 +6,20 @@ extends Crawler
 # shell open. Its armor cuts most damage while it is on its feet, but not while it rests.
 # It only goes for ants, never the queen. Killing one drops resin.
 
-enum State { WANDER, WINDUP, CHARGE, RECOVER, CURL, ROLL, STUN, SLAM_WIND, KICK, STALK }
+enum State { WANDER, WINDUP, CHARGE, RECOVER, CURL, ROLL, STUN, SLAM_WIND, KICK, STALK, DIG, UNDER, ERUPT_WIND, EMERGED, THROW }
+# The Keeper of the Stones only: it digs itself into the ground, leaving a real hole, tunnels under you and bursts up
+# where you stand. The ground cracks in a ring over it before it comes up: dash out of the ring in time. Coming up, it
+# leaves a second hole, and it is open (no armour) for a moment while it heaves itself out.
+const BURROW_DIG := 1.3          # seconds it takes to dig in: your cue that it is going under
+const BURROW_HOLE := 1.15        # the hole it digs, as a share of its body radius
+const BURROW_SPEED := 8.5        # under the ground, faster than you can run
+const BURROW_MAX := 3.2          # it comes up within this many seconds, wherever it is
+const BURROW_WIND := 1.15        # the ring shows this long before it bursts up
+const BURROW_RING := 1.05        # the ring's radius, as a share of its body radius
+const BURROW_DAMAGE := 22.0
+const BURROW_OPEN := 2.6         # how long it lies open after coming up
+const BURROW_CD := 12.0
+const BURROW_DEPTH := 3.0        # how far under the ground it travels (times size)
 
 const SIGHT_RANGE := 13.0
 const WINDUP_TIME := 0.9      # how long it rears up before charging, your cue to move
@@ -53,6 +66,11 @@ const KICK_COUNT := 4
 const KICK_RANGE := 15.0       # further than this it may kick instead of charging
 const KICK_CD := 4.0
 const UP_HIGH := 1.6           # you are this far above the ground: a charge cannot reach you
+# Boss only: it never climbs after you. Up a tree (or on anything it cannot reach), it prises a rock out of the ground
+# with its jaws, rears, and hurls it at you. The rear is your cue: move along the branch or drop off the far side.
+const THROW_WINDUP := 0.9
+const THROW_CD := 2.2
+const THROW_DAMAGE := 14.0
 
 var state := State.WANDER
 var timer := 0.0
@@ -77,6 +95,14 @@ var chain_left := 0           # boss: charges still to come back to back
 var kicks_left := 0
 var kick_cd := 0.0
 var charge_time := CHARGE_TIME
+var burrow_cd := 6.0             # the Keeper does not dig in at the very start of a fight
+var burrow_aim := Vector3.ZERO
+var last_spd := 0.0
+var last_fwd := Vector3.ZERO
+var sink := 0.0                  # 0 on the ground, 1 gone under
+var throw_cd := 0.0
+var throws_left := 0
+var held_rock: MeshInstance3D    # the rock in its jaws while it winds up a throw
 
 func _ready() -> void:
 	max_health = 120.0
@@ -92,11 +118,21 @@ func loot_kind() -> String:
 
 # The shell shrugs off most damage, except while the beetle is resting after a charge.
 func take_damage(amount: float) -> void:
-	if state == State.STUN:
+	if state in [State.UNDER, State.ERUPT_WIND] or (state == State.DIG and sink > 0.6):
+		return   # under the ground: nothing reaches it
+	if state == State.EMERGED:
+		amount *= 1.4   # heaving itself out of the hole, its belly open
+	elif state == State.STUN:
 		amount *= 1.5     # dazed against a wall: it takes extra
 	elif state != State.RECOVER:
 		amount *= minf(0.95, ARMOR + CRACK_ARMOR * float(cracks))
 	super(amount)
+	# The blow knocks it back: its body rocks away from you and its head flinches (beetle_model.gd recoil).
+	if model != null and is_instance_valid(ant) and health > 0.0:
+		var away := global_position - ant.global_position
+		away.y = 0.0
+		if away.length() > 0.01:
+			model.recoil(global_transform.basis.inverse() * away.normalized(), clampf(amount / (max_health * 0.03), 0.35, 1.3))
 
 func on_hurt() -> void:
 	if is_boss and not roll_unlocked and health > 0.0 and health < max_health * 0.5:
@@ -124,15 +160,28 @@ func turned_on_ant() -> void:
 		state = State.WINDUP
 		timer = WINDUP_TIME * 0.6
 
+var keeper := false   # the Keeper of the Stones: its own black, scaled body (become_keeper)
+
 func build_model() -> void:
 	# The sculpted golden ground beetle keeps movable shell and head pivots for recovery and rolling.
 	body_root = Node3D.new()
 	add_child(body_root)
 	model = BeetleModel.new()
+	pose.springs = false   # its model has its own (beetle_model.gd)
+	model.keeper = keeper
 	body_root.add_child(model)
 	shell = model.shell
 	head = model.head
 	last_pos = global_position
+
+# Swaps the ground beetle's body for the Keeper's (the relic guardian: content.gd spawn_guardian). Called before
+# make_boss, which then scales the new body up.
+func become_keeper() -> void:
+	keeper = true
+	var old := body_root
+	old.get_parent().remove_child(old)   # it may hang under the ground-pose pivot (ground_pose.gd)
+	old.queue_free()
+	build_model()
 
 func think(delta: float, to_ant: Vector3, dist: float) -> void:
 	if ridden:
@@ -141,6 +190,9 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 		return
 	if is_boss:
 		temper(delta)
+		if can_climb:
+			can_climb = false   # a boss never climbs after you: up a tree, it throws rocks instead
+			climbing = false
 	if state == State.CURL or state == State.ROLL:
 		roll_think(delta, to_ant, dist)
 		return
@@ -201,12 +253,27 @@ func think(delta: float, to_ant: Vector3, dist: float) -> void:
 				else:
 					state = State.RECOVER
 					timer = boss_rest() * 0.6
+		State.DIG, State.UNDER, State.ERUPT_WIND, State.EMERGED:
+			burrow_think(delta, to_ant, dist)
+		State.THROW:
+			face(to_ant)
+			timer -= delta
+			if timer <= 0.0:
+				hurl_rock(dist)
+				if throws_left > 0:
+					throws_left -= 1
+					grab_rock()
+					timer = THROW_WINDUP * 0.6
+				else:
+					state = State.RECOVER
+					timer = boss_rest() * 0.5
 		State.SLAM_WIND:
 			face(to_ant)
 			set_ring(global_position, SLAM_RADIUS, true)
 			timer -= delta
 			if timer <= 0.0:
 				set_ring(global_position, 1.0, false)
+				model.impact(1.2)   # it comes down hard and its body squashes into the ground
 				var off := ant.global_position - global_position
 				if Vector2(off.x, off.z).length() < SLAM_RADIUS and off.y < 0.9:   # jump over it, or get out
 					ant.take_damage(SLAM_DAMAGE * damage_mult, global_position)
@@ -243,6 +310,9 @@ func wall_stun() -> void:
 	if is_boss and (frustration > FRUSTRATED_AFTER or desperate()):
 		timer = 2.0   # it shakes off the blow sooner
 	cracks = mini(MAX_CRACKS, cracks + 1)
+	if model != null:
+		model.impact(0.8)
+		model.recoil(Vector3(0, 0, 1), 1.2)   # the crash throws its front back
 	var crack_mat := make_mat(Color(1.0, 0.75, 0.3), 0.4)
 	var a := Vector3(randf_range(-0.5, 0.5), 0.62, randf_range(-1.0, 1.0))
 	var c := a + Vector3(randf_range(-0.4, 0.4), 0.0, randf_range(-0.5, 0.5))
@@ -262,6 +332,8 @@ func ant_height() -> float:
 # Patience runs out while it fails to hurt you; any damage it does resets it.
 func temper(delta: float) -> void:
 	kick_cd -= delta
+	burrow_cd -= delta
+	throw_cd -= delta
 	if last_ant_health >= 0.0 and ant.health < last_ant_health - 0.01:
 		frustration = 0.0
 	last_ant_health = ant.health
@@ -284,6 +356,12 @@ func boss_next(dist: float) -> void:
 		return
 	var high := ant_height() > UP_HIGH
 	var frustrated := frustration > FRUSTRATED_AFTER
+	if keeper and burrow_cd <= 0.0 and not high and dist > 5.0 and (frustrated or randf() < 0.45):
+		start_burrow()
+		return
+	if high and throw_cd <= 0.0 and not ant.is_on_floor():
+		start_throw()   # up a tree or clinging to a trunk: out of reach, so it throws
+		return
 	if dist < SLAM_RADIUS * 1.2 and (high or randf() < 0.4):
 		state = State.SLAM_WIND
 		timer = SLAM_WINDUP * (0.75 if desperate() else 1.0)
@@ -301,6 +379,156 @@ func boss_next(dist: float) -> void:
 	else:
 		chain_left = (3 if desperate() else 2) if frustrated else 0
 		start_windup(BOSS_WINDUP * (0.8 if desperate() else 1.0), dist)
+
+# ---------- Throwing rocks at you up a tree ----------
+
+func start_throw() -> void:
+	state = State.THROW
+	timer = THROW_WINDUP * (0.75 if desperate() else 1.0)
+	throws_left = 1 if desperate() or frustration > FRUSTRATED_AFTER else 0
+	throw_cd = THROW_CD
+	grab_rock()
+	Effects.dust(get_parent(), global_position + forward * (body_radius * size * 0.9), 0.7 * size, Color(0.36, 0.3, 0.24))   # earth sprays as it prises the rock out
+
+# A rock in its jaws, held out in front of its head until it lets go.
+func grab_rock() -> void:
+	if held_rock == null or not is_instance_valid(held_rock):
+		held_rock = MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.32
+		sm.height = 0.56
+		sm.radial_segments = 8
+		sm.rings = 5
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.42, 0.38, 0.34)
+		mat.roughness = 0.95
+		sm.material = mat
+		held_rock.mesh = sm
+		head.add_child(held_rock)
+		held_rock.position = Vector3(0.0, 0.05, -0.55)
+	held_rock.visible = true
+
+func hurl_rock(dist: float) -> void:
+	var from := global_position + up * (0.8 * size) + forward * (body_radius * size * 0.9)
+	if held_rock != null and is_instance_valid(held_rock):
+		from = held_rock.global_position
+		held_rock.visible = false
+	model.recoil(Vector3(0, 0, 1), 0.8)   # the heave throws its body back
+	var rock := RockChunk.new()
+	rock.ant = ant
+	rock.stays = false   # it bursts against the branch instead of sticking in the tree as a boulder
+	rock.size_k = 0.75
+	rock.damage = THROW_DAMAGE * damage_mult
+	rock.flight = clampf(dist / 24.0, 0.45, 1.1)
+	rock.arc = 1.5 + dist * 0.08
+	rock.tint = Color(0.42, 0.38, 0.34)
+	rock.from = from
+	rock.to = ant.global_position + ant.velocity * rock.flight * 0.5   # leads you a little: keep moving
+	get_parent().add_child(rock)
+
+# ---------- The Keeper's burrow ----------
+
+func start_burrow() -> void:
+	if not keeper:
+		return   # only the Keeper of the Stones, the relic's guardian, can go under
+	state = State.DIG
+	timer = BURROW_DIG * (0.75 if desperate() else 1.0)
+	sink = 0.0
+	burrow_cd = BURROW_CD * (0.6 if desperate() else 1.0)
+	Effects.dust(get_parent(), global_position, 1.4 * size, Color(0.36, 0.3, 0.24))
+	# The hole it leaves: real, in the ground, where it went down.
+	if dig_at.is_valid():
+		dig_at.call(global_position - up * (0.4 * size) + forward * (body_radius * size * 0.5), body_radius * size * BURROW_HOLE)   # under its head, where it noses in
+
+# Going under: it tips nose-first into the hole, its rear rising as its head and jaws bite down, then drives in along
+# its own length, legs scrabbling, until only its hind end and then nothing is left. `sink` runs 0 to 1 over the dig.
+const DIVE_TIP := 1.05            # how steeply it goes in, nose down (radians)
+func dive_pose() -> void:
+	var tip := smoothstep(0.0, 0.4, sink)              # first it noses down into the hole
+	var drive := smoothstep(0.25, 1.0, sink)           # then it pushes itself in, along its body
+	var pitch := -DIVE_TIP * tip
+	body_root.rotation.x = pitch
+	var along := Vector3(0.0, sin(pitch), -cos(pitch))  # the way its nose points, now
+	# It pivots on its front legs (the nose drops, the rear lifts), and then slides in, head first.
+	var pivot_drop := -0.35 * size * tip
+	body_root.position = Vector3(0.0, pivot_drop, -0.25 * size * tip) + along * (2.6 * size * drive)
+
+func burrow_think(delta: float, to_ant: Vector3, _dist: float) -> void:
+	match state:
+		State.DIG:
+			timer -= delta
+			sink = move_toward(sink, 1.0, delta / (BURROW_DIG * 0.9))
+			dive_pose()
+			churn(delta, 1.0)
+			if timer <= 0.0:
+				state = State.UNDER
+				timer = BURROW_MAX
+				ghost = true
+				body_root.visible = false
+				body_root.position = Vector3.ZERO
+				body_root.rotation.x = 0.0
+		State.UNDER:
+			timer -= delta
+			var go := Vector3(ant.global_position.x - global_position.x, 0.0, ant.global_position.z - global_position.z)
+			if go.length() > 0.5:
+				global_position += go.normalized() * minf(BURROW_SPEED * delta, go.length())
+				face(go)
+			global_position.y = burrow_y(global_position) - BURROW_DEPTH * size
+			churn(delta, 0.7)
+			if go.length() < 1.2 or timer <= 0.0:
+				burrow_aim = Vector3(ant.global_position.x, burrow_y(ant.global_position), ant.global_position.z)
+				state = State.ERUPT_WIND
+				timer = BURROW_WIND * (0.8 if desperate() else 1.0)
+		State.ERUPT_WIND:
+			var ring_r := body_radius * size * BURROW_RING
+			set_ring(burrow_aim, ring_r, true)
+			global_position = burrow_aim - up * (BURROW_DEPTH * size)
+			churn(delta, 0.5)
+			timer -= delta
+			if timer <= 0.0:
+				set_ring(burrow_aim, 1.0, false)
+				if dig_at.is_valid():
+					dig_at.call(burrow_aim - up * (0.3 * size), body_radius * size * BURROW_HOLE)   # the hole it bursts out of
+				global_position = burrow_aim
+				ghost = false
+				body_root.visible = true
+				last_good = Vector3.INF
+				fall_speed = 0.0
+				var off := ant.global_position - burrow_aim
+				if Vector2(off.x, off.z).length() < ring_r and off.y < 2.5 * size:
+					ant.take_damage(BURROW_DAMAGE * damage_mult, burrow_aim)
+					ant.knock_up(9.0)
+				Effects.impact(get_parent(), burrow_aim + Vector3(0, 0.3, 0), 1.8 * size, Color(0.4, 0.33, 0.26))
+				model.impact(1.4)   # it heaves up out of the ground and lands heavy
+				Effects.debris(get_parent(), burrow_aim + Vector3(0, 0.4, 0), Color(0.36, 0.3, 0.24), 26, 1.6 * size * 0.5)
+				frustration = 0.0
+				state = State.EMERGED
+				timer = BURROW_OPEN * (0.7 if desperate() else 1.0)
+		State.EMERGED:
+			sink = move_toward(sink, 0.0, delta * 1.2)
+			body_root.position.y = -sink * 1.6 * size
+			timer -= delta
+			if timer <= 0.0:
+				sink = 0.0
+				body_root.position.y = 0.0
+				boss_next(to_ant.length())
+
+# Earth thrown up as it digs and as it tunnels: the trail you can follow toward you.
+var churn_t := 0.0
+func churn(delta: float, every: float) -> void:
+	churn_t -= delta
+	if churn_t > 0.0:
+		return
+	churn_t = 0.16 * every
+	var p := global_position
+	p.y = burrow_y(p) + 0.2
+	Effects.dust(get_parent(), p, 0.9 * size, Color(0.36, 0.3, 0.24))
+
+# The crosshair countdown (vital_arcs.gd): [seconds left, whole warning, cue, name] while it is about to burst up.
+func dodge_countdown() -> Array:
+	if state == State.ERUPT_WIND and is_instance_valid(ant):
+		return [timer, BURROW_WIND * (0.8 if desperate() else 1.0), 0.25, "BURROW"]
+	return []
 
 func start_windup(t: float, dist: float) -> void:
 	state = State.WINDUP
@@ -366,12 +594,28 @@ func roll_think(delta: float, to_ant: Vector3, dist: float) -> void:
 func animate(delta: float) -> void:
 	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
 	last_pos = global_position
-	if state == State.KICK:
-		speed = 9.0   # the legs scrabble as it kicks
-	model.animate(delta, minf(speed, 14.0) / size)
+	if state == State.KICK or state == State.DIG:
+		speed = 9.0   # the legs scrabble as it kicks, or digs itself in
+	if keeper:
+		var angry := 2.2 if state in [State.WINDUP, State.SLAM_WIND, State.CHARGE, State.KICK, State.THROW] else (0.35 if state == State.STUN else 1.0)
+		model.fury = lerpf(model.fury, angry, minf(1.0, 6.0 * delta))
+	# How it is speeding up and turning, for the body's springs (beetle_model.gd): it rocks back as it sets off, pitches
+	# forward as it stops, and leans into its turns.
+	var spd := minf(speed, 14.0) / size
+	var accel := (spd - last_spd) / maxf(delta, 0.0001) if delta > 0.0 else 0.0
+	last_spd = spd
+	var flat_fwd := Vector3(forward.x, 0.0, forward.z).normalized()
+	var turn := 0.0
+	if delta > 0.0 and last_fwd != Vector3.ZERO and flat_fwd != Vector3.ZERO:
+		turn = last_fwd.signed_angle_to(flat_fwd, Vector3.UP) / delta
+	last_fwd = flat_fwd
+	model.loose = not (state == State.CURL or state == State.ROLL)
+	model.animate(delta, spd, clampf(accel, -30.0, 30.0), clampf(turn, -6.0, 6.0))
 	# Rears up while winding up, lowers its head to charge, and opens the shell to rest.
 	var head_pitch := 0.0
 	var shell_open := 0.0
+	if state != State.THROW and held_rock != null and is_instance_valid(held_rock):
+		held_rock.visible = false   # interrupted: it drops the rock
 	match state:
 		State.WINDUP:
 			head_pitch = -0.5
@@ -384,6 +628,8 @@ func animate(delta: float) -> void:
 			head_pitch = -0.7
 		State.KICK:
 			head_pitch = 0.4
+		State.THROW:
+			head_pitch = -0.8 * (1.0 - clampf(timer / THROW_WINDUP, 0.0, 1.0)) - 0.15   # the head rears back with the rock
 	# Curled into a ball: the shell swells round, the head and legs tuck away, and it spins.
 	var ball := state == State.CURL or state == State.ROLL
 	var ball_scale := Vector3(1.0, 1.45, 0.75) if ball else Vector3.ONE
@@ -408,4 +654,6 @@ func animate(delta: float) -> void:
 		body_pitch = 0.6   # rears up on its back legs
 	elif state == State.KICK:
 		body_pitch = 0.22   # head down, rear up, digging
+	if state == State.DIG:
+		return   # diving in nose first: its body is posed by dive_pose
 	body_root.rotation.x = lerpf(body_root.rotation.x, body_pitch, minf(1.0, 8.0 * delta))

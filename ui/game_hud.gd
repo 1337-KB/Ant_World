@@ -29,6 +29,7 @@ var energy_bar: ProgressBar
 var health_bar: ProgressBar
 var acid_bar: ProgressBar
 var eat_bar: ProgressBar
+var bomb_bar: ProgressBar   # the acid bomb reloading, just under the eating bar (abilities.gd bomb_cd)
 var excavation_panel: PanelContainer
 var excavation_bar: ProgressBar
 var excavation_label: Label
@@ -215,7 +216,7 @@ func update_text() -> void:
 				text += "[Hold Alt] wheel: hotbar and paint tabs   [Shift + wheel] next slot   [Esc] settings   [Mouse wheel or [ ]] dig size   [=] dig shape   [Ctrl] dash (A/D/S + Ctrl to dodge)   [E at queen] change class"
 				text += "   [Shift+%s] switch ammo   [Y] craft ammo   [V] throw ammo" % Settings.pretty(Settings.bound.get(KEY_V, KEY_V))
 				text += "\n"
-				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [F6] what am I touching?   [Shift+'] test weather   [F1] hide help"
+				text += "[Shift] sprint   [C] craft   [1-9] hold item   [B] build   [Shift+B] mould mud   [Shift+T] plant seeds   [M] map   [U] termite tracker   [F5] save   [Backslash] test spots   [L] pheromone trail   [O] wipe trail   [N] skip 3 hours   [K] respawn   [F7] test raid   [Backspace] what am I touching?   [Shift+'] test weather   [F1] hide help"
 			elif help_line_on:
 				text += "[F1] controls   [M] map   [C] craft   [B] build   [Shift+B] mould   [Hold Alt] paint tab   [Shift+T] plant"
 			text += "\n" + m.progression.hud_line()
@@ -268,6 +269,8 @@ func update_bars() -> void:
 	(soil_bar.get_child(0) as Label).text = "Soil"   # the bar shows how much: no numbers
 	eat_bar.visible = m.ant.eating > 0.0
 	eat_bar.value = Ant.EAT_TIME - m.ant.eating
+	bomb_bar.visible = m.abilities.bomb_cd > 0.0
+	bomb_bar.value = m.abilities.bomb_cd   # full right after a throw, draining to empty when the next bomb is ready
 	water_bar.value = m.ant.water
 	(water_bar.get_child(0) as Label).text = "Water"
 	health_bar.value = m.ant.health
@@ -457,14 +460,27 @@ func setup_hud() -> void:
 	res_panel.offset_right = -12.0
 	res_panel.offset_top = 12.0
 	res_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# It looks like a raised, glossy button, the same finish as the bars round the crosshair (vital_arcs.gd): a soft
+	# shadow under it, a lit top edge and a thick dark bottom edge, and a sheen over its upper half (gloss_panel).
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.05, 0.05, 0.05, 0.55)
-	sb.set_corner_radius_all(8)
+	sb.bg_color = Color(0.15, 0.16, 0.19, 0.86)
+	sb.set_corner_radius_all(10)
+	sb.border_width_top = 1
+	sb.border_width_left = 1
+	sb.border_width_right = 1
+	sb.border_width_bottom = 5
+	sb.border_color = Color(0.02, 0.02, 0.03, 0.85)
+	sb.border_blend = false
+	sb.shadow_color = Color(0, 0, 0, 0.45)
+	sb.shadow_size = 8
+	sb.shadow_offset = Vector2(0, 4)
+	sb.anti_aliasing = true
 	sb.content_margin_left = 12
 	sb.content_margin_right = 12
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
+	sb.content_margin_top = 9
+	sb.content_margin_bottom = 11
 	res_panel.add_theme_stylebox_override("panel", sb)
+	res_panel.draw.connect(gloss_panel.bind(res_panel))
 	var res_box := VBoxContainer.new()
 	res_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	res_panel.add_child(res_box)
@@ -512,10 +528,25 @@ func setup_hud() -> void:
 		["water", "Water", Color(0.25, 0.55, 0.9)],
 	]
 	for r in rows:
-		var swatch := ColorRect.new()
-		swatch.custom_minimum_size = Vector2(14, 14)
+		# Each colour is a small raised, glossy tile too.
+		var swatch := Panel.new()
+		swatch.custom_minimum_size = Vector2(15, 15)
 		swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		swatch.color = r[2]
+		swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var tile := StyleBoxFlat.new()
+		var col: Color = r[2]
+		tile.bg_color = col
+		tile.set_corner_radius_all(4)
+		tile.border_width_top = 1
+		tile.border_width_bottom = 2
+		tile.border_width_left = 1
+		tile.border_width_right = 1
+		tile.border_color = col.darkened(0.55)
+		tile.anti_aliasing = true
+		swatch.add_theme_stylebox_override("panel", tile)
+		swatch.draw.connect(func() -> void:
+			var w := swatch.size.x
+			swatch.draw_rect(Rect2(2.0, 1.5, w - 4.0, swatch.size.y * 0.38), Color(1, 1, 1, 0.32)))
 		grid.add_child(swatch)
 		var name_l := Label.new()
 		name_l.text = r[1]
@@ -579,6 +610,17 @@ func setup_hud() -> void:
 	eat_bar.offset_bottom = 128.0
 	eat_root.add_child(eat_bar)
 	eat_bar.visible = false
+	# Acid bomb reloading: the same thin line in acid green, a little lower so both can show at once.
+	bomb_bar = eat_bar.duplicate() as ProgressBar
+	bomb_bar.max_value = AcidBomb.RELOAD
+	var bomb_fill := eat_fill.duplicate() as StyleBoxFlat
+	bomb_fill.bg_color = Color(AcidBomb.COLOR, 0.95)
+	bomb_bar.add_theme_stylebox_override("fill", bomb_fill)
+	bomb_bar.add_theme_stylebox_override("background", eat_back)
+	bomb_bar.offset_top = 134.0
+	bomb_bar.offset_bottom = 138.0
+	eat_root.add_child(bomb_bar)
+	bomb_bar.visible = false
 	setup_excavation_progress(eat_root)
 	flash_rect = ColorRect.new()
 	flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -762,3 +804,56 @@ func update_boss_bar(delta: float, boss: Creature) -> void:
 	boss_fill.size.x = BOSS_BAR_W * frac
 	boss_trail.size.x = BOSS_BAR_W * boss_trail_frac
 	boss_fill.color = Color(0.85, 0.15, 0.05) if boss.enraged else Color(0.65, 0.1, 0.08)
+
+# The sheen over the resource panel's upper half, and a bright line along the inside of its top edge (like the gloss on
+# the crosshair bars), fading out toward the middle.
+func gloss_panel(panel: Control) -> void:
+	# Everything follows the panel's rounded corners (radius 10, 1 px border, 5 px foot), so nothing pokes out at the
+	# corners: a sheen over the upper half that fades down, a thin lit rim along the top that fades out round the
+	# corners, and a faint shade low down so the face curves away like a button.
+	var w := panel.size.x
+	var h := panel.size.y
+	var band := minf(h * 0.5, 60.0)
+	var sheen := round_box(1.0, 1.0, w - 1.0, band, 9.0, 0.0)
+	var cols := PackedColorArray()
+	for q in sheen:
+		cols.append(Color(1, 1, 1, 0.16 * clampf(1.0 - (q.y - 1.0) / (band - 1.0), 0.0, 1.0)))
+	panel.draw_polygon(sheen, cols)
+	# The lit rim: the top edge and the two upper corner curves, bright in the middle and gone by the sides.
+	var rim := PackedVector2Array()
+	var rim_cols := PackedColorArray()
+	var r := 8.5
+	for k in 7:
+		var a := PI - (PI * 0.5) * k / 6.0
+		rim.append(Vector2(1.5 + r + cos(a) * r, 1.5 + r - sin(a) * r))
+	for k in 7:
+		var a := PI * 0.5 - (PI * 0.5) * k / 6.0
+		rim.append(Vector2(w - 1.5 - r + cos(a) * r, 1.5 + r - sin(a) * r))
+	for q in rim:
+		var side := minf(q.x, w - q.x) / maxf(w * 0.5, 1.0)
+		var fade := clampf(side * 6.0, 0.0, 1.0) * clampf(1.0 - (q.y - 1.5) / r, 0.0, 1.0)
+		rim_cols.append(Color(1, 1, 1, 0.42 * fade))
+	panel.draw_polyline_colors(rim, rim_cols, 1.2, true)
+	# The shade low down, rounded to fit the bottom corners above the thick dark foot.
+	var foot := round_box(1.0, h * 0.55, w - 1.0, h - 5.0, 0.0, 6.0)
+	var foot_cols := PackedColorArray()
+	for q in foot:
+		foot_cols.append(Color(0, 0, 0, 0.18 * clampf((q.y - h * 0.55) / (h * 0.45 - 5.0), 0.0, 1.0)))
+	panel.draw_polygon(foot, foot_cols)
+
+# The outline of a box with rounded top corners (radius rt) and rounded bottom corners (radius rb), clockwise.
+static func round_box(x0: float, y0: float, x1: float, y1: float, rt: float, rb: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var corners := [[Vector2(x0 + rt, y0 + rt), rt, PI], [Vector2(x1 - rt, y0 + rt), rt, PI * 1.5],
+		[Vector2(x1 - rb, y1 - rb), rb, 0.0], [Vector2(x0 + rb, y1 - rb), rb, PI * 0.5]]
+	for c: Array in corners:
+		var centre: Vector2 = c[0]
+		var rad: float = c[1]
+		var start: float = c[2]
+		if rad <= 0.0:
+			pts.append(centre)
+			continue
+		for k in 7:
+			var a := start + (PI * 0.5) * k / 6.0
+			pts.append(centre + Vector2(cos(a), sin(a)) * rad)
+	return pts

@@ -524,8 +524,74 @@ func antlion_site(key: Vector2i) -> Vector2:
 		return Vector2.INF
 	return site
 
+# ---------- The fighting ground round a stone circle ----------
+# The highlands relic stands in a ring of standing stones, guarded by the Keeper of the Stones (content.gd
+# region_relic). The ground round it is levelled into a wide, flat fighting ground: flat out to ARENA_FLAT from the
+# circle's middle, easing back into the hills by ARENA_EDGE. The ground is built on worker threads before any of the
+# relic's own checks can run, so this works the spot out the same way content.gd relic_spot does, from the region's
+# own dice, and keeps only what is safe to read from any thread (biome, river, pools). Content only ever puts a circle
+# where there is a fighting ground (relic_spot asks arena_at), so every circle stands on one.
+const ARENA_FLAT := 40.0
+const ARENA_EDGE := 58.0
+var arena_cache := {}
+var arena_lock := Mutex.new()
+
+# Vector3(x, z, level) of the fighting ground in region `key`, or Vector3.INF if it has none.
+func arena_at(key: Vector2i) -> Vector3:
+	arena_lock.lock()
+	var cached = arena_cache.get(key)
+	arena_lock.unlock()
+	if cached != null:
+		return cached
+	var out := Vector3.INF
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(key) ^ 77041   # the same dice as content.gd relic_spot
+	if rng.randf() <= Content.RELIC_CHANCE:
+		var lo := Vector2(key) * Main.REGION_SIZE
+		var x := rng.randf_range(lo.x + 6.0, lo.x + Main.REGION_SIZE - 6.0)
+		var z := rng.randf_range(lo.y + 6.0, lo.y + Main.REGION_SIZE - 6.0)
+		if biome_at(x, z) == Main.HIGHLANDS and edge_dist(x, z) > float(Main.HALF - Main.LAND) + ARENA_EDGE \
+				and (streams == null or not streams.near(x, z, ARENA_EDGE)) and not near_pool(x, z, ARENA_EDGE):
+			out = Vector3(x, z, base_height(x, z))
+	arena_lock.lock()
+	arena_cache[key] = out
+	arena_lock.unlock()
+	return out
+
+# The fighting grounds that could reach into a block of ARENA_BLOCK x ARENA_BLOCK regions, worked out once per block:
+# the ground height is asked for constantly, and nearly every block has none.
+const ARENA_BLOCK := 4
+var arena_blocks := {}
+
+func arenas_near(x: float, z: float) -> Array:
+	var span := Main.REGION_SIZE * ARENA_BLOCK
+	var b := Vector2i(floori(x / span), floori(z / span))
+	arena_lock.lock()
+	var cached = arena_blocks.get(b)
+	arena_lock.unlock()
+	if cached != null:
+		return cached
+	var list := []
+	var reach := ceili(ARENA_EDGE / Main.REGION_SIZE)
+	for kx in range(b.x * ARENA_BLOCK - reach, (b.x + 1) * ARENA_BLOCK + reach):
+		for kz in range(b.y * ARENA_BLOCK - reach, (b.y + 1) * ARENA_BLOCK + reach):
+			var a := arena_at(Vector2i(kx, kz))
+			if a != Vector3.INF:
+				list.append(a)
+	arena_lock.lock()
+	arena_blocks[b] = list
+	arena_lock.unlock()
+	return list
+
+func flatten_arena(x: float, z: float, h: float) -> float:
+	for a: Vector3 in arenas_near(x, z):
+		var d := Vector2(x - a.x, z - a.y).length()
+		if d < ARENA_EDGE:
+			h = lerpf(h, a.z, 1.0 - smoothstep(ARENA_FLAT, ARENA_EDGE, d))
+	return h
+
 func ground_height(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array()) -> float:
-	var h := base_height(x, z, w)
+	var h := flatten_arena(x, z, base_height(x, z, w))
 	for p in pools_at(x, z):
 		var px: float = p["x"]
 		var pz: float = p["z"]
@@ -745,6 +811,7 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 			var h := hs[lx * size + lz]
 			var kind := ks[lx * size + lz]
 			var under := kind if (kind != Blocks.GRASS and kind != Blocks.MEADOW and kind != Blocks.SNOW and kind != Blocks.DRY_GRASS) else Blocks.DIRT
+			var apron := NAN   # worked out when first needed (apron_at)
 			for ly in size:
 				var y := origin.y + ly
 				var depth := h - y
@@ -789,6 +856,13 @@ func compute_chunk(job: Dictionary, cache: Dictionary) -> Array:
 							mat = Blocks.STONE
 					else:
 						mat = soil_at(x, y, z, depth, kind, under)
+						# Round a mound's foot, a ragged apron of the same chewed earth spills onto the ground, so the
+						# mound grows out of it instead of standing on the grass with a hard, blocky edge.
+						if not cones.is_empty() and depth < 4.0:
+							if is_nan(apron):
+								apron = apron_at(cones, x, h, z)
+							if apron > 0.0:
+								mat = Blocks.DEAD_MOUND if dead_mound else Blocks.MOUND
 
 				# Water pockets: carve a cavity, and stain the earth around it dark and damp.
 				var damp := false
@@ -916,8 +990,9 @@ func mounds_near_chunk(cpos: Vector3i) -> Dictionary:
 	var lo := Vector3(cpos * Chunk.SIZE)
 	var hi := lo + Vector3.ONE * Chunk.SIZE
 	var cones := []
+	var spill := Vector3(1, 0, 1) * (APRON_REACH + APRON_RAGGED + 1.0)   # (its apron reaches past its own box)
 	for cn in mnd["cones"]:
-		if aabb_hits(cn["lo"], cn["hi"], lo, hi):
+		if aabb_hits(cn["lo"] - spill, cn["hi"] + spill, lo, hi):
 			cones.append(cn)
 	var prims := []
 	for pr in mnd["prims"]:
@@ -931,17 +1006,19 @@ func aabb_hits(a_lo: Vector3, a_hi: Vector3, b_lo: Vector3, b_hi: Vector3) -> bo
 	return a_lo.x <= b_hi.x and a_hi.x >= b_lo.x and a_lo.y <= b_hi.y and a_hi.y >= b_lo.y and a_lo.z <= b_hi.z and a_hi.z >= b_lo.z
 
 # How far inside a mound's body or one of its spires this point is (negative outside, -2 for "not near").
-func cone_depth(cn: Dictionary, x: float, y: float, z: float) -> float:
+func cone_depth(cn: Dictionary, x: float, y: float, z: float, any_distance := false) -> float:
 	var yr := y - float(cn["y0"])
 	var hh := float(cn["H"])
-	if yr < 0.0 or yr > hh:
+	if any_distance:
+		yr = clampf(yr, 0.0, hh)   # (for the apron: how far out from the foot, wherever the ground is)
+	elif yr < 0.0 or yr > hh:
 		return -2.0
 	var lean: Vector2 = cn.get("lean", Vector2.ZERO)
 	var dx := x - float(cn["x"]) - lean.x * yr
 	var dz := z - float(cn["z"]) - lean.y * yr
 	var rr2 := dx * dx + dz * dz
 	var rmax := float(cn["rmax"])
-	if rr2 > rmax * rmax:
+	if rr2 > rmax * rmax and not any_distance:
 		return -2.0
 	var t := 1.0 - yr / hh   # 1 at the foot, 0 at the top
 	var r0 := float(cn["R"])
@@ -969,6 +1046,21 @@ func cone_depth(cn: Dictionary, x: float, y: float, z: float) -> float:
 			grow += float(cn["flare"]) * (1.0 - smoothstep(0.0, 4.5, yr - 8.0))   # the skirt of spoil at the ground
 		rad += grow
 	return rad - sqrt(rr2)
+
+# The spilled earth round a mound's foot: positive within the apron, which reaches out APRON_REACH from the foot
+# (give or take APRON_RAGGED, with the noise, so its edge wanders like real spoil), thinning to bare grass.
+const APRON_REACH := 2.6
+const APRON_RAGGED := 1.6
+func apron_at(cones: Array, x: float, h: float, z: float) -> float:
+	var gap := -INF   # how far inside the nearest part's foot (negative: outside it)
+	for cn in cones:
+		if cn.get("tower", false) or cn.get("spire", false):
+			continue   # chimneys and spires stand on the mound, not on the ground
+		gap = maxf(gap, cone_depth(cn, x, h, z, true))
+	if gap == -INF:
+		return -1.0
+	var ragged := mound_noise.get_noise_2d(x * 1.7 + 311.0, z * 1.7 - 97.0)
+	return gap + APRON_REACH + APRON_RAGGED * ragged
 
 # Lumps and drips of chewed earth on a mound's outside, as extra depth: always outward, so no room inside comes any
 # nearer the air. Read by the chunk workers; the noise is only ever read.

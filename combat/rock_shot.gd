@@ -38,6 +38,7 @@ static var rock_mat: StandardMaterial3D
 static var streak_mat: ShaderMaterial
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	var mi := MeshInstance3D.new()
 	if shapes.size() < 4:
 		var rng := RandomNumberGenerator.new()

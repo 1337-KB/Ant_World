@@ -29,6 +29,7 @@ func _init() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	var mi := MeshInstance3D.new()
 	var sm := SphereMesh.new()
 	sm.radius = SIZE * size_k

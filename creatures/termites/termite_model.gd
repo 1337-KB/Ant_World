@@ -538,6 +538,9 @@ func animate(delta: float, speed: float) -> void:
 				dz = lerpf(0.5, -0.5, smoothstep(0.0, 1.0, s))
 				lift = sin(PI * s)
 			foot = rest + Vector3(0, lift * STEP_HEIGHT, dz * STRIDE)
+		if caste != QUEEN:
+			# Onto whatever is really under the foot (foot_ground.gd).
+			foot = FootGround.onto(self, foot, rest.y, (float(leg["lf"]) + float(leg["lt"])) * 0.6, (float(leg["lf"]) + float(leg["lt"])) * 0.5)
 		var cur: Vector3 = leg["foot"]
 		cur = cur.lerp(foot, clampf(delta * 30.0, 0.0, 1.0)) if delta > 0.0 else foot
 		leg["foot"] = cur

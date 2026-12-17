@@ -15,6 +15,20 @@ var startled := 0.0
 static var dimple_mesh: ArrayMesh
 
 func _ready() -> void:
+	Registry.add(self, "striders")   # so the journal notices you have seen one
+	# Built once and merged into a few meshes (mesh_merge.gd): its forty-odd parts never move against each other, and
+	# as separate objects each would be its own draw.
+	if merged_body.is_empty():
+		var holder := Node3D.new()
+		build_body(holder, true)
+		merged_body = MeshMerge.flatten(holder)
+		holder.free()
+	MeshMerge.apply(self, merged_body)
+
+# Its body, built onto root (itself, or the journal's sketch); dimples are the marks its feet press into the water.
+static var merged_body: Array = []
+
+static func build_body(root: Node3D, dimples: bool) -> void:
 	# Long, narrow and dark, velvety rather than shiny; a silvery underside of water-repellent hairs and a thin pale
 	# stripe on each side of the thorax.
 	var body_mat := BugParts.chitin(Color(0.17, 0.15, 0.11), 0.85, 0.05)
@@ -32,12 +46,12 @@ func _ready() -> void:
 			var stripe := (1.0 - smoothstep(0.0, 0.1, absf(absf(cos(a)) - 0.7))) * (1.0 - smoothstep(0.3, 0.45, t)) if sin(a) > 0.0 else 0.0
 			var seam := 0.7 if absf(fposmod(t * 9.0, 1.0) - 0.5) < 0.05 and t > 0.55 else 1.0
 			return Color.WHITE.lerp(Color(2.4, 2.2, 1.8), stripe * 0.6) * seam, 2.3)
-	BugParts.add(self, body, body_mat)
-	BugParts.add(self, BugParts.ellipsoid(0.1, 0.04, 0.55, Color.WHITE, 12, 10), silver, Vector3(0, 0.19, 0.08))
-	BugParts.add(self, BugParts.ellipsoid(0.075, 0.065, 0.12, Color.WHITE, 14, 10), body_mat, Vector3(0, 0.25, -0.58))
+	BugParts.add(root, body, body_mat)
+	BugParts.add(root, BugParts.ellipsoid(0.1, 0.04, 0.55, Color.WHITE, 12, 10), silver, Vector3(0, 0.19, 0.08))
+	BugParts.add(root, BugParts.ellipsoid(0.075, 0.065, 0.12, Color.WHITE, 14, 10), body_mat, Vector3(0, 0.25, -0.58))
 	for side in [-1.0, 1.0]:
-		BugParts.add(self, BugParts.ellipsoid(0.05, 0.055, 0.06, Color.WHITE, 12, 10), eyes, Vector3(side * 0.085, 0.27, -0.56))
-		var antenna := BugParts.add(self, BugParts.limb(0.55, [0.0, 0.014, 1.0, 0.006], Color.WHITE, Color.WHITE, 0, 4, 16, 5), leg_mat)
+		BugParts.add(root, BugParts.ellipsoid(0.05, 0.055, 0.06, Color.WHITE, 12, 10), eyes, Vector3(side * 0.085, 0.27, -0.56))
+		var antenna := BugParts.add(root, BugParts.limb(0.55, [0.0, 0.014, 1.0, 0.006], Color.WHITE, Color.WHITE, 0, 4, 16, 5), leg_mat)
 		BugParts.place(antenna, Vector3(side * 0.04, 0.27, -0.68), Vector3(side * 0.26, 0.36, -1.18))
 		# [hip, knee, ankle, tip]: short front legs held forward to grab prey, very long middle legs that row,
 		# and long hind legs that trail behind and steer.
@@ -47,19 +61,21 @@ func _ready() -> void:
 			[Vector3(side * 0.08, 0.2, 0.06), Vector3(side * 0.42, 0.4, 0.34), Vector3(side * 1.15, 0.03, 1.12), Vector3(side * 1.3, 0.02, 1.38)],
 		]
 		for leg: Array in legs:
-			var upper := BugParts.add(self, BugParts.limb((leg[0] as Vector3).distance_to(leg[1]), [0.0, 0.026, 1.0, 0.018], Color.WHITE, Color.WHITE, 0, 0, 8, 6), leg_mat)
+			var upper := BugParts.add(root, BugParts.limb((leg[0] as Vector3).distance_to(leg[1]), [0.0, 0.026, 1.0, 0.018], Color.WHITE, Color.WHITE, 0, 0, 8, 6), leg_mat)
 			BugParts.place(upper, leg[0], leg[1])
-			var lower := BugParts.add(self, BugParts.limb((leg[1] as Vector3).distance_to(leg[2]), [0.0, 0.018, 1.0, 0.009], Color.WHITE, Color.WHITE, 0, 0, 12, 6), leg_mat)
+			var lower := BugParts.add(root, BugParts.limb((leg[1] as Vector3).distance_to(leg[2]), [0.0, 0.018, 1.0, 0.009], Color.WHITE, Color.WHITE, 0, 0, 12, 6), leg_mat)
 			BugParts.place(lower, leg[1], leg[2])
-			var foot := BugParts.add(self, BugParts.limb((leg[2] as Vector3).distance_to(leg[3]), [0.0, 0.01, 1.0, 0.004], Color.WHITE, Color.WHITE, 0, 0, 6, 5), leg_mat)
+			var foot := BugParts.add(root, BugParts.limb((leg[2] as Vector3).distance_to(leg[3]), [0.0, 0.01, 1.0, 0.004], Color.WHITE, Color.WHITE, 0, 0, 6, 5), leg_mat)
 			BugParts.place(foot, leg[2], leg[3])
 			# Where a foot rests, the surface film bends down into a small dimple, dark in the middle with a bright rim.
+			if not dimples:
+				continue
 			var dimple := MeshInstance3D.new()
 			dimple.mesh = make_dimple()
 			dimple.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var mid := ((leg[2] as Vector3) + (leg[3] as Vector3)) * 0.5
 			dimple.position = Vector3(mid.x, -0.025, mid.z)   # just above the water, which is 0.03 below the strider
-			add_child(dimple)
+			root.add_child(dimple)
 	BugParts.end()
 
 static func make_dimple() -> ArrayMesh:

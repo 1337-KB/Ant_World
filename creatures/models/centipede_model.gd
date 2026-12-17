@@ -53,6 +53,7 @@ func build_segment(node: Node3D, index: int, count: int) -> void:
 		leg["rest_dirs"] = [(joints[0] - hip).normalized(), (joints[1] - joints[0]).normalized(),
 			(rest - joints[1]).normalized()]
 		leg["foot"] = rest
+		leg["space"] = section   # its foot targets are in this section's space (foot_ground.gd)
 		var pair := index * 2 + int(info["half"])
 		leg["phase"] = fposmod(-float(pair) * WAVE + (0.5 if float(info["side"]) < 0.0 else 0.0), 1.0)
 		legs.append(leg)

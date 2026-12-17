@@ -78,6 +78,70 @@ const CREATURES := [
 		"notes": "She lays the colony's workers and soldiers from the sugar they bring her. The more sugar the colony gathers, the bigger it grows.",
 		"health": "700", "attack": "Bite, 12, at her head", "drops": "The colony's stores",
 		"fight": "Go in through the doorway and follow the spiral tunnel down, past the store and the nursery, or dig your own way in from the side. Two soldiers guard her. Stay by her side or tail, away from her jaws. Killing her ends the colony.", "study": 1},
+	{"id": "grasshopper", "name": "Grasshopper", "where": "The plains, in the long grass.",
+		"notes": "Wanders the grass, harmless. Come close and it turns its back, crouches, then leaps far away on its huge hind legs.",
+		"health": "20", "attack": "Harmless", "drops": "Nothing",
+		"fight": "The crouch means it is about to leap. Follow it and strike in the pause after each landing."},
+	{"id": "pill_bug", "name": "Pill bug", "where": "The forest floor.",
+		"notes": "A slate grey woodlouse in seven armour plates. Get close or hit it and it rolls up into a hard ball, then uncurls and plods on.",
+		"health": "30", "attack": "Harmless", "drops": "Nothing",
+		"fight": "Rolled up, only half of each blow gets through. Hold back until it uncurls, then hit it before it rolls up again."},
+	{"id": "woolly_bear", "name": "Woolly bear", "where": "The tundra, out on the snow by day.",
+		"notes": "A fat, bristly caterpillar, black at both ends and rust in the middle. It freezes solid in winter and thaws in spring. It never attacks.",
+		"health": "45", "attack": "Harmless", "drops": "Fiber (its bristles)",
+		"fight": "Hurt, it curls into a bristly ball for six seconds and only half of each blow gets through. Strike again once it uncurls."},
+	{"id": "dung_beetle", "name": "Dung beetle", "where": "The savanna, near its dung pile.",
+		"notes": "Rolls a ball of dung far from its pile, backwards, buries it and goes back for another. It ignores you. You can climb on the ball.",
+		"health": "40", "attack": "Rolling ball, 4 and a shove", "drops": "Fiber",
+		"fight": "Never stand in front of the rolling ball. Hit the beetle from the side: it lets go of the ball and runs, then comes back for it."},
+	{"id": "mantis", "name": "Praying mantis", "where": "The savanna, swaying among the grass stems.",
+		"notes": "An ambusher. It waits still as a stem, then stalks you in slow, rocking steps. Its strike is nearly instant.",
+		"health": "55", "attack": "Strike, 14", "drops": "Nothing",
+		"fight": "When it rears back with its forelegs open, dodge sideways at once, then hit it while it recovers from the lunge."},
+	{"id": "pseudoscorpion", "name": "Pseudoscorpion", "where": "The rocky highlands.",
+		"notes": "A tiny scorpion without a tail, all claws. It chases you down and raises its pincers before it snaps them.",
+		"health": "35", "attack": "Pinch, 8", "drops": "Nothing",
+		"fight": "When it lifts its claws you have almost a second. Step back out of reach, then close in and strike while it recovers."},
+	{"id": "antlion", "name": "Antlion", "where": "At the bottom of the sand pits in the desert.",
+		"notes": "Buried at the bottom of its funnel, only its jaws showing. Step onto the sloping sand and you slide down toward it.",
+		"health": "45", "attack": "Bite, 12", "drops": "Nothing",
+		"fight": "Its jaws open before it bites. Back off up the slope until they close, then rush in, strike, and climb out before it is ready again."},
+	{"id": "water_strider", "name": "Water strider", "where": "Open water in the swamp.",
+		"notes": "Skates on the surface film on long, thin legs, each foot pressing a small dimple into the water. Darts away when you come close.",
+		"health": "-", "attack": "Harmless", "drops": "Nothing",
+		"fight": "It cannot be caught: it skates off much faster than you can swim. Just watch it.", "study": 0},
+	{"id": "butterfly", "name": "Butterfly", "where": "Over the plains by day, away from water and rain.",
+		"notes": "Cabbage whites, brimstones, painted ladies and common blues, each fluttering on its own. They settle on the ground now and then, and lift away when you come close.",
+		"health": "-", "attack": "Harmless", "drops": "Nothing",
+		"fight": "They fly far above your reach. Just watch them.", "study": 0},
+]
+
+# The bosses: one big, fierce creature each, with its own moves. Each is studied by beating it once.
+const BOSSES := [
+	{"id": "boss_broodmother", "title": "Broodmother Spider", "name": "Broodmother Spider", "where": "The forest. A giant wolf spider.",
+		"notes": "Pounces from afar, throws curtains of web across the ground and spits web. At half health and a quarter she calls up a brood.",
+		"health": "560", "attack": "Pounce, web curtains, web spit", "drops": "Silk, 60",
+		"fight": "Leave the red ring before she lands, then strike while she is stunned. Jump the web curtains or go through the gap.", "study": 1},
+	{"id": "boss_ironback", "title": "Ironback Beetle", "name": "Ironback Beetle", "where": "The rocky highlands.",
+		"notes": "A huge armoured beetle. It charges, slams the ground and kicks clods at you out of reach. Below half health it rolls at you.",
+		"health": "600", "attack": "Charge, slam, roll, kicked clods", "drops": "Resin, 40",
+		"fight": "Make it charge into a rock or tree: it is stunned and its shell cracks, letting more damage through. Leave the slam ring.", "study": 1},
+	{"id": "boss_keeper", "title": "Keeper of the Stones", "name": "Keeper of the Stones", "where": "The stone circle in the highlands, guarding its relic.",
+		"notes": "An ancient armoured beetle that never leaves its circle of standing stones. The relic stays sealed while it lives.",
+		"health": "720", "attack": "Charge, slam, roll, kicked clods", "drops": "Resin, 50, and the relic",
+		"fight": "It fights like the Ironback. Make it charge into the standing stones to stun it and crack its shell, then strike.", "study": 1},
+	{"id": "boss_elder_centipede", "title": "Elder Centipede", "name": "Elder Centipede", "where": "The swamp.",
+		"notes": "A giant centipede. It whips its body round in a ring, bursts up from under you, and spits poison from range.",
+		"health": "420", "attack": "Sweep, eruption, poison spit", "drops": "Sugar, 40",
+		"fight": "Jump the sweep or leave its ring, and leave the ring where it will surface. Both moves leave it open. Carry sugar for the poison.", "study": 1},
+	{"id": "boss_orchid_empress", "title": "Orchid Empress", "name": "Orchid Empress", "where": "The savanna. A giant orchid mantis.",
+		"notes": "Chops with her scythe forelegs, sweeps low and leaps onto you. Halfway through she molts into a winged adult that dives.",
+		"health": "420", "attack": "Scythe strikes, sweep, pounce, dive", "drops": "Sugar, 60",
+		"fight": "Leave the red ring before each blow, or dash through it. Jump her sweep. After her last strike her arms drop: that is your opening.", "study": 1},
+	{"id": "boss_sand_scorpion", "title": "Sand Scorpion", "name": "Sand Scorpion", "where": "The desert.",
+		"notes": "A fat-tailed scorpion. It pinches up close, stings where cracks glow on the sand, and burrows to burst up under you.",
+		"health": "560", "attack": "Pinch, poison sting, eruption", "drops": "Resin, 60",
+		"fight": "Leave the glowing cracks: the sting sticks in the sand for a moment, so strike then. Keep moving when sand bubbles toward you.", "study": 1},
 ]
 
 
@@ -167,8 +231,13 @@ static func plant_list() -> Array:
 
 var m: Main
 var plants: Array = plant_list()
-var book := 0                  # 0 creatures, 1 plants, 2 tally
-var picks := [0, 0, 0]         # the selected entry in each book
+const BOOK_CREATURES := 0
+const BOOK_BOSSES := 1
+const BOOK_PLANTS := 2
+const BOOK_TALLY := 3
+const BOOK_NAMES := ["Creatures", "Bosses", "Plants", "Tally"]
+var book := 0                  # BOOK_CREATURES, BOOK_BOSSES, BOOK_PLANTS or BOOK_TALLY
+var picks := [0, 0, 0, 0]      # the selected entry in each book
 var tally := {}                # creature name -> how many you have beaten (every creature, bosses by their titles)
 var seen := {}                 # id -> true
 var kills := {}                # id -> how many you have beaten (creatures) or pulled up (plants)
@@ -193,11 +262,14 @@ var r_fight: Label
 var r_fight_head: Label
 var stat_values: Array = []    # Labels for health, attack, drops
 
+var stamp: Control            # the big scent smudge on a studied page (draw_smudge)
+
 var sketch_vp: SubViewport
 var sketch_pivot: Node3D
 var sketch_cam: Camera3D
 var sketch_id := ""
 var ink_mat: ShaderMaterial
+var ink_flat: ShaderMaterial    # the ink without its outline pass, for flat sheets like a butterfly's wings
 var post_mat: ShaderMaterial    # for plants drawn from leaf cards: rendered in colour, then inked in 2D
 var sketch_light: DirectionalLight3D
 
@@ -282,6 +354,24 @@ func study_needed(e: Dictionary) -> int:
 	return int(e.get("study", STUDY_KILLS))
 
 func entry_of(c: Node) -> String:
+	var cr := c as Creature
+	if cr != null and cr.is_boss:
+		for b in BOSSES:
+			if b["title"] == str(cr.boss_name):
+				return b["id"]
+		return ""
+	if c is Grasshopper:
+		return "grasshopper"
+	if c is PillBug:
+		return "pill_bug"
+	if c is WoollyBear:
+		return "woolly_bear"
+	if c is DungBeetle:
+		return "dung_beetle"
+	if c is BiomeHunter:
+		return "mantis" if (c as BiomeHunter).kind == BiomeHunter.Kind.MANTIS else "pseudoscorpion"
+	if c is Antlion:
+		return "antlion"
 	if c is Firefly:
 		return "firefly"
 	if c is Beetle:
@@ -312,15 +402,23 @@ func entry_by_id(id: String) -> Dictionary:
 	for e in CREATURES:
 		if e["id"] == id:
 			return e
+	for e in BOSSES:
+		if e["id"] == id:
+			return e
 	for e in plants:
 		if e["id"] == id:
 			return e
 	return {}
 
 func entries() -> Array:
-	if book == 2:
-		return tally_rows()
-	return CREATURES if book == 0 else plants
+	match book:
+		BOOK_TALLY:
+			return tally_rows()
+		BOOK_BOSSES:
+			return BOSSES
+		BOOK_PLANTS:
+			return plants
+	return CREATURES
 
 # ---------- The tally ----------
 
@@ -388,7 +486,7 @@ func _on_any_died(c: Creature) -> void:
 		return
 	var k := tally_name(c)
 	tally[k] = int(tally.get(k, 0)) + 1
-	if is_open and book == 2:
+	if is_open and book == BOOK_TALLY:
 		refresh()
 
 # The right page of the tally: the whole record at a glance.
@@ -485,6 +583,17 @@ func _process(delta: float) -> void:
 			(c as Creature).died.connect(_on_died.bind(id))
 		if not seen.has(id) and (c as Node3D).global_position.distance_to(at) < SEE_RANGE:
 			meet(id)
+	# Two that are not creatures you can fight: the water striders and the butterflies.
+	if not seen.has("water_strider"):
+		for s in Registry.of("striders"):
+			if is_instance_valid(s) and (s as Node3D).visible and (s as Node3D).global_position.distance_to(at) < SEE_RANGE:
+				meet("water_strider")
+				break
+	if not seen.has("butterfly") and m.butterflies != null:
+		for f: Dictionary in m.butterflies.flies:
+			if f["out"] and (f["pos"] as Vector3).distance_to(at) < SEE_RANGE:
+				meet("butterfly")
+				break
 	scan_plants(at)
 
 func scan_plants(at: Vector3) -> void:
@@ -555,7 +664,7 @@ func key(keycode: int) -> bool:
 		KEY_LEFT, KEY_A:
 			switch_book(maxi(0, book - 1))
 		KEY_RIGHT, KEY_D:
-			switch_book(mini(2, book + 1))
+			switch_book(mini(BOOK_TALLY, book + 1))
 	return true
 
 func save_data() -> Dictionary:
@@ -703,13 +812,18 @@ func build_ui() -> void:
 		h.add_child(nm)
 		var tally := Art.ink_label("", Art.CAVEAT, 700, 21, Art.INK_OK)
 		h.add_child(tally)
+		var mark := Control.new()   # a small scent smudge once it is studied
+		mark.custom_minimum_size = Vector2(34, 22)
+		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mark.draw.connect(draw_smudge.bind(mark, false))
+		h.add_child(mark)
 		list_box.add_child(p)
-		rows.append({"panel": p, "num": num, "name": nm, "tally": tally})
+		rows.append({"panel": p, "num": num, "name": nm, "tally": tally, "mark": mark})
 	var fill := Control.new()
 	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	lcol.add_child(fill)
 	lcol.add_child(Art.rule_rect(52))
-	lcol.add_child(Art.ink_label("[Esc] close    [W] [S] turn pages    [A] [D] creatures, plants or tally", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
+	lcol.add_child(Art.ink_label("[Esc] close    [W] [S] turn pages    [A] [D] creatures, bosses, plants or tally", Art.LORA_ITALIC, 400, 13, Art.INK_SOFT))
 
 	# Right page: the open entry.
 	var right := margin(Rect2(PAGE_W + 36, 34, PAGE_W - 92, PAGE_H - 70))
@@ -754,6 +868,15 @@ func build_ui() -> void:
 	r_fight.custom_minimum_size = Vector2(PAGE_W - 100, 0)
 	right_col.add_child(r_fight)
 
+	# The colony's scent mark, pressed onto the corner of every page it has studied.
+	stamp = Control.new()
+	stamp.size = Vector2(150, 118)
+	stamp.position = Vector2(PAGE_W * 2 - 196, 30)
+	stamp.pivot_offset = stamp.size * 0.5
+	stamp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stamp.draw.connect(draw_smudge.bind(stamp, true))
+	spread.add_child(stamp)
+
 	# The sketch is drawn live in its own little world, in ink.
 	sketch_vp = SubViewport.new()
 	sketch_vp.size = SKETCH
@@ -774,6 +897,8 @@ func build_ui() -> void:
 	var om := ShaderMaterial.new()
 	om.shader = o
 	ink_mat.next_pass = om
+	ink_flat = ShaderMaterial.new()
+	ink_flat.shader = s
 	r_sketch.texture = sketch_vp.get_texture()
 	var ps := Shader.new()
 	ps.code = POST_SHADER
@@ -804,13 +929,13 @@ func refresh() -> void:
 	for e in list:
 		if seen.has(e["id"]):
 			found += 1
-	if book == 2:
+	if book == BOOK_TALLY:
 		found_label.text = "%d beaten in all, %d mounds conquered" % [tally_total(), m.progression.colonies_destroyed]
 	else:
-		found_label.text = "%d of %d %s found" % [found, list.size(), "creatures" if book == 0 else "plants"]
+		found_label.text = "%d of %d %s found" % [found, list.size(), String(BOOK_NAMES[book]).to_lower()]
 	var tabs := PackedStringArray()
-	for i in 3:
-		var t: String = ["Creatures", "Plants", "Tally"][i]
+	for i in BOOK_NAMES.size():
+		var t: String = BOOK_NAMES[i]
 		tabs.append("[b][u]%s[/u][/b]" % t if book == i else "[url=%d]%s[/url]" % [i, t])
 	tabs_label.text = "  |  ".join(tabs)
 	var sel := int(picks[book])
@@ -824,11 +949,12 @@ func refresh() -> void:
 		if at >= list.size():
 			continue
 		var e: Dictionary = list[at]
-		if book == 2:
+		if book == BOOK_TALLY:
 			(r["num"] as Label).text = "%d." % (at + 1)
 			(r["name"] as Label).text = e["name"]
 			(r["name"] as Label).add_theme_color_override("font_color", Art.INK)
 			(r["tally"] as Label).text = e.get("word", str(e["count"]))
+			(r["mark"] as Control).visible = false
 			var ts := StyleBoxFlat.new()
 			ts.bg_color = Color(0.45, 0.33, 0.12, 0.16) if at == sel else Color(0, 0, 0, 0)
 			ts.content_margin_left = 6
@@ -841,7 +967,14 @@ func refresh() -> void:
 		(r["name"] as Label).text = e["name"] if known else "? ? ?"
 		(r["name"] as Label).add_theme_color_override("font_color", Art.INK if known else Color(Art.INK_SOFT, 0.45))
 		var need := study_needed(e)
-		(r["tally"] as Label).text = "" if not known or need == 0 else ("studied" if k >= need else "|".repeat(k))
+		var marked := known and need > 0 and k >= need
+		(r["tally"] as Label).text = "" if not known or need == 0 or marked else "|".repeat(k)
+		var mark: Control = r["mark"]
+		mark.visible = marked
+		if marked:
+			mark.set_meta("seed", hash(e["id"]))
+			mark.set_meta("alarm", String(e["id"]).begins_with("boss_"))
+			mark.queue_redraw()
 		var st := StyleBoxFlat.new()
 		st.bg_color = Color(0.45, 0.33, 0.12, 0.16) if at == sel else Color(0, 0, 0, 0)
 		st.corner_radius_top_left = 3
@@ -851,7 +984,7 @@ func refresh() -> void:
 		st.content_margin_top = 1
 		st.content_margin_bottom = 1
 		(r["panel"] as PanelContainer).add_theme_stylebox_override("panel", st)
-	if book == 2:
+	if book == BOOK_TALLY:
 		show_tally(list[mini(sel, list.size() - 1)])
 	else:
 		show_entry(list[sel])
@@ -865,17 +998,28 @@ func show_entry(e: Dictionary) -> void:
 	var studied := k >= need
 	var plant := bool(e.get("plant", false))
 	r_name.text = e["name"] if known else "Not yet seen"
-	r_where.text = e["where"] if known else ("Explore to find this plant. Its page fills in once you have been close to one." if plant else "Explore to find this creature. Its page fills in once you have been near one.")
+	var hint := "Explore to find this creature. Its page fills in once you have been near one."
+	if plant:
+		hint = "Explore to find this plant. Its page fills in once you have been close to one."
+	elif id.begins_with("boss_"):
+		hint = "A boss you have not met yet. Its page fills in once you have come near it."
+	r_where.text = e["where"] if known else hint
 	r_notes.text = e["notes"] if known else ""
 	r_sketch.visible = known
 	if known and sketch_id != id:
 		build_sketch(e)
 	var rest := known and studied
 	r_study.visible = known and need > 0
+	stamp.visible = known and need > 0 and studied
+	if stamp.visible:
+		stamp.set_meta("seed", hash(id))
+		stamp.set_meta("alarm", id.begins_with("boss_"))
+		stamp.rotation = deg_to_rad(float(hash(id) % 31) - 15.0)
+		stamp.queue_redraw()
 	if known and not studied:
 		r_study.text = ("Pulled up %d of %d. Pull up more to learn about it." if plant else "Beaten %d of %d. Beat more to learn its ways.") % [k, need]
 	elif known:
-		r_study.text = ("Studied (pulled up %d)" if plant else "Studied (beaten %d)") % k
+		r_study.text = ("Scent-marked by the colony (pulled up %d)" if plant else "Scent-marked by the colony (beaten %d)") % k
 	r_stats.visible = rest
 	r_fight_head.visible = rest
 	r_fight.visible = rest
@@ -927,19 +1071,7 @@ func build_sketch(e: Dictionary) -> void:
 			am.caste = {"red_worker": AntModel.WORKER, "red_soldier": AntModel.SOLDIER, "red_queen": AntModel.QUEEN}[id]
 			body.add_child(am)
 		"centipede":
-			var kit := CentipedeModel.new()
-			var head := Node3D.new()
-			head.position = Vector3(0, 0.55, -0.4)
-			body.add_child(head)
-			kit.build_head(head)
-			for i in Centipede.SEGMENTS:
-				var node := Node3D.new()
-				node.position = Vector3(0, 0.55, 0.25 + i * Centipede.SEG_SPACING)
-				body.add_child(node)
-				kit.build_segment(node, i, Centipede.SEGMENTS)
-			BugParts.end()
-			for t in 3:
-				kit.animate(0.05, 0.0)   # sets the legs down in their resting pose
+			build_centipede(body)
 		"worm":
 			var wk := WormModel.new()
 			var wh := Node3D.new()
@@ -952,6 +1084,66 @@ func build_sketch(e: Dictionary) -> void:
 				body.add_child(node)
 				wk.build_segment(node, i, TunnelWorm.SEGMENTS)
 			BugParts.end()
+		"grasshopper", "pill_bug", "woolly_bear", "dung_beetle", "mantis", "pseudoscorpion", "boss_sand_scorpion", "boss_orchid_empress":
+			var maker: Crawler
+			match id:
+				"grasshopper": maker = Grasshopper.new()
+				"pill_bug": maker = PillBug.new()
+				"woolly_bear": maker = WoollyBear.new()
+				"dung_beetle": maker = DungBeetle.new()
+				"boss_sand_scorpion": maker = Scorpion.new()
+				"boss_orchid_empress": maker = (load("res://creatures/orchid_empress.gd") as GDScript).new()
+				_:
+					var bh := BiomeHunter.new()
+					bh.kind = BiomeHunter.Kind.MANTIS if id == "mantis" else BiomeHunter.Kind.PSEUDOSCORPION
+					maker = bh
+			borrow_body(maker, body)
+		"antlion":
+			var al := Antlion.new()
+			var holder := Node3D.new()
+			al.build_body(holder)
+			body.add_child(holder)
+			al.free()
+		"water_strider":
+			var ws := Node3D.new()
+			WaterStrider.build_body(ws, false)
+			body.add_child(ws)
+		"butterfly":
+			var bf := Butterflies.new()
+			var arrays := bf.build_mesh().surface_get_arrays(0)
+			bf.free()
+			# Turned over and tilted to face the camera, wings spread, with every normal facing the camera so the ink
+			# shades it lit.
+			# The two sides of the body are mirrored, so their triangles wind opposite ways: each is added both ways
+			# round, so none is culled.
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+			var n := verts.size()
+			for t in range(0, n, 3):
+				for k in [0, 2, 1]:
+					verts.append(verts[t + k])
+					cols.append(cols[t + k])
+			var normals := PackedVector3Array()
+			normals.resize(verts.size())
+			normals.fill(Vector3.DOWN)
+			arrays = []
+			arrays.resize(Mesh.ARRAY_MAX)
+			arrays[Mesh.ARRAY_VERTEX] = verts
+			arrays[Mesh.ARRAY_COLOR] = cols
+			arrays[Mesh.ARRAY_NORMAL] = normals
+			var mesh := ArrayMesh.new()
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			var wi := MeshInstance3D.new()
+			wi.mesh = mesh
+			wi.rotation = Vector3(deg_to_rad(55.0), 0.0, PI)
+			wi.set_meta("flat", true)   # no outline pass: on a flat sheet it would cover the whole wing (ink_all)
+			body.add_child(wi)
+		"boss_broodmother":
+			body.add_child(SpiderModel.new())
+		"boss_ironback", "boss_keeper":
+			body.add_child(BeetleModel.new())
+		"boss_elder_centipede":
+			build_centipede(body)
 		"clock":
 			var c := SeedClock.new()
 			body.add_child(c)
@@ -994,6 +1186,97 @@ func build_sketch(e: Dictionary) -> void:
 	sketch_cam.look_at(Vector3.ZERO)
 	sketch_pivot.rotation.y = 0.6
 
+func build_centipede(body: Node3D) -> void:
+	var kit := CentipedeModel.new()
+	var head := Node3D.new()
+	head.position = Vector3(0, 0.55, -0.4)
+	body.add_child(head)
+	kit.build_head(head)
+	for i in Centipede.SEGMENTS:
+		var node := Node3D.new()
+		node.position = Vector3(0, 0.55, 0.25 + i * Centipede.SEG_SPACING)
+		body.add_child(node)
+		kit.build_segment(node, i, Centipede.SEGMENTS)
+	BugParts.end()
+	for t in 3:
+		kit.animate(0.05, 0.0)   # sets the legs down in their resting pose
+
+# Builds a crawler's body the way it builds its own (build_model), without ever putting the creature in the world,
+# and keeps only the body. The dung beetle's ball comes along, set beside it.
+func borrow_body(maker: Crawler, body: Node3D) -> void:
+	maker.build_model()
+	var br: Node3D = maker.get("body_root")
+	maker.remove_child(br)
+	body.add_child(br)
+	if maker is DungBeetle:
+		var db := maker as DungBeetle
+		db.ball.get_parent().remove_child(db.ball)
+		db.ball.top_level = false
+		db.ball.position = Vector3(0, DungBeetle.BALL_R, 2.6)
+		body.add_child(db.ball)
+	maker.free()
+
+# ---------- The colony's scent marks ----------
+# Once the colony has learned a creature or plant, its page carries a pheromone smudge: a stain soaked into the paper,
+# darker at its dried edge, with a few splashes and a trail of tiny ant footprints walking through it. Each page's
+# smudge has its own shape (seeded by the entry). Bosses carry the alarm scent, a darker red-brown.
+const SCENT := Color(0.66, 0.42, 0.12)
+const ALARM_SCENT := Color(0.58, 0.18, 0.08)
+
+func draw_smudge(c: Control, big: bool) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(c.get_meta("seed", 1))
+	var col: Color = ALARM_SCENT if bool(c.get_meta("alarm", false)) else SCENT
+	var centre := c.size * 0.5
+	var r := minf(c.size.x, c.size.y) * (0.36 if big else 0.4)
+	# The stain: a few soft overlapping blobs, like scent soaked in and spread.
+	var main := PackedVector2Array()
+	for b in (4 if big else 3):
+		var off := Vector2(rng.randf_range(-0.3, 0.3), rng.randf_range(-0.22, 0.22)) * r if b > 0 else Vector2.ZERO
+		var rb := r * (1.0 if b == 0 else rng.randf_range(0.45, 0.75))
+		var pts := blob(centre + off, rb, rng, 36 if big else 20)
+		c.draw_colored_polygon(pts, Color(col, 0.22 if b == 0 else 0.15))
+		if b == 0:
+			main = pts
+	# The tide mark: as it dried, the scent gathered at the edge.
+	var ring := main.duplicate()
+	ring.append(main[0])
+	c.draw_polyline(ring, Color(col.darkened(0.25), 0.5), 1.6 if big else 1.0, true)
+	# Splashes round about.
+	for i in (9 if big else 3):
+		var a := rng.randf() * TAU
+		var d := r * rng.randf_range(1.05, 1.45)
+		var sr := rng.randf_range(1.2, 3.6) * (1.0 if big else 0.6)
+		c.draw_circle(centre + Vector2(cos(a), sin(a)) * d, sr, Color(col, rng.randf_range(0.2, 0.4)), true, -1.0, true)
+	if not big:
+		return
+	# A trail of tiny footprints, in pairs, walking right through the stain.
+	var a0 := rng.randf() * TAU
+	var dir := Vector2(cos(a0), sin(a0))
+	var side := Vector2(-dir.y, dir.x)
+	var wave := rng.randf_range(0.6, 1.2)
+	var steps := 14
+	for i in steps:
+		var t := float(i) / float(steps - 1) * 2.0 - 1.0
+		var p := centre + dir * t * r * 1.25 + side * sin(t * PI * wave) * r * 0.25
+		var foot := side * (2.4 if i % 2 == 0 else -2.4)
+		c.draw_circle(p + foot, 1.3, Color(col.darkened(0.45), 0.55), true, -1.0, true)
+		c.draw_circle(p + foot + dir * 2.6, 1.0, Color(col.darkened(0.45), 0.45), true, -1.0, true)
+
+# An uneven round outline: a circle whose radius wanders with a few slow waves.
+static func blob(at: Vector2, r: float, rng: RandomNumberGenerator, n: int) -> PackedVector2Array:
+	var waves := []
+	for k in 3:
+		waves.append(Vector3(float(k + 2), rng.randf() * TAU, rng.randf_range(0.05, 0.14)))
+	var pts := PackedVector2Array()
+	for i in n:
+		var a := TAU * float(i) / float(n)
+		var k := 1.0
+		for w: Vector3 in waves:
+			k += sin(a * w.x + w.y) * w.z
+		pts.append(at + Vector2(cos(a) * 1.15, sin(a)) * r * k)
+	return pts
+
 func all_meshes(n: Node) -> Array:
 	var out: Array = []
 	for c in n.get_children():
@@ -1005,7 +1288,7 @@ func all_meshes(n: Node) -> Array:
 func ink_all(n: Node) -> void:
 	for c in n.get_children():
 		if c is GeometryInstance3D:
-			(c as GeometryInstance3D).material_override = ink_mat
+			(c as GeometryInstance3D).material_override = ink_flat if c.has_meta("flat") else ink_mat
 			(c as GeometryInstance3D).transparency = 0.0
 		elif c is Light3D or c is GPUParticles3D or c is CPUParticles3D:
 			(c as Node3D).visible = false

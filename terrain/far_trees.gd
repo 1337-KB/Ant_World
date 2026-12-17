@@ -19,9 +19,9 @@ const STANDS := {
 	"Autumn maple wood": [1.0, [["maple", 0.29], ["maple_scarlet", 0.28], ["maple_gold", 0.28], ["birch", 0.15]]],
 	"Spruce taiga": [1.0, [["spruce", 1.0]]],
 	"Ancient grove": [0.8, [["redwood", 0.3], ["spruce", 0.7]]],
-	"Willow marsh": [1.2, [["willow", 1.0]]],
+	"Cypress swamp": [1.2, [["cypress", 0.82], ["willow", 0.18]]],
 	"Cypress bayou": [1.2, [["cypress", 0.85], ["willow", 0.15]]],
-	"Mangrove tangle": [1.2, [["mangrove", 0.8], ["willow", 0.2]]],
+	"Mangrove tangle": [1.2, [["mangrove", 0.82], ["willow", 0.18]]],
 	"Acacia plain": [0.35, [["acacia", 1.0]]],
 	"Baobab stand": [0.2, [["baobab", 0.45], ["acacia", 0.55]]],
 	"Marula scrub": [0.23, [["marula", 1.0]]],
@@ -127,7 +127,11 @@ static func mesh(kind: String, coarse: bool) -> ArrayMesh:
 		build(st, kind, coarse)
 		gain = Color(1.0, 1.0, 1.0)
 		wood_gain = WOOD_GAIN
-		meshes[key] = st.commit()
+		var m := st.commit()
+		# Grown like the real trees (Trees.grow), the crown taken to start a little under halfway up.
+		var top := m.get_aabb().end.y
+		var f := Trees.grow_frame(top * 0.45, top)
+		meshes[key] = Trees.grow_mesh(m, f)
 	return meshes[key]
 
 static func build(st: SurfaceTool, kind: String, coarse: bool) -> void:

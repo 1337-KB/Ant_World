@@ -188,7 +188,7 @@ func animate(delta: float, speed: float) -> void:
 	time += delta
 	var drive := clampf(speed / 2.0, 0.0, 1.0)
 	phase += delta * BugParts.step_rate(speed, STRIDE, DUTY, 5.0)
-	BugParts.gait(legs, phase, drive, DUTY, STRIDE, LIFT, delta)
+	BugParts.gait(legs, phase, drive, DUTY, STRIDE, LIFT, delta, self if air < 0.01 else null)
 	# The body sinks or rises while the feet stay where they are on the ground (or leave it, in a leap).
 	position.y = -drop
 	if absf(drop) > 0.001 or spread > 0.001 or air > 0.001:

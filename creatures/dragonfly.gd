@@ -44,6 +44,12 @@ var recover_goal := Vector3.ZERO
 var linger := 0.0              # after a dive it hangs low for a moment, catching its breath: your chance to grab it
 var wings: Array = []          # each: {"node": Node3D, "side": float}
 var model: DragonflyModel
+# How it carries itself in the air (animate): it banks hard into its turns, dips its nose to speed up, and hangs nose-up
+# when it hovers. Only the model turns, so where it flies is unchanged.
+var bank := 0.0
+var nose := 0.0
+var last_heading := INF
+var last_vel := Vector3.ZERO
 
 func _ready() -> void:
 	max_health = 45.0
@@ -131,6 +137,15 @@ func cast(from: Vector3, to: Vector3) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 func _physics_process(delta: float) -> void:
+	# Timed for the F3 screen (perf_monitor.gd): how much of each physics step each kind of creature takes.
+	if not PerfMonitor.timing_physics:
+		physics_step(delta)
+		return
+	var t0 := Time.get_ticks_usec()
+	physics_step(delta)
+	PerfMonitor.add_physics("Dragonfly", Time.get_ticks_usec() - t0)
+
+func physics_step(delta: float) -> void:
 	delta = sim_delta(delta)
 	if delta <= 0.0:
 		return   # far from you: it moves on a later physics step (creature.gd sim_delta)
@@ -307,6 +322,32 @@ func fly(want: Vector3, accel: float, delta: float, avoid: bool) -> void:
 	if vel.length() > 1.5:
 		face(vel, delta)
 
+func carry(delta: float) -> void:
+	if delta <= 0.0 or model == null:
+		return
+	var f := -global_transform.basis.z
+	var flat_f := Vector3(f.x, 0.0, f.z)
+	if flat_f.length() < 0.05:
+		return
+	flat_f = flat_f.normalized()
+	var heading := atan2(-f.x, -f.z)
+	if last_heading == INF:
+		last_heading = heading
+		last_vel = vel
+	var yaw_rate := wrapf(heading - last_heading, -PI, PI) / delta
+	var fwd_acc := (vel - last_vel).dot(flat_f) / delta
+	last_heading = heading
+	last_vel = vel
+	var spd := Vector2(vel.x, vel.z).length()
+	var want_bank := clampf(yaw_rate * 0.24 * clampf(spd / 4.0, 0.3, 1.0), -0.85, 0.85)   # into the turn
+	var want_nose := clampf(-fwd_acc * 0.02, -0.35, 0.25) + 0.16 * (1.0 - clampf(spd / 3.0, 0.0, 1.0))
+	if state == State.CRASHED or dying >= 0.0:
+		want_bank = 0.0
+		want_nose = 0.0
+	bank = lerpf(bank, want_bank, minf(1.0, 6.0 * delta))
+	nose = lerpf(nose, want_nose, minf(1.0, 5.0 * delta))
+	model.rotation = Vector3(nose, 0.0, bank)
+
 # Turns the nose toward a direction, smoothly.
 func face(dir: Vector3, delta: float) -> void:
 	if dir.length() < 0.1:
@@ -318,7 +359,8 @@ func face(dir: Vector3, delta: float) -> void:
 	var q := basis.get_rotation_quaternion().slerp(want.get_rotation_quaternion(), minf(1.0, 9.0 * delta))
 	basis = Basis(q)
 
-func animate(_delta: float) -> void:
+func animate(delta: float) -> void:
+	carry(delta)
 	var rate := 46.0
 	var amp := 0.7
 	match state:

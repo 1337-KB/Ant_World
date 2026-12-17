@@ -31,6 +31,7 @@ var kind := "sugar"
 var home := Vector3.ZERO   # the spot it spawned at; it returns here if it ever falls out of the world
 var amount := 5            # how many units this pickup holds
 var biome := -1            # which biome's look to use; worked out from where it lies if left at -1
+var sealed := ""           # while set, it cannot be taken, and this is what you are told (a relic under guard)
 var visual: Node3D
 
 var pieces: Array = []     # the pile's separate pieces, bottom first (see ResourceModel)
@@ -39,6 +40,7 @@ var shown := 0             # how many pieces are showing
 var pulse := 0.0
 
 func _ready() -> void:
+	Smoothing.begin(self)   # drawn smoothly between physics steps (smoothing.gd)
 	Registry.add(self, "pickups")
 	var s: float = KINDS[kind]["size"]
 	var col := CollisionShape3D.new()
@@ -56,6 +58,9 @@ func _ready() -> void:
 	# Most spawners place a pickup just after adding it, so build its look once it is in place.
 	_build_look.call_deferred()
 	set_process(kind == "glow")
+	# Only a pickup that can move needs its fall-out-of-the-world check each physics step: a frozen or sleeping one
+	# switches it off (there are often 250 or more about), and waking up switches it back on.
+	sleeping_state_changed.connect(func() -> void: set_physics_process(true))
 
 	mass = 0.2
 	# Layer 2 = pickups, layer 1 = terrain.
@@ -77,17 +82,56 @@ func _build_look() -> void:
 	var p := global_position.snapped(Vector3.ONE)
 	var built := ResourceModel.build(kind, biome, s, hash(Vector3i(p)) ^ hash(kind))
 	visual.add_child(built["root"])
+	pile_root = built["root"]
 	if kind != "relic":
 		_lighten(built["root"])
 	pieces = built["pieces"]
 	full = maxi(amount, 1)
 	shown = pieces.size()
 	update_look()
+	if kind != "relic":
+		make_far_pile()
 
 # A pile is a dozen or more small pieces, and hundreds of piles are loaded at once, so they were thousands of
 # separate things to draw, twice over with their shadows. The pieces cast no shadow of their own (the soft patch
 # under the pile does that job) and are not drawn past PILE_SEE units, where they would be a few pixels anyway.
 const PILE_SEE := 90.0
+# Past PILE_NEAR the pile is drawn as one merged copy (a few meshes: mesh_merge.gd) instead of its dozen pieces; up close
+# the pieces are there, to lose their top ones as you take from it. The copy is made again when the pile shrinks.
+const PILE_NEAR := 30.0
+var pile_root: Node3D
+var far_pile: Node3D
+
+func make_far_pile() -> void:
+	if far_pile != null:
+		far_pile.queue_free()
+		far_pile = null
+	if pile_root == null or not is_instance_valid(pile_root):
+		return
+	var copy := pile_root.duplicate() as Node3D
+	var merged := MeshMerge.flatten(copy)
+	copy.free()
+	far_pile = Node3D.new()
+	far_pile.transform = pile_root.transform
+	visual.add_child(far_pile)
+	MeshMerge.apply(far_pile, merged)
+	for ch in far_pile.get_children():
+		var g := ch as GeometryInstance3D
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		g.visibility_range_begin = PILE_NEAR
+		g.visibility_range_begin_margin = 4.0
+		g.visibility_range_end = PILE_SEE
+		g.visibility_range_end_margin = 10.0
+	near_only(pile_root)
+
+func near_only(n: Node) -> void:
+	if n is GeometryInstance3D:
+		var g := n as GeometryInstance3D
+		g.visibility_range_end = PILE_NEAR
+		g.visibility_range_end_margin = 4.0
+	for c in n.get_children():
+		near_only(c)
+
 func _lighten(n: Node) -> void:
 	if n is GeometryInstance3D:
 		var g := n as GeometryInstance3D
@@ -117,6 +161,8 @@ func update_look() -> void:
 		tw.tween_property(piece, "scale", piece.scale * 1.15, 0.05)
 		tw.tween_property(piece, "scale", piece.scale * 0.01, 0.12)
 		tw.tween_callback(piece.hide)
+		if i == shown - 1:
+			tw.tween_callback(make_far_pile)   # the far copy loses the same pieces
 	shown = want
 
 # Remove up to n units. Returns how many were actually taken.
@@ -182,6 +228,9 @@ func _process(delta: float) -> void:
 	visual.scale = Vector3.ONE * (1.0 + 0.05 * sin(pulse * 2.6))
 
 func _physics_process(_delta: float) -> void:
+	if freeze or sleeping:
+		set_physics_process(false)
+		return
 	if global_position.y < -20.0:
 		linear_velocity = Vector3.ZERO
 		if home != Vector3.ZERO:

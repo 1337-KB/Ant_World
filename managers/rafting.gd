@@ -28,6 +28,7 @@ const SIT := 0.14             # the ant sits this high on the leaf
 var m: Main
 var hint := ""
 var raft: LeafRaft            # the leaf you ride (one, kept for the whole game)
+var fresh := false            # just boarded: the leaf's first placing is a jump, not movement
 var dock: LeafRaft            # the leaf you took: it waits, hidden, and is back when you get off
 var riding := false
 var pos := Vector3.ZERO
@@ -49,6 +50,7 @@ func setup(main: Main) -> void:
 	raft = LeafRaft.new()
 	raft.visible = false
 	m.add_child(raft)
+	raft.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON   # moved each physics step, like the ant on it
 	raft.make_rider()
 	splash = make_splash()
 	m.add_child(splash)
@@ -117,6 +119,7 @@ func board(d: LeafRaft) -> void:
 	pos = d.global_position
 	raft.set_wear(0, MAX_HITS)
 	raft.visible = true
+	fresh = true   # (place() starts the leaf's smoothing at the dock, not sliding from the last ride's end)
 	if m.travel.gliding:
 		m.travel.stop_glide()
 	ant.riding = raft
@@ -315,6 +318,9 @@ func place(delta: float) -> void:
 	roll = lerpf(roll, clampf(-ant.key_turn * 0.12, -0.2, 0.2), minf(1.0, 4.0 * delta))
 	var pitch := clampf(vy * 0.03, -0.25, 0.25) if airborne else sin(bob * 0.7) * 0.03
 	raft.global_transform = Transform3D(yaw_basis * Basis.from_euler(Vector3(pitch, 0.0, roll)), pos)
+	if fresh:
+		fresh = false
+		raft.reset_physics_interpolation()
 	ant.global_position = pos + Vector3(0, SIT, 0)
 	ant.velocity = vel + Vector3(0, vy, 0)
 

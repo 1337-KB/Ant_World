@@ -11,6 +11,9 @@ extends Control
 ##                         or just ate; pulses when you are hungry, and turns red-orange when you starve.
 ## Each arc only shows while it matters and fades away otherwise: health and acid while they are not
 ## full, water and soil for a few seconds after they change. Low health pulses so you notice.
+## How an arc is drawn (arc()): a dark, rimmed groove with faint quarter marks; the filled share shaded from deep at its
+## start to bright at its end, with a glossy line along its inner edge; and what you just lost stays in pale for a
+## moment and then drains away (the trail).
 
 const HEALTH := Color("c23b4e")
 const ACID := Color("9bd14a")
@@ -33,10 +36,15 @@ const DEFEAT_MARK_TIME := 0.45
 const DAMAGE_MARK_TIME := 1.2
 const DAMAGE_MARK_LIMIT := 6
 const DODGE_COLOR := Color("78e2df")
+const REFILL_COLOR := Color("7ee04a")   # the acid refill arcs (green)
 
 var ant: Ant
 var main: Main     # the ant is made after the HUD, so it is picked up from here once it exists
 var vals := {}       # name -> share full, 0..1
+var trail := {}      # name -> the share it was at a moment ago, draining down to vals after a loss
+var trail_hold := {} # name -> seconds before the trail starts to drain
+const TRAIL_HOLD := 0.45
+const TRAIL_DRAIN := 0.6             # shares a second
 var last := {}       # name -> value last frame, to notice changes
 var since := {}      # name -> seconds since it last changed
 var shown := {}      # name -> current opacity
@@ -148,6 +156,16 @@ func _process(delta: float) -> void:
 			since[k] = 0.0
 		else:
 			since[k] = float(since[k]) + delta
+		# The trail: a loss leaves a pale stretch behind that holds a moment, then drains down to the new value.
+		var tr := float(trail.get(k, v))
+		if v >= tr:
+			trail[k] = v
+		else:
+			if v < float(last.get(k, v)) - 0.0005:
+				trail_hold[k] = TRAIL_HOLD
+			trail_hold[k] = float(trail_hold.get(k, 0.0)) - delta
+			if float(trail_hold[k]) <= 0.0:
+				trail[k] = maxf(v, tr - TRAIL_DRAIN * delta)
 		last[k] = v
 		var want := float(since[k]) < SHOW_AFTER_CHANGE
 		if k == "health" or k == "acid":
@@ -318,6 +336,16 @@ func _draw() -> void:
 		for angle in [0.0, PI]:
 			draw_arc(c, radius, angle - span, angle + span, 24, Color(0.0, 0.0, 0.0, 0.75), 5.0, true)
 			draw_arc(c, radius, angle - span, angle + span, 24, colour, 2.5, true)
+	# Acid refilling, like the dodge arcs but green, above and below the dot: while the acid bomb reloads, and while
+	# the spray waits to refill after running dry. They shrink away as it gets ready.
+	var refill := acid_refill_left()
+	if refill > 0.0:
+		var radius := r * 0.68
+		var span := deg_to_rad(6.0 + 44.0 * refill)
+		var colour := Color(REFILL_COLOR, 0.55 + 0.4 * refill)
+		for angle in [-PI * 0.5, PI * 0.5]:
+			draw_arc(c, radius, angle - span, angle + span, 24, Color(0.0, 0.0, 0.0, 0.75), 5.0, true)
+			draw_arc(c, radius, angle - span, angle + span, 24, colour, 2.5, true)
 	# The crosshair itself: a small dot with a dark rim, exactly at the middle of the arcs.
 	draw_circle(c, 3.5, Color(0, 0, 0, 0.6))
 	draw_circle(c, 2.2, Color(1, 1, 1, 0.95))
@@ -356,19 +384,19 @@ func _draw() -> void:
 	if h < LOW:
 		pulse = 0.65 + 0.35 * sin(clock * 7.0)
 	# Health: the left arc, from its bottom end (PI - SPAN/2) up toward the top.
-	arc(c, r, w, PI - SPAN * 0.5, -1.0, SPAN, h, HEALTH, float(shown["health"]), pulse)
+	arc(c, r, w, PI - SPAN * 0.5, -1.0, SPAN, h, HEALTH, float(shown["health"]), pulse, false, "health")
 	# Water: the right arc, from bottom-right up.
-	arc(c, r, w, SPAN * 0.5, 1.0, SPAN, float(vals.get("water", 0.0)), WATER, float(shown["water"]), 1.0)
+	arc(c, r, w, SPAN * 0.5, 1.0, SPAN, float(vals.get("water", 0.0)), WATER, float(shown["water"]), 1.0, false, "water")
 	# Acid and soil sit above the ant, filling from the sides toward the top.
-	arc(c, r2, w2, -PI + 0.17, -1.0, SMALL_SPAN, float(vals.get("acid", 1.0)), ACID, float(shown["acid"]), 1.0, ant.selected_ammo == Ant.Ammo.ACID_BOMB)
-	arc(c, r2, w2, -0.17, 1.0, SMALL_SPAN, float(vals.get("soil", 0.0)), SOIL, float(shown["soil"]), 1.0, ant.selected_ammo == Ant.Ammo.ROCK)
+	arc(c, r2, w2, -PI + 0.17, -1.0, SMALL_SPAN, float(vals.get("acid", 1.0)), ACID, float(shown["acid"]), 1.0, ant.selected_ammo == Ant.Ammo.ACID_BOMB, "acid")
+	arc(c, r2, w2, -0.17, 1.0, SMALL_SPAN, float(vals.get("soil", 0.0)), SOIL, float(shown["soil"]), 1.0, ant.selected_ammo == Ant.Ammo.ROCK, "soil")
 	# Fullness: across the top, filling left to right. Hungry, it pulses; empty, it turns red-orange.
 	var food := float(vals.get("food", 1.0))
 	var fpulse := 1.0
 	if food <= Ant.HUNGRY_AT / Ant.FULL_MAX:
 		fpulse = 0.6 + 0.4 * sin(clock * (9.0 if food <= 0.0 else 5.0))
 	var fcol := STARVING if food <= 0.0 else FOOD
-	arc(c, r2, w2, -PI * 0.5 - TOP_SPAN * 0.5, -1.0, TOP_SPAN, food, fcol, maxf(float(shown["food"]), 1.0 if food <= 0.0 else 0.0), fpulse)
+	arc(c, r2, w2, -PI * 0.5 - TOP_SPAN * 0.5, -1.0, TOP_SPAN, food, fcol, maxf(float(shown["food"]), 1.0 if food <= 0.0 else 0.0), fpulse, false, "food")
 	if food <= 0.0:
 		# Starving: the empty track itself glows, so it reads even with nothing filled in.
 		var a0 := -PI * 0.5 - TOP_SPAN * 0.5
@@ -383,7 +411,7 @@ func _draw() -> void:
 		if warm <= 0.0:
 			wpulse = 0.55 + 0.45 * sin(clock * 8.0)
 			wcol = FROZEN
-		arc(c, r3, w2 * 0.8, -PI * 0.5 - TOP_SPAN * 0.5, -1.0, TOP_SPAN, warm, wcol, ws, wpulse)
+		arc(c, r3, w2 * 0.8, -PI * 0.5 - TOP_SPAN * 0.5, -1.0, TOP_SPAN, warm, wcol, ws, wpulse, false, "warmth")
 		if warm <= 0.0:
 			var b0 := -PI * 0.5 - TOP_SPAN * 0.5
 			cap_arc(c, r3, b0, b0 + TOP_SPAN, w2 * 0.4, Color(FROZEN, (0.35 + 0.35 * wpulse) * ws))
@@ -399,6 +427,16 @@ func _draw() -> void:
 			draw_circle(p, rad + 1.0, Color(0, 0, 0, 0.5 * hs))
 			draw_circle(p, rad, Color(SHELL, hs * lerpf(0.4, 1.0, life)))
 
+# How much of the acid refill is still to go (0 ready, 1 just started): the acid bomb's reload, or the spray's
+# wait after running dry until it has refilled enough to spray again (abilities.gd), whichever has further to go.
+func acid_refill_left() -> float:
+	if main == null or main.abilities == null:
+		return 0.0
+	var left := clampf(main.abilities.bomb_cd / AcidBomb.RELOAD, 0.0, 1.0)
+	if ant.acid_locked:
+		left = maxf(left, clampf(1.0 - ant.acid / Abilities.ACID_RESTART, 0.0, 1.0))
+	return left
+
 func draw_ammo(c: Vector2, r: float) -> void:
 	var alpha := ammo_opacity()
 	if alpha <= 0.01 or main == null or main.crafting == null:
@@ -413,14 +451,24 @@ func draw_ammo(c: Vector2, r: float) -> void:
 	var font := get_theme_default_font()
 	var count := "%d/%d" % [ant.acid_bombs, ant.acid_bomb_cap()] if bomb else "%d/%d" % [ant.rocks, ant.rock_cap()]
 	var label := ("Acid bombs  " if bomb else "Rocks  ") + count
+	# The acid bomb reloading: a dark sweep over the icon that shrinks as it gets ready, and the seconds left.
+	var reload: float = main.abilities.bomb_cd if main.abilities != null else 0.0
+	if bomb and reload > 0.0:
+		var left := reload / AcidBomb.RELOAD
+		draw_arc(c, r * 0.3, -PI * 0.5, -PI * 0.5 + TAU * left, 32, Color(0, 0, 0, 0.55 * alpha), r * 0.36)
+		label += "   %.1f s" % reload
 	var width := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
 	var at := c + Vector2(-width * 0.5, r * 1.34 + 26.0)
 	draw_string_outline(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 4, Color(0, 0, 0, alpha * 0.8))
 	draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(color, alpha))
 
-# One arc: a dark outline and track over its whole span, then the coloured share filled from its start,
-# with rounded ends. Angles are in screen terms (0 = right, PI/2 = down). dir +1 fills toward smaller angles.
-func arc(c: Vector2, r: float, w: float, start: float, dir: float, span: float, share: float, col: Color, alpha: float, pulse: float, selected: bool = false) -> void:
+# One arc. Angles are in screen terms (0 = right, PI/2 = down); dir +1 fills toward smaller angles. `key` names the
+# value (for its trail).
+#   groove   a dark rim, then a deep, faintly lit track over the whole span, with quarter marks across it
+#   trail    what was just lost, pale, from the value up to where it was a moment ago
+#   fill     shaded along its length from deep at the start to full colour toward its end, with a glossy line along
+#            the inner edge
+func arc(c: Vector2, r: float, w: float, start: float, dir: float, span: float, share: float, col: Color, alpha: float, pulse: float, selected: bool = false, key: String = "") -> void:
 	if selected:
 		alpha = maxf(alpha, 0.65)
 	if alpha <= 0.01:
@@ -429,18 +477,44 @@ func arc(c: Vector2, r: float, w: float, start: float, dir: float, span: float, 
 	var a1 := start - dir * span
 	var lo := minf(a0, a1)
 	var hi := maxf(a0, a1)
+	# The groove.
 	if selected:
-		cap_arc(c + Vector2(0, 1.0), r, lo, hi, w + 1.6, Color(0, 0, 0, 0.35))
-		cap_arc(c, r, lo, hi, w + 1.2, Color(col.darkened(0.4), 0.85))
-		cap_arc(c + Vector2(-0.2, -0.5), r, lo, hi, w + 0.6, Color(col.lightened(0.08), 0.5))
-	else:
-		cap_arc(c, r, lo, hi, w + 1.0, Color(0, 0, 0, 0.55 * alpha))
-	cap_arc(c, r, lo, hi, w, Color(col.darkened(0.65), 0.95 if selected else 0.75 * alpha))
-	if share <= 0.002:
-		return
-	var f1 := start - dir * span * share
-	var fill := col.lightened(0.3 * (1.0 - pulse)) if pulse < 1.0 else col
-	cap_arc(c, r, minf(a0, f1), maxf(a0, f1), w, Color(fill, alpha * (0.7 + 0.3 * pulse)))
+		cap_arc(c + Vector2(0, 1.0), r, lo, hi, w + 4.0, Color(0, 0, 0, 0.35))
+		cap_arc(c, r, lo, hi, w + 3.0, Color(col.lightened(0.25), 0.9))   # a bright ring round the one in hand
+	cap_arc(c + Vector2(0, 1.2), r, lo, hi, w + 2.6, Color(0, 0, 0, 0.35 * alpha))   # a soft shadow under it
+	cap_arc(c, r, lo, hi, w + 2.0, Color(0.02, 0.02, 0.03, 0.7 * alpha))
+	cap_arc(c, r, lo, hi, w, Color(col.darkened(0.78), 0.82 * alpha))
+	draw_arc(c, r + w * 0.28, lo, hi, maxi(6, int((hi - lo) * 40.0)), Color(col.darkened(0.55), 0.35 * alpha), w * 0.2, true)
+	for q: float in [0.25, 0.5, 0.75]:
+		var at := start - dir * span * q
+		var n := Vector2(cos(at), sin(at))
+		draw_line(c + n * (r - w * 0.42), c + n * (r + w * 0.42), Color(0, 0, 0, 0.45 * alpha), 1.2, true)
+	# The trail.
+	var tr := clampf(float(trail.get(key, share)), share, 1.0)
+	if tr - share > 0.003:
+		var t0 := start - dir * span * share
+		var t1 := start - dir * span * tr
+		cap_arc(c, r, minf(t0, t1), maxf(t0, t1), w * 0.9, Color(col.lerp(Color.WHITE, 0.55), 0.7 * alpha))
+	if share > 0.002:
+		var f1 := start - dir * span * share
+		var bright := col.lightened(0.3 * (1.0 - pulse)) if pulse < 1.0 else col
+		var a := alpha * (0.75 + 0.25 * pulse)
+		# The fill, shaded along its length.
+		var steps := maxi(4, int(span * share * 30.0))
+		var pts := PackedVector2Array()
+		var cols := PackedColorArray()
+		for k in steps + 1:
+			var t := float(k) / float(steps)
+			var ang := lerpf(a0, f1, t)
+			pts.append(c + Vector2(cos(ang), sin(ang)) * r)
+			var along := t * share   # how far along the whole arc this point is
+			cols.append(Color(bright.darkened(0.35 * (1.0 - along)).lerp(bright.lightened(0.12), smoothstep(0.7, 1.0, t)), a))
+		draw_polyline_colors(pts, cols, w, true)
+		half_cap(pts[0], (pts[0] - pts[1]).normalized(), w * 0.5, cols[0])
+		half_cap(pts[steps], (pts[steps] - pts[steps - 1]).normalized(), w * 0.5, cols[steps])
+		# The gloss along its inner edge.
+		var gl := maxf(1.0, w * 0.22)
+		draw_arc(c, r - w * 0.24, minf(a0, f1), maxf(a0, f1), maxi(4, steps), Color(1, 1, 1, 0.28 * a), gl, true)
 
 func cap_arc(c: Vector2, r: float, lo: float, hi: float, w: float, col: Color) -> void:
 	draw_arc(c, r, lo, hi, maxi(6, int((hi - lo) * 40.0)), col, w, true)

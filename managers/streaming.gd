@@ -219,7 +219,8 @@ func mark_edited(chunks: Array) -> void:
 # and the pockets and mounds that touch each chunk) and commits the finished chunks; the heavy voxel loop runs on worker
 # threads (Terrain.compute_chunk). Nothing shared is touched by the workers, they only return new chunks.
 const MAX_GEN_JOBS_MIN := 2
-var max_gen_jobs := clampi(OS.get_processor_count() - 2, MAX_GEN_JOBS_MIN, 6)
+# One worker per spare processor thread, up to 12 (a 16-thread laptop chip had 10 of them sitting idle at the old cap of 6).
+var max_gen_jobs := clampi(OS.get_processor_count() - 2, MAX_GEN_JOBS_MIN, 12)
 var gen_mutex := Mutex.new()
 var gen_done: Array = []       # finished columns, as {"job", "results"}
 var gen_inflight := {}         # Vector3i(col.x, col.y, 0 shallow / 1 deep) -> true while a worker has it
@@ -390,7 +391,11 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 
 	var added := false
 	for c in columns_around(cc, mesh_r):
-		if col_meshed.has(c) or not neighbors_have_data(c):
+		if col_meshed.has(c):
+			if hidden_cols.has(c):
+				show_col(c, true)   # drawn before and only hidden: back at once, nothing to rebuild
+			continue
+		if not neighbors_have_data(c):
 			continue
 		col_meshed[c] = true
 		col_surface[c] = surface_layer(c)
@@ -404,10 +409,17 @@ func stream_update(center: Vector3, data_r: float, mesh_r: float) -> void:
 	if added:   # new ground to draw: put the whole line back in order around where you are now and where you are heading
 		order_remesh_queue(center)
 
-	# Un-draw columns left far behind. Their data stays.
+	# Columns just past the drawn area are hidden, not freed (MESH_KEEP), so turning back shows them at once. Farther
+	# ones are un-drawn; their data stays.
 	for c in col_meshed.keys():
-		if Vector2(c - cc).length() > mesh_r + 1.5:
+		var dist := Vector2(c - cc).length()
+		if dist > mesh_r + 1.5 and dist <= mesh_r + 1.5 + MESH_KEEP:
+			if not hidden_cols.has(c):
+				show_col(c, false)
+			continue
+		if dist > mesh_r + 1.5:
 			col_meshed.erase(c)
+			hidden_cols.erase(c)
 			col_surface.erase(c)
 			for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
 				var cpos := Vector3i(c.x, cy, c.y)
@@ -578,7 +590,7 @@ func region_ground_built(key: Vector2i) -> bool:
 			var rc := Vector2i(key.x * 2 + dx, key.y * 2 + dz)
 			if not col_in_world(rc):
 				continue
-			if not col_meshed.has(rc):
+			if not col_meshed.has(rc) or hidden_cols.has(rc):   # (a hidden column's scenery hides too: the stand-ins show)
 				region_ready.erase(key)
 				return false
 			if ready:
@@ -778,7 +790,7 @@ func queue_remesh(chunks: Array, point: Vector3, edit := true) -> void:
 # to false: the shape is then made on the main thread from the same ready-made triangles (still cheaper than before).
 const SHAPE_IN_WORKER := true
 const APPLY_BUDGET_MS := 4.0   # time per frame spent putting finished chunks into the world; the rest wait their turn
-var max_mesh_jobs := clampi(OS.get_processor_count() - 1, 3, 8)   # one worker per spare processor core
+var max_mesh_jobs := clampi(OS.get_processor_count() - 1, 3, 12)   # one worker per spare processor thread, up to 12
 var mesh_mutex := Mutex.new()
 var mesh_done: Array = []     # finished meshes, as [chunk, mesh]
 var mesh_inflight := {}       # chunks a worker is building right now
@@ -976,6 +988,20 @@ func guard_ant() -> void:
 				if built >= 3:
 					return
 
+# Ground columns kept drawn but hidden just past the drawn area (stream_update), so coming back costs nothing.
+const MESH_KEEP := 5.0
+var hidden_cols := {}
+
+func show_col(c: Vector2i, on: bool) -> void:
+	if on:
+		hidden_cols.erase(c)
+	else:
+		hidden_cols[c] = true
+	for cy in range(Main.CY_MIN, Main.HEIGHT_CHUNKS):
+		var cpos := Vector3i(c.x, cy, c.y)
+		if chunk_nodes.has(cpos):
+			(chunk_nodes[cpos] as Node3D).visible = on
+
 func free_chunk_node(cpos: Vector3i) -> void:
 	if chunk_nodes.has(cpos):
 		chunk_nodes[cpos].queue_free()
@@ -998,9 +1024,28 @@ func apply_chunk_mesh(cpos: Vector3i, mesh: ArrayMesh) -> void:
 	mi.position = Vector3(cpos * Chunk.SIZE)
 	m.add_child(mi)
 	chunk_nodes[cpos] = mi
+	if hidden_cols.has(Vector2i(cpos.x, cpos.z)):
+		mi.visible = false   # finished building after its column was hidden
 	# Ground near you is solid. Far ground is only a picture until you get close.
 	if m.ant == null or chunk_dist(cpos, col_of(m.ant.global_position)) <= Main.COLLISION_COLS:
 		attach_collision(mi)
+	if m.ant != null:
+		mi.cast_shadow = shadow_setting(chunk_dist(cpos, col_of(m.ant.global_position)))
+
+# Ground casts shadows only this many columns (16 units each) round you. Every ground piece that casts one is drawn
+# again into each shadow slice, and there are often 1,500 pieces in view: far hills' shadows on themselves are not
+# missed. Set by the graphics level (graphics.gd).
+var ground_shadow_cols := 99.0
+
+func shadow_setting(d: float) -> GeometryInstance3D.ShadowCastingSetting:
+	return GeometryInstance3D.SHADOW_CASTING_SETTING_ON if d <= ground_shadow_cols else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func update_ground_shadows() -> void:
+	if m.ant == null:
+		return
+	var cc := col_of(m.ant.global_position)
+	for cpos in chunk_nodes:
+		(chunk_nodes[cpos] as MeshInstance3D).cast_shadow = shadow_setting(chunk_dist(cpos, cc))
 
 func chunk_dist(cpos: Vector3i, cc: Vector2i) -> float:
 	return Vector2(cpos.x - cc.x, cpos.z - cc.y).length()
@@ -1051,6 +1096,9 @@ func update_collision(cc: Vector2i) -> void:
 	for cpos in chunk_nodes:
 		var mi: MeshInstance3D = chunk_nodes[cpos]
 		var d := chunk_dist(cpos, cc)
+		var sh := shadow_setting(d)
+		if mi.cast_shadow != sh:
+			mi.cast_shadow = sh
 		if d <= Main.COLLISION_COLS:
 			if not mi.has_meta("solid") and added < 8:
 				attach_collision(mi)
