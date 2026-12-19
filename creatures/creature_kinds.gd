@@ -242,6 +242,8 @@ static func dress(c: Creature, kind: String, species: int) -> Dictionary:
 	c.kind_species = species
 	var s := info(kind, species)
 	c.species_name = str(s.get("name", ""))
+	if kind == "beetle" and c is Beetle and c.model != null:
+		c.model.apply_species(species)
 	var swapped := {}
 	if species == 0 or s.is_empty():
 		return swapped

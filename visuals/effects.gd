@@ -204,30 +204,69 @@ static func dust(parent: Node, pos: Vector3, power: float = 1.0, color: Color = 
 	p.emission_sphere_radius = 0.4 * power
 	fire_once(parent, pos, p, 2.2)
 
-# Chunky bits that fly out and fall. They are small solid cubes so they read as stone or soil.
-static func debris(parent: Node, pos: Vector3, color: Color, count: int = 14, power: float = 1.0) -> void:
+# Fracture a low-detail stone once per shape. Duplicate the cached directions
+# before cutting them so terrain boulders continue to use the original sphere.
+static var fragments := {}
+
+static func stone_fragment(flat: bool) -> ArrayMesh:
+	if fragments.has(flat):
+		return fragments[flat]
+	var sphere := RockMaker.icosphere(1)
+	var points: PackedVector3Array = sphere[0].duplicate()
+	var indices: PackedInt32Array = sphere[1]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3127 if flat else 7849
+	var axes := Vector3(0.094, 0.033, 0.06) if flat else Vector3(0.078, 0.068, 0.085)
+	# The particle spin axis is vertical. Cant the fracture planes so the
+	# fragments alternate between broad faces and narrow edges as they turn.
+	var tilt := Basis(Vector3.FORWARD, 0.94 if flat else -0.63)
+	var cut := Vector3(0.65, 0.72, -0.25).normalized()
+	for i in points.size():
+		var v := points[i] * rng.randf_range(0.82, 1.14)
+		v -= cut * maxf(0.0, v.dot(cut) - 0.61)
+		v.y = maxf(v.y, -0.68 + 0.18 * v.z)
+		v.x += 0.26 * v.y
+		points[i] = tilt * (v * axes)
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(0, indices.size(), 3):
+		var tone := rng.randf_range(0.78, 1.0)
+		surface.set_color(Color(tone, tone, tone))
+		for j in [0, 2, 1]:
+			surface.add_vertex(points[indices[i + j]])
+	surface.generate_normals()
+	var mesh := surface.commit()
+	fragments[flat] = mesh
+	return mesh
+
+static func debris(parent: Node, pos: Vector3, color: Color, count: int = 14, power: float = 1.0, flat := false) -> void:
 	var p := CPUParticles3D.new()
 	p.amount = count
-	p.lifetime = 1.1
+	# Ballistic flight lasts up to 2*v/g. Keep high bursts from disappearing
+	# at their apex, and keep large fragments close to the impact.
+	var speed := minf(8.0 * power, 15.0)
+	p.lifetime = maxf(1.1, speed * 0.1 + 0.15)
 	p.explosiveness = 1.0
 	p.local_coords = false
 	p.direction = Vector3.UP
 	p.spread = 65.0
-	p.initial_velocity_min = 3.0 * power
-	p.initial_velocity_max = 8.0 * power
+	p.initial_velocity_min = speed * 0.375
+	p.initial_velocity_max = speed
 	p.gravity = Vector3(0, -20.0, 0)
 	p.angular_velocity_min = -400.0
 	p.angular_velocity_max = 400.0
-	p.scale_amount_min = 0.6
-	p.scale_amount_max = 1.4
-	var bit := BoxMesh.new()
-	bit.size = Vector3(0.12, 0.1, 0.14) * power
+	p.particle_flag_rotate_y = true
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.scale_amount_min = 0.48 * power
+	p.scale_amount_max = 1.45 * power
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
+	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 1.0
-	bit.material = mat
-	p.mesh = bit
-	fire_once(parent, pos, p, 1.6)
+	p.material_override = mat
+	p.mesh = stone_fragment(flat)
+	fire_once(parent, pos, p, p.lifetime + 0.5)
 
 # Where a rock lands or a boss slams: a dust ring and flying stone.
 static func impact(parent: Node, pos: Vector3, power: float = 1.0, color: Color = Color(0.5, 0.44, 0.38)) -> void:

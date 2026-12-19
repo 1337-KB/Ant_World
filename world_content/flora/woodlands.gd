@@ -14,7 +14,8 @@ const STAND_FROM := 450.0      # ...except for the odd stand of another kind, fr
 const EDGE_MIX := 110.0        # how far trees near a border reach into the neighbouring patch
 
 const TYPES := {
-	Main.FOREST: [["Mixed forest", 1.0], ["Oak woodland", 1.0], ["Birch grove", 1.0], ["Autumn maple wood", 1.0], ["Spruce taiga", 1.0], ["Ancient grove", 0.35]],
+	Main.FOREST: [["Mixed forest", 1.0], ["Oak woodland", 1.0], ["Birch grove", 1.0], ["Autumn maple wood", 1.0], ["Spruce taiga", 1.0], ["Ancient grove", 0.35],
+		["Autumn valley", 0.9]],
 	Main.SWAMP: [["Cypress swamp", 1.0], ["Cypress bayou", 1.0], ["Mangrove tangle", 0.45]],
 	Main.SAVANNA: [["Acacia plain", 1.0], ["Baobab stand", 0.8], ["Marula scrub", 1.0]],
 	Main.DESERT: [["Cactus flats", 1.0], ["Joshua tree desert", 1.0], ["Palm oasis", 0.6]],
@@ -297,9 +298,53 @@ static func forest_tree(c: Content, x: float, z: float, rng: RandomNumberGenerat
 		_:
 			tree(c, x, z, rng, kind, age)
 
+# ---------- Autumn valley ----------
+# Mountain-valley woods in autumn: dark spruce, with golden larches and red, orange and gold maples growing through it
+# in clumps (not one here and one there), and open sunlit meadows between the woods. Now and then a single scarlet
+# maple stands alone out in a meadow.
+const VALLEY_MEADOW := 0.28     # above this (a slow noise) the ground is open meadow
+const VALLEY_CLUMP := 0.12      # above this (another) the trees are the autumn-coloured ones
+const LONE_TREE := 0.025        # the chance a tree spot out in a meadow gets the lone red maple
+const LONE_ROOM := 40.0
+
+static func valley_tree(c: Content, x: float, z: float, rng: RandomNumberGenerator) -> void:
+	var t := c.terrain
+	var meadow := t.char_a.get_noise_2d(x * 4.0 + 300.0, z * 4.0 - 900.0)   # meadows a few hundred units across
+	if meadow > VALLEY_MEADOW:
+		# Open meadow. Its edge is ragged: a few trees stray out from the wood into it.
+		if meadow < VALLEY_MEADOW + 0.06 and rng.randf() < 0.3:
+			pass
+		elif rng.randf() < LONE_TREE and not c.near_obstacle(x, z, LONE_ROOM) and meadow > VALLEY_MEADOW + 0.12:
+			tree(c, x, z, rng, "maple_red", rng.randf_range(0.8, 1.0))
+			return
+		else:
+			return
+	var clump := t.stand_noise.get_noise_2d(x * 1.5 - 400.0, z * 1.5 + 250.0)   # clumps of a hundred units or so
+	var r := rng.randf()
+	var age := rng.randf_range(0.45, 0.7) if rng.randf() < YOUNG else rng.randf_range(0.9, 1.1)
+	if clump > VALLEY_CLUMP:
+		if r < 0.55:
+			tree(c, x, z, rng, "larch", age)
+		elif r < 0.88:
+			tree(c, x, z, rng, "maple", age)
+		elif r < 0.95:
+			tree(c, x, z, rng, "birch", age)
+		else:
+			c.add_spruce(x, z, rng, age)
+	else:
+		if r < 0.82:
+			c.add_spruce(x, z, rng, age)
+		elif r < 0.95:
+			tree(c, x, z, rng, "larch", age)
+		else:
+			c.add_dead_tree(x, z, rng)
+
 static func plant(c: Content, x: float, z: float, rng: RandomNumberGenerator, biome: int) -> bool:
 	var w := index_at(c.terrain, x + rng.randf_range(-EDGE_MIX, EDGE_MIX), z + rng.randf_range(-EDGE_MIX, EDGE_MIX), biome)
 	var wood := str(TYPES[biome][w][0]) if TYPES.has(biome) else ""
+	if wood == "Autumn valley":
+		valley_tree(c, x, z, rng)
+		return true
 	if FOREST_MIX.has(wood):
 		forest_tree(c, x, z, rng, wood)
 		return true

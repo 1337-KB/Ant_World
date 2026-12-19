@@ -32,7 +32,8 @@ func _process(delta: float) -> void:
 	timer = 0.4
 	var st: Streams = m.terrain.streams
 	var here := Vector2(m.ant.global_position.x, m.ant.global_position.z)
-	var built := 0
+	var pending: Array[Vector2i] = []
+	var distances := {}
 	for r in st.paths.size():
 		var pts: PackedVector3Array = st.paths[r]
 		var count := ceili(float(pts.size() - 1) / PIECE)
@@ -40,17 +41,23 @@ func _process(delta: float) -> void:
 			var key := Vector2i(r, k)
 			var mid := pts[mini(k * PIECE + PIECE / 2, pts.size() - 1)]
 			var d := Vector2(mid.x, mid.y).distance_to(here)
-			if d < SHOW_R and not pieces.has(key) and built < 6:
-				var mi := MeshInstance3D.new()
-				mi.mesh = piece_mesh(st, r, k * PIECE, mini(k * PIECE + PIECE, pts.size() - 1))
-				mi.material_override = mat
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				add_child(mi)
-				pieces[key] = mi
-				built += 1
+			if d < SHOW_R and not pieces.has(key):
+				pending.append(key)
+				distances[key] = d
 			elif d > HIDE_R and pieces.has(key):
 				(pieces[key] as Node).queue_free()
 				pieces.erase(key)
+	# Build the visible bank first even when its river is last in the map.
+	pending.sort_custom(func(a: Vector2i, b: Vector2i): return distances[a] < distances[b])
+	for i in mini(6, pending.size()):
+		var key := pending[i]
+		var first := key.y * PIECE
+		var mi := MeshInstance3D.new()
+		mi.mesh = piece_mesh(st, key.x, first, mini(first + PIECE, st.paths[key.x].size() - 1))
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		pieces[key] = mi
 
 # One piece of river: quads between path points a..b, split at the dips so each stretch keeps its own level.
 func piece_mesh(st: Streams, r: int, a: int, b: int) -> ArrayMesh:
@@ -132,12 +139,13 @@ shader_type spatial;
 // the middle of the channel deepens to blue-green, and grazing views turn into reflections of the sky.
 render_mode blend_mix, cull_disabled, depth_draw_always, specular_schlick_ggx;
 
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
-uniform vec3 deep_color : source_color = vec3(0.08, 0.32, 0.40);
+uniform vec3 deep_color : source_color = vec3(0.045, 0.26, 0.32);
+uniform vec3 shoal_color : source_color = vec3(0.19, 0.52, 0.46);
 uniform vec3 shallow_tint : source_color = vec3(0.55, 0.85, 0.82);
 uniform vec3 foam_color : source_color = vec3(0.93, 0.97, 1.0);
-uniform float clarity = 0.4;         // how fast light fades with depth (higher is murkier)
+uniform float clarity = 0.32;
 
 varying float speed;
 varying float rapids;
@@ -240,14 +248,15 @@ void fragment() {
 	float hy = surf(q + vec2(0.0, e), t);
 	vec3 n = normalize(vec3(-(hx - h0) / e, -(hy - h0) / e, 1.0));
 	NORMAL_MAP = n * 0.5 + 0.5;
-	NORMAL_MAP_DEPTH = 1.0;
+	float detail = 1.0 - smoothstep(25.0, 125.0, length(VERTEX));
+	NORMAL_MAP_DEPTH = mix(0.22, 1.0, detail);
 
 	// How much water the eye looks through to reach the ground behind.
 	float surface_depth = -VERTEX.z;
 	float thick = max(linear_depth(SCREEN_UV, INV_PROJECTION_MATRIX) - surface_depth, 0.0);
 	// Look through the water bent by the ripples, unless that would show something in front of the water.
 	vec2 bend = n.xy * 0.035 * clamp(thick * 0.5, 0.0, 1.0) / max(surface_depth * 0.05, 1.0);
-	vec2 uv2 = SCREEN_UV + bend;
+	vec2 uv2 = clamp(SCREEN_UV + bend * detail, vec2(0.001), vec2(0.999));
 	float thick2 = linear_depth(uv2, INV_PROJECTION_MATRIX) - surface_depth;
 	if (thick2 < 0.0) {
 		uv2 = SCREEN_UV;
@@ -255,24 +264,32 @@ void fragment() {
 		thick = thick2;
 	}
 	vec3 below = textureLod(screen_tex, uv2, 0.0).rgb;
-	float absorb = 1.0 - exp(-thick * clarity);
-	vec3 seen = mix(below * shallow_tint, deep_color, absorb);
+	float path = thick / max(0.15, VIEW.z);
+	float absorb = 1.0 - exp(-path * clarity);
+	float channel = 1.0 - smoothstep(0.35, 1.0, abs(q.x) / max(half_w, 1.0));
+	vec3 tint = mix(shoal_color, deep_color, smoothstep(0.6, 5.8, path) * (0.55 + 0.45 * channel));
+	vec3 seen = mix(below * mix(vec3(1.0), shallow_tint, absorb), tint, absorb);
 
 	// White water: streaks carried downstream (more in the rapids), crests in the rapids, and a lapping
 	// line where the water meets the bank or a stone.
 	float streak = streaks(q, t);
-	float foam = smoothstep(0.8 - rapids * 0.45, 0.96, streak) * (0.25 + rapids * 1.2);
-	float crest = sin(q.y * 0.9 + noise(vec2(q.x * 0.4, q.y * 0.1)) * 4.0);
-	foam += rapids * smoothstep(0.6, 0.95, crest) * smoothstep(0.3, 0.7, streaks(q * vec2(0.6, 1.6) + vec2(20.0, 0.0), t)) * 0.9;
-	float shore = 1.0 - smoothstep(0.0, 0.45, thick);
-	foam += shore * smoothstep(0.35, 0.75, streaks(q * vec2(1.5, 4.0) + vec2(40.0, 0.0), t * 1.3)) * 0.8;
+	float foam = smoothstep(0.8 - rapids * 0.39, 0.96, streak) * (0.25 + rapids * 0.92);
+	if (rapids > 0.0) {
+		float crest = sin(q.y * 0.9 + noise(vec2(q.x * 0.4, q.y * 0.1)) * 4.0);
+		foam += rapids * smoothstep(0.6, 0.95, crest) * smoothstep(0.3, 0.7, streaks(q * vec2(0.6, 1.6) + vec2(20.0, 0.0), t)) * 0.72;
+	}
+	float shore = 1.0 - smoothstep(0.05, 0.6, thick);
+	if (shore > 0.0) {
+		foam += shore * smoothstep(0.4, 0.73, streaks(q * vec2(1.5, 4.0) + vec2(40.0, 0.0), t * 1.3)) * 0.78;
+	}
+	foam += smoothstep(0.66, 0.9, streak) * channel * detail * 0.09;
 	foam = clamp(foam, 0.0, 1.0);
 
 	// The ground seen through the water is light passing out of it, so it goes in as emission; the
 	// surface's own colour is kept dark so the sun and sky reflections sit on top.
 	ALBEDO = mix(deep_color * 0.35 * absorb, foam_color, foam);
 	EMISSION = seen * (1.0 - foam) * 0.92;
-	ROUGHNESS = mix(0.04, 0.55, foam);
+	ROUGHNESS = mix(0.18 - 0.09 * detail, 0.55, foam);
 	SPECULAR = 0.65;
 	ALPHA = 1.0;
 }

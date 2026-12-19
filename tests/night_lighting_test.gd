@@ -89,6 +89,14 @@ func run() -> void:
 	a.openness = 0.0
 	a.update_daynight(0.0)
 	check(is_zero_approx(a.moon.light_energy) and a.headlamp.visible and a.headlamp.light_energy > 0.0, "Underground lighting is not preserved.")
+	check(not a.moon.shadow_enabled and not a.sun.shadow_enabled, "An unlit sky still casts shadows.")
+	var outdoor_far := game.ant.camera.far
+	a.enclosed_mound = true
+	a.update_daynight(0.0)
+	check(game.ant.camera.far <= 48.0, "Enclosed hall still renders distant terrain.")
+	a.enclosed_mound = false
+	a.update_daynight(0.0)
+	check(is_equal_approx(game.ant.camera.far, outdoor_far), "Leaving a chamber did not restore the view.")
 
 	a.openness = 1.0
 	for start in [0.4, 0.9]:

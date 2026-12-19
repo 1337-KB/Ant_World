@@ -26,14 +26,14 @@ const AXES = [Vector3i(1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, 0, 1)]
 
 static func block_color(id: int) -> Color:
 	match id:
-		Blocks.STONE: return Color(0.48, 0.47, 0.45)
+		Blocks.STONE: return Color(0.27, 0.265, 0.255)   # (linear: a mid grey on screen; brighter read as snow in sunlight)
 		Blocks.DIRT: return Color(0.40, 0.27, 0.15)
 		Blocks.GRASS: return Color(0.22, 0.68, 0.12)
 		Blocks.MEADOW: return Color(0.24, 0.58, 0.12)
 		Blocks.CLAY: return Color(0.62, 0.38, 0.25)
 		Blocks.SAND: return Color(0.80, 0.72, 0.48)
 		Blocks.MUD: return Color(0.17, 0.12, 0.09)
-		Blocks.GRAVEL: return Color(0.55, 0.52, 0.47)
+		Blocks.GRAVEL: return Color(0.33, 0.31, 0.28)
 		Blocks.CHALK: return Color(0.86, 0.85, 0.80)
 		Blocks.SNOW: return Color(0.93, 0.96, 1.0)
 		Blocks.DRY_GRASS: return Color(0.80, 0.66, 0.28)
@@ -95,11 +95,11 @@ static func color_from(mat: int, wp: Vector3, normal: Vector3, nz: PackedFloat32
 			base = base.lerp(Color(0.70, 0.60, 0.38), (1.0 - ripple) * 0.35)
 		Blocks.STONE:
 			var layers := sin(wp.y * 1.1 + nz[4] * 3.0) * 0.5 + 0.5
-			base = base.lerp(Color(0.38, 0.38, 0.40), layers * 0.45)                     # rock strata
-			base = base.lerp(Color(0.58, 0.52, 0.44), smoothstep(0.3, 0.7, big) * 0.35)
+			base = base.lerp(Color(0.24, 0.24, 0.26), layers * 0.45)                     # rock strata
+			base = base.lerp(Color(0.38, 0.33, 0.27), smoothstep(0.3, 0.7, big) * 0.35)
 		Blocks.GRAVEL:
-			base = base.lerp(Color(0.40, 0.38, 0.36), smoothstep(-0.2, 0.6, big) * 0.6)
-			base = base.lerp(Color(0.68, 0.62, 0.52), smoothstep(0.0, 0.6, -mid) * 0.5)
+			base = base.lerp(Color(0.27, 0.26, 0.25), smoothstep(-0.2, 0.6, big) * 0.6)
+			base = base.lerp(Color(0.44, 0.39, 0.32), smoothstep(0.0, 0.6, -mid) * 0.5)
 		Blocks.SNOW:
 			base = base.lerp(Color(0.78, 0.87, 0.98), smoothstep(0.1, 0.6, mid) * 0.7)   # cold blue hollows
 		Blocks.MUD:
@@ -109,7 +109,7 @@ static func color_from(mat: int, wp: Vector3, normal: Vector3, nz: PackedFloat32
 	# Thin, lighter veins running through stone.
 	if mat == Blocks.STONE:
 		var vein := 1.0 - smoothstep(0.0, 0.1, absf(nz[5]))
-		base = base.lerp(Color(0.72, 0.68, 0.58), vein * 0.8)
+		base = base.lerp(Color(0.56, 0.53, 0.46), vein * 0.7)
 
 	# Large soft patches: some areas stained warm (iron-rich), others cooler and greyer.
 	var blotch := nz[2]

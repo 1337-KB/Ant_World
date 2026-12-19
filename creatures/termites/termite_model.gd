@@ -32,17 +32,20 @@ const HARD_BASE := Color(0.78, 0.42, 0.14)     # sclerotised orange-brown (soldi
 const C_SKIN := Color(1, 1, 1)
 const C_GUT := Color(0.42, 0.38, 0.33)         # the dark gut showing through
 const C_LINE := Color(0.82, 0.76, 0.66)        # segment lines
-const C_TAN := Color(0.78, 0.6, 0.38)          # worker head, legs of soldiers
+const C_TAN := Color(0.84, 0.6, 0.32)          # worker head (amber), legs of soldiers
 const C_JAW := Color(0.22, 0.14, 0.1)
+const W_HEAD := Color(1, 1, 1)                 # (a worker's head has its own pale brown material, head_mat)
 const C_BROWN := Color(0.42, 0.24, 0.12)        # queen head, thorax and back plates
 const C_MEMBRANE := Color(1.06, 0.97, 0.82)
 
+# Proportions after Macrotermes: a worker's head is big and round (as broad as its thorax), its abdomen a plump,
+# banded oval; a soldier's head is a massive glossy box. Legs are short and stout, the body carried low.
 const CASTES := {
-	WORKER: {"head_len": 0.36, "head_w": 0.17, "head_h": 0.135, "abd_len": 0.85, "abd_w": 0.22, "abd_h": 0.17,
-		"legs": [[0.24, 0.24, 0.15], [0.26, 0.26, 0.16], [0.3, 0.32, 0.18]], "leg_r": 0.03, "beads": 15, "antenna": 0.5,
-		"jaw": 0.08},
-	SOLDIER: {"head_len": 0.62, "head_w": 0.205, "head_h": 0.17, "abd_len": 0.78, "abd_w": 0.2, "abd_h": 0.155,
-		"legs": [[0.3, 0.3, 0.17], [0.32, 0.32, 0.18], [0.36, 0.38, 0.2]], "leg_r": 0.032, "beads": 17, "antenna": 0.52,
+	WORKER: {"head_len": 0.3, "head_w": 0.215, "head_h": 0.17, "abd_len": 0.72, "abd_w": 0.27, "abd_h": 0.2,
+		"legs": [[0.22, 0.22, 0.14], [0.24, 0.24, 0.15], [0.28, 0.3, 0.17]], "leg_r": 0.042, "beads": 15, "antenna": 0.46,
+		"jaw": 0.09},
+	SOLDIER: {"head_len": 0.6, "head_w": 0.25, "head_h": 0.2, "abd_len": 0.66, "abd_w": 0.24, "abd_h": 0.18,
+		"legs": [[0.28, 0.28, 0.16], [0.3, 0.3, 0.17], [0.34, 0.36, 0.19]], "leg_r": 0.045, "beads": 17, "antenna": 0.5,
 		"jaw": 0.44},
 	QUEEN: {"head_len": 0.32, "head_w": 0.155, "head_h": 0.12, "abd_len": 4.0, "abd_w": 0.85, "abd_h": 0.74,
 		"legs": [[0.26, 0.26, 0.16], [0.28, 0.28, 0.17], [0.3, 0.3, 0.18]], "leg_r": 0.03, "beads": 19, "antenna": 0.48,
@@ -58,6 +61,9 @@ var eye_mat: StandardMaterial3D
 var hair_mat: StandardMaterial3D
 
 var head_pivot: Node3D
+var neck: MeshInstance3D             # the soft neck between thorax and head: it stretches when the head thrusts
+const NECK_FROM := Vector3(0, -0.005, -0.4)   # where it leaves the thorax
+var lunge_offset := Vector3.ZERO     # how far the lunge has moved the model from where its creature put it
 var abdomen_pivot: Node3D
 var head_rest := Vector3.ZERO
 var lunge := 0.0                     # a soldier's bite thrusts the head forward (set by its script)
@@ -216,8 +222,9 @@ static func blob(rx: float, ry: float, rz: float, col: Color, around: int = 14) 
 func thorax_plates() -> Array:
 	var w := 1.0
 	if caste == SOLDIER:
-		w = 1.2
-	return [[-0.42, -0.27, 0.15 * w, 0.075], [-0.27, -0.13, 0.12 * w, 0.08], [-0.13, 0.01, 0.135 * w, 0.085]]
+		w = 1.15
+	# A broad saddle-shaped pronotum, then two plates that widen back into the abdomen: no waist anywhere.
+	return [[-0.43, -0.27, 0.19 * w, 0.075], [-0.28, -0.13, 0.155 * w, 0.085], [-0.14, 0.02, 0.18 * w, 0.095]]
 
 func build_thorax() -> void:
 	var col := C_TAN * 1.15 if caste == SOLDIER else (C_BROWN * 1.3 if caste == QUEEN else C_SKIN)
@@ -251,10 +258,18 @@ func build_head() -> void:
 	var hl: float = P["head_len"]
 	var hw: float = P["head_w"]
 	var hh: float = P["head_h"]
-	head_rest = Vector3(0, 0.0, -0.41)
+	head_rest = Vector3(0, 0.005, -0.44)
 	head_pivot = Node3D.new()
 	head_pivot.position = head_rest
 	add_child(head_pivot)
+	# The neck: a short soft collar of skin from the thorax into the back of the head, along -z, 1 unit long (it is
+	# stretched to fit, so the head never comes loose from the body).
+	var nr := minf(hw, hh) * 0.62
+	var nrs: Array = []
+	for k in 7:
+		var t := float(k) / 6.0
+		nrs.append({"c": Vector3(0, 0, -t), "rx": nr * lerpf(1.1, 0.95, t), "ry": nr * lerpf(0.9, 0.8, t), "col": C_MEMBRANE * 0.95})
+	neck = add_mesh(self, AntModel.loft(nrs, 14), soft_mat)
 	var rs: Array = []
 	var steps := 26
 	var box := 2.2
@@ -268,22 +283,24 @@ func build_head() -> void:
 			h = hh * sqrt(sin(PI * clampf(t * 0.9 + 0.05, 0.0, 1.0))) * lerpf(1.0, 0.8, t)
 			box = 2.8
 		else:
-			# Round, a little wider than long.
-			var r := sqrt(sin(PI * t))
-			w = hw * r
+			# Round and full, a little flattened, broadest behind the middle.
+			var r := pow(sin(PI * clampf(t * 0.94 + 0.03, 0.0, 1.0)), 0.42)
+			w = hw * r * lerpf(1.0, 0.9, smoothstep(0.55, 1.0, t))
 			h = hh * r
 		var col := C_SKIN
 		if caste == WORKER:
-			col = C_TAN
+			col = W_HEAD.lerp(W_HEAD * 1.12, smoothstep(0.0, 0.5, t))   # pale brown, paler toward the face
 		elif caste == SOLDIER:
 			col = Color(1.15, 1.1, 1.05).lerp(Color(0.72, 0.6, 0.55), smoothstep(0.6, 1.0, t))
 		else:
 			col = C_BROWN * 1.6
 		rs.append({"c": Vector3(0, -0.01 - 0.03 * t, -hl * t), "rx": w, "ry": h, "col": col, "t": t})
-	var mat := hard_mat
+	# The head capsule is hard and glossy in every caste: a worker's pale brown, a soldier's orange-brown.
+	var head_mat := hard_mat
 	if caste == WORKER:
-		mat = soft_mat
-	add_mesh(head_pivot, AntModel.loft(rs, 26, box), mat)
+		head_mat = hard_mat.duplicate()
+		head_mat.albedo_color = Color(0.8, 0.6, 0.38)
+	add_mesh(head_pivot, AntModel.loft(rs, 26, box), head_mat)
 	if caste == SOLDIER:
 		# A few long hairs on the head capsule.
 		var rng := RandomNumberGenerator.new()
@@ -306,7 +323,12 @@ func build_head() -> void:
 
 	# Workers: the bulging postclypeus ("nose") over the jaws. Soldiers: the small labrum between the jaws.
 	if caste == WORKER:
-		add_mesh(head_pivot, blob(0.07, 0.045, 0.06, C_TAN * 1.12), soft_mat, Vector3(0, 0.02, -hl * 0.93))
+		add_mesh(head_pivot, blob(0.085, 0.05, 0.06, W_HEAD * 1.12), head_mat, Vector3(0, 0.01, -hl * 0.94))
+		# The Y-shaped suture (the moulting line) on top of the head: a darker line.
+		for side in [-1.0, 1.0]:
+			var su := add_mesh(head_pivot, blob(0.006, 0.004, 0.06, W_HEAD * 0.6), head_mat, Vector3(side * 0.035, hh * 0.97, -hl * 0.55))
+			su.rotation.y = side * 0.6
+		add_mesh(head_pivot, blob(0.006, 0.004, 0.05, W_HEAD * 0.6), head_mat, Vector3(0, hh * 0.98, -hl * 0.3))
 	elif caste == SOLDIER:
 		var lab := add_mesh(head_pivot, blob(0.05, 0.015, 0.06, Color(1.4, 1.3, 1.1)), soft_mat, Vector3(0, -0.06, -hl - 0.03))
 		lab.rotation.x = 0.2
@@ -344,21 +366,27 @@ func build_head() -> void:
 	var count: int = P["beads"]
 	var total: float = P["antenna"]
 	for side in [-1.0, 1.0]:
-		var root := Node3D.new()
+		var root := MultiMeshInstance3D.new()
 		var at := 0.72 if caste == SOLDIER else 0.62
 		root.position = Vector3(side * hw * 0.78, 0.0, -hl * at)
 		head_pivot.add_child(root)
-		var segs: Array = []
-		var lens: Array = []
+		# All beads have the same profile. Scale one mesh along the
+		# individual segment axes while keeping the full articulated sweep.
+		var col := C_TAN * (1.25 if caste == WORKER else 1.0)
+		if caste == QUEEN:
+			col = C_BROWN * 1.8
+		var segs := MultiMesh.new()
+		segs.transform_format = MultiMesh.TRANSFORM_3D
+		segs.mesh = AntModel.limb(1.0, [0.0, 1.0, 1.0, 1.0], col, col * 1.2, 1, 6, 8, 1.0, 0.55)
+		segs.instance_count = count
+		root.multimesh = segs
+		root.material_override = soft_mat if caste == WORKER else hard_mat
+		var scales := PackedVector3Array()
 		for k in count:
 			var l := total / float(count) * (1.6 if k == 0 else (1.15 if k == 1 else 1.0))
-			var r := lerpf(0.016, 0.012, float(k) / float(count)) * (1.25 if k == 0 else 1.0)
-			var col := C_TAN * (1.25 if caste == WORKER else 1.0)
-			if caste == QUEEN:
-				col = C_BROWN * 1.8
-			segs.append(add_mesh(root, AntModel.limb(l, [0.0, r, 1.0, r], col, col * 1.2, 1, 6, 8, 1.0, 0.55), soft_mat if caste == WORKER else hard_mat))
-			lens.append(l)
-		antennae.append({"side": side, "root": root, "segs": segs, "lens": lens})
+			var r := lerpf(0.022, 0.016, float(k) / float(count)) * (1.3 if k == 0 else 1.0)
+			scales.append(Vector3(r, r, l))
+		antennae.append({"side": side, "root": root, "segs": segs, "scales": scales})
 
 # ---------- Abdomen ----------
 
@@ -391,7 +419,7 @@ func build_abdomen() -> void:
 		# A shallow groove at every segment boundary.
 		var seg_f := fposmod(t * float(segments), 1.0)
 		var groove := exp(-pow(minf(seg_f, 1.0 - seg_f) / 0.05, 2.0))
-		var r := shape * (1.0 - groove * (0.012 if queen else 0.03))
+		var r := shape * (1.0 - groove * (0.012 if queen else 0.05))
 		var y := yc + (0.0 if queen else 0.03 * sin(PI * t) - 0.05 * t)
 		if queen:
 			y = yc * smoothstep(0.0, 0.12, t)
@@ -410,10 +438,13 @@ func build_abdomen() -> void:
 			return C_MEMBRANE * lerpf(0.9, 1.0, up * 0.5 + 0.5)
 	else:
 		colfn = func(t: float, a: float, c: Color) -> Color:
-			# The dark gut shows through the thin skin on top, strongest in the middle of the abdomen.
+			# The dark gut shows through the thin skin on top, strongest in the middle of the abdomen, and each
+			# segment's back plate (tergite) is a faint tan band, darkest at its hind edge.
 			var up := sin(a)
 			var gut := smoothstep(0.15, 0.85, up) * smoothstep(0.05, 0.25, t) * (1.0 - smoothstep(0.75, 0.95, t))
-			return c.lerp(C_GUT, gut * 0.75) * lerpf(0.9, 1.0, up * 0.5 + 0.5)
+			var sf := fposmod(t * 10.0, 1.0)
+			var band := smoothstep(-0.1, 0.4, up) * smoothstep(0.55, 0.95, sf) * 0.35
+			return c.lerp(C_GUT, gut * 0.7).lerp(C_TAN * 0.8, band) * lerpf(0.88, 1.0, up * 0.5 + 0.5)
 	add_mesh(abdomen_pivot, loftc(rs, 40 if queen else 28, colfn), soft_mat)
 	# Two tiny cerci at the blunt tip.
 	var tip_z := al * 0.985
@@ -521,6 +552,13 @@ func animate(delta: float, speed: float) -> void:
 	var freq := clampf(speed * DUTY / STRIDE, 0.0, 6.0)
 	walk_phase += delta * TAU * freq
 	var drive := clampf(speed / 3.0, 0.0, 1.0)
+	# A soldier's bite: the whole body throws itself forward on its planted legs, and the head thrusts a little
+	# further on its stretching neck, so it never comes loose. Winding up, the body rocks back and the head rears.
+	var body_shift := lunge * 0.7 if lunge > 0.0 else lunge * 0.5
+	var head_out := maxf(lunge, 0.0) * 0.3
+	var off := transform.basis * Vector3(0, 0, -body_shift)
+	position += off - lunge_offset   # (relative, so wherever its creature puts it is kept)
+	lunge_offset = off
 	for leg: Dictionary in legs:
 		var rest: Vector3 = leg["rest"]
 		var foot := rest
@@ -538,6 +576,7 @@ func animate(delta: float, speed: float) -> void:
 				dz = lerpf(0.5, -0.5, smoothstep(0.0, 1.0, s))
 				lift = sin(PI * s)
 			foot = rest + Vector3(0, lift * STEP_HEIGHT, dz * STRIDE)
+		foot.z += body_shift   # the body lunging forward does not drag its planted feet with it
 		if caste != QUEEN:
 			# Onto whatever is really under the foot (foot_ground.gd).
 			foot = FootGround.onto(self, foot, rest.y, (float(leg["lf"]) + float(leg["lt"])) * 0.6, (float(leg["lf"]) + float(leg["lt"])) * 0.5)
@@ -547,14 +586,20 @@ func animate(delta: float, speed: float) -> void:
 		solve_leg(leg, cur)
 
 	# Head: a small bob, plus a soldier's lunge.
-	head_pivot.position = head_rest + Vector3(0, sin(walk_phase * 2.0) * 0.006 * drive, -lunge)
+	head_pivot.position = head_rest + Vector3(0, sin(walk_phase * 2.0) * 0.006 * drive, -head_out)
 	head_pivot.rotation.y = sin(time * 0.9) * 0.05
-	head_pivot.rotation.x = sin(time * 0.7) * 0.03
+	head_pivot.rotation.x = sin(time * 0.7) * 0.03 + jaw_prepare * 0.3 - maxf(lunge, 0.0) * 0.25   # rears, then strikes down
 	if drum > 0.0:
 		# Drumming: the head knocks down on the floor again and again, fast enough to blur.
 		var knock := absf(sin(time * 24.0))
 		head_pivot.rotation.x -= knock * 0.32 * drum
 		head_pivot.position.y -= knock * 0.035 * drum
+	# The neck, from the thorax into the back of the head wherever the head is.
+	var into := head_pivot.position + head_pivot.basis * Vector3(0, -0.01, -0.06)
+	var span := into - NECK_FROM
+	if span.length() > 0.001:
+		var nb := Basis.looking_at(span.normalized(), Vector3.UP)
+		neck.transform = Transform3D(nb.scaled_local(Vector3(1, 1, span.length())), NECK_FROM)
 	abdomen_pivot.rotation.x = sin(walk_phase * 2.0 + 0.5) * 0.015 * drive
 	if caste == QUEEN:
 		# Slow breathing and ripples running down the swollen abdomen.
@@ -566,13 +611,12 @@ func animate(delta: float, speed: float) -> void:
 		var yaw := 0.55 + sin(time * 3.1 + side * 1.7) * 0.12
 		var pitch := 0.05 + sin(time * 2.3 + side) * 0.1
 		var p := Vector3.ZERO
-		var segs: Array = an["segs"]
-		var lens: Array = an["lens"]
-		for k in segs.size():
+		var segs: MultiMesh = an["segs"]
+		var scales: PackedVector3Array = an["scales"]
+		for k in scales.size():
 			var d := Vector3(sin(yaw) * cos(pitch) * side, sin(pitch), -cos(yaw) * cos(pitch))
-			var q := p + d * float(lens[k])
-			AntModel.place(segs[k], p, q)
-			p = q
+			segs.set_instance_transform(k, Transform3D(Basis.looking_at(d) * Basis.from_scale(scales[k]), p))
+			p += d * scales[k].z
 			pitch -= 0.035 + sin(time * 4.0 + float(k) * 0.4 + side) * 0.01
 			yaw -= 0.015
 	# Jaws work slowly (a soldier opens wide when it lunges).

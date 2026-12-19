@@ -214,6 +214,7 @@ func build_model() -> void:
 	body_root = Node3D.new()
 	add_child(body_root)
 	model = SpiderModel.new()
+	model.broodmother = is_boss
 	body_root.add_child(model)
 	last_pos = global_position
 
@@ -872,6 +873,7 @@ func animate(delta: float) -> void:
 	# The legs step at the speed the body really moves, so the feet do not slide.
 	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving and state != State.LEAP else 0.0
 	last_pos = global_position
+	model.threat = state in [State.BITE_WINDUP, State.CROUCH, State.HUNT_CROUCH, State.SUMMON, State.VOLLEY, State.CURTAIN]
 	model.animate(delta, minf(speed, 12.0) / size)
 	# A quick lunge forward when biting.
 	var lunge := 0.0

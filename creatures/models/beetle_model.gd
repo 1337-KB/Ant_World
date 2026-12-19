@@ -21,6 +21,11 @@ var head: Node3D
 var rig := Rig.new()
 var legs: Array = []
 var antennae: Array[Node3D] = []
+var jaws: Array[Node3D] = []
+var shell_shape := Vector3.ONE
+var threatening := false
+var gape := 0.0
+var abdomen: Node3D
 var time := 0.0
 
 func _ready() -> void:
@@ -29,8 +34,10 @@ func _ready() -> void:
 	rig.load_body(self, KEEPER_SCENE if keeper else (SCARAB_SCENE if scarab else GROUND_SCENE), 1.0)
 	shell = rig.body.get_node("shell")
 	head = rig.body.get_node("head")
+	abdomen = rig.body.get_node("abdomen")
 	for side in ["R", "L"]:
 		antennae.append(head.get_node("antenna_" + side))
+		jaws.append(head.get_node("jaw_" + side))
 	legs = rig.legs
 	if keeper:
 		light_eyes()
@@ -44,8 +51,28 @@ func _ready() -> void:
 			for i in mi.mesh.get_surface_count():
 				if mi.mesh.surface_get_name(i) == "cuticle":
 					mi.set_surface_override_material(i, metal)
+	if not keeper and not scarab:
+		apply_species(0)
 	time = randf() * 10.0
 	animate(0.0, 0.0)
+
+# The wing cases, shoulder shield and jaws share meshes across species.
+# Keep the leg pivots and seat at the same height.
+func apply_species(species: int) -> void:
+	if keeper or scarab:
+		return
+	# Golden, violet, copper, black, darkling and tiger.
+	const SHAPES := [Vector3.ONE, Vector3(0.92, 0.93, 1.09), Vector3(1.07, 1.06, 0.98),
+		Vector3(1.19, 1.12, 0.97), Vector3(1.09, 1.22, 1.06), Vector3(0.84, 0.85, 1.11)]
+	var id := clampi(species, 0, SHAPES.size() - 1)
+	shell_shape = SHAPES[id]
+	shell.scale = shell_shape
+	(shell as MeshInstance3D).set_instance_shader_parameter("wing_case", id)
+	rig.body.get_node("pronotum").scale.x = [1.0, 0.92, 1.08, 1.19, 0.96, 0.85][id]
+	abdomen.scale.x = shell_shape.x
+	head.scale.x = [1.0, 0.96, 1.03, 1.13, 0.95, 1.16][id]
+	for jaw in jaws:
+		jaw.scale = Vector3(1.12, 1.32, 1.65) if id == 5 else Vector3.ONE
 
 # The Keeper's eyes burn: a red glow of their own, and a little red light thrown on the ground in front.
 func light_eyes() -> void:
@@ -126,6 +153,9 @@ func animate(delta: float, speed: float, accel: float = 0.0, turn: float = 0.0) 
 		eye_light.light_energy = 0.45 * throb * fury
 	rig.step_legs(speed, delta, speed > 0.01, STRIDE, DUTY, LIFT, 2.0, 0.0, 7.0)
 	var drive := clampf(speed / 2.0, 0.0, 1.0)
+	var breath := sin(time * 2.3) * (1.0 - drive) if loose else 0.0
+	abdomen.position.y = 0.018 * breath
+	gape = move_toward(gape, 1.0 if threatening else 0.0, delta * (4.0 if threatening else 13.0))
 	if delta > 0.0 and loose:
 		var step := TAU * rig.phase
 		pitch = spring(pitch, clampf(-accel * 0.012, -0.14, 0.14), SPRING_K, SPRING_DAMP, delta)
@@ -155,7 +185,9 @@ func animate(delta: float, speed: float, accel: float = 0.0, turn: float = 0.0) 
 		transform = Transform3D.IDENTITY
 	for i in antennae.size():
 		var side := 1.0 if i == 0 else -1.0
-		antennae[i].rotation.y = side * sin(time * 1.9 + side) * 0.12 + side * flinch * 0.4
+		var probe := sin(time * (1.7 + 0.23 * i) + side) * 0.16 + sin(time * 4.2 + i) * 0.045
+		antennae[i].rotation.y = side * (probe + flinch * 0.4 + gape * 0.18) + head_yaw.x * 0.35
+		jaws[i].rotation.y = -side * (0.035 + 0.52 * gape + 0.025 * breath)
 		antennae[i].rotation.x = sin(time * 1.3 + side * 2.0) * 0.08 - flinch * 0.3
 
 func solve_leg(leg: Dictionary, foot: Vector3) -> void:

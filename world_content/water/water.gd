@@ -28,6 +28,7 @@ uniform vec3 shallow_col = vec3(0.22, 0.37, 0.35);   // clear, slightly green
 uniform vec3 deep_col = vec3(0.03, 0.08, 0.10);      // dark blue-green
 uniform vec3 sky_col = vec3(0.58, 0.64, 0.68);       // soft, muted sky reflection
 uniform float murk = 0.35;                           // how fast the water clouds with depth (lake_types.gd)
+uniform vec4 wake = vec4(0.0); // origin in world space, age in seconds
 varying vec3 wpos;
 
 void vertex() {
@@ -40,7 +41,7 @@ void fragment() {
 	vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, d);
 	vec4 v = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
 	v.xyz /= v.w;
-	float thick = max(0.0, (-v.z) - (-VERTEX.z));
+	float thick = max(0.0, VERTEX.z - v.z) / max(VIEW.z, 0.15);
 	float deep = 1.0 - exp(-thick * murk);
 
 	// Broad swells and smaller cross-ripples fade with distance to keep the surface from sparkling.
@@ -50,7 +51,15 @@ void fragment() {
 	vec2 q = vec2(p.x * 0.085 + p.y * 0.018, p.y * 0.085 - p.x * 0.018);
 	vec2 nb = texture(wave_b, q + vec2(-TIME * 0.012, TIME * 0.009)).rg * 2.0 - 1.0;
 	nb = vec2(nb.x * 0.978 - nb.y * 0.207, nb.x * 0.207 + nb.y * 0.978);
-	vec2 slope = (na * 0.7 + nb * 0.3) * (0.25 * calm + 0.03);
+	vec2 slope = (na * 0.65 + nb * 0.35) * (0.32 * calm + 0.025);
+	// Expanding rings stay where the swimmer disturbed the surface.
+	if (wake.w > 0.0 && abs(wpos.y - wake.y) < 0.4) {
+		vec2 offset = p - wake.xz;
+		float r = length(offset);
+		float front = r - wake.w * 3.4;
+		float envelope = (1.0 - smoothstep(0.0, 1.15, abs(front))) * (1.0 - smoothstep(0.25, 1.25, wake.w));
+		slope += offset / max(r, 0.1) * sin(front * 14.0) * envelope * 0.19;
+	}
 	vec3 n_world = normalize(vec3(slope.x, 1.0, slope.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	if (!FRONT_FACING) {
@@ -58,12 +67,17 @@ void fragment() {
 	}
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 
-	// Shallow water is clear. Deep water is dark and nearly opaque. At a glancing angle it reflects the sky.
-	ALBEDO = mix(mix(shallow_col, deep_col, deep), sky_col, fres * 0.55);
-	// Only the last sliver fades, so the waterline stays a clean line instead of a milky haze over the sand.
-	float shore = smoothstep(0.0, 0.12, thick);
-	ALPHA = clamp(mix(0.25, 0.93, deep) + fres * 0.2, 0.0, 0.95) * shore;
-	ROUGHNESS = 0.18;
+	// Use the existing wave samples to break up the shallows and the
+	// narrow band of froth where wavelets meet the bank or a rock.
+	float crest = dot(na, vec2(0.65, 0.35)) + nb.y * 0.38;
+	float froth = (1.0 - smoothstep(0.06, 0.48, thick)) * smoothstep(-0.08, 0.32, crest) * calm;
+	vec3 lagoon = mix(shallow_col * (1.08 + 0.16 * crest), deep_col, deep);
+	vec3 reflection = mix(sky_col * vec3(0.55, 0.72, 0.85), sky_col, fres);
+	vec3 water = mix(lagoon, reflection, fres * 0.68);
+	ALBEDO = mix(water, vec3(0.72, 0.85, 0.81), froth * 0.65);
+	float shore = smoothstep(0.0, 0.095, thick);
+	ALPHA = min(0.96, mix(0.14, 0.92, deep) + fres * 0.32 + froth * 0.42) * shore;
+	ROUGHNESS = mix(0.14 + 0.07 * calm, 0.52, froth);
 	SPECULAR = 0.5;
 }
 """
@@ -121,6 +135,14 @@ func add_water_body(p: Dictionary) -> void:
 	unbuilt_water.erase(p)
 	unbuilt_rivers.erase(p)
 	built_water.append(p)
+	# A flood fill can span many frames. Give the lake a surface before
+	# waiting for the shared budget, even if only part of its bed is loaded.
+	if p.get("lake", false):
+		var fill := float(p["stock"]) / float(p["stock_max"])
+		var level := lerpf(float(p["floor"]), float(p["level0"]), fill)
+		p["level_now"] = level
+		if fill >= 0.03 and level - float(p["floor"]) >= 0.5:
+			body.mesh = quick_lake_mesh(p, level)
 	rebuild_water(p)
 
 # Whether a cell is inside a swamp water body's own square (terrain.gd gen_marsh): each square draws only its own cells.
@@ -140,14 +162,30 @@ func marsh_channel(x: float, z: float) -> bool:
 	return m.terrain.streams != null and m.terrain.streams.near(x, z, 2.2)
 
 # Open air at the water line, with ground below to hold the water.
-func is_water_cell(x: int, z: int, level: float, support: int) -> bool:
-	if world.sample_density(Vector3(x, level, z)) > 0.0:
-		return false
+func wet_floor(x: int, z: int, level: float, support: int) -> float:
+	# Integer x and z leave only the vertical interpolation. Keep the
+	# first solid crossing so the flood fill doesn't scan every bed twice.
 	var y0 := floori(level)
+	var above := world.get_density(x, y0 + 1, z)
+	var here := world.get_density(x, y0, z)
+	if lerpf(here, above, level - y0) > 0.0:
+		return INF
+	var floor_at_surface := here > 0.0
 	for k in range(1, support + 1):
-		if world.get_density(x, y0 - k, z) > 0.0:
-			return true
-	return false
+		var below := world.get_density(x, y0 - k, z)
+		if below > 0.0:
+			if floor_at_surface:
+				return minf(level - 0.2, y0 + here / (here - above))
+			return minf(level - 0.2, y0 - k + below / (below - here))
+		if not floor_at_surface:
+			here = below
+	return INF
+
+func add_wet_cell(c: Vector2i, level: float, support: int, queue: Array[Vector2i], floors: Dictionary) -> void:
+	var bed := wet_floor(c.x, c.y, level, support)
+	if is_finite(bed):
+		queue.append(c)
+		floors[c] = bed
 
 # How many of the columns under a lake's bound have their ground generated (for drawing a big lake bit by bit).
 func lake_loaded_cols(p: Dictionary) -> int:
@@ -201,7 +239,7 @@ func quick_lake_mesh(p: Dictionary, level: float) -> ArrayMesh:
 		norms.append(Vector3.UP)
 	var n := pts.size()
 	for i in n:
-		idx.append_array([0, 1 + (i + 1) % n, 1 + i])
+		idx.append_array([0, 1 + i, 1 + (i + 1) % n])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -224,11 +262,14 @@ func _spend(start: int) -> void:
 	slice_spent += (Time.get_ticks_usec() - start) / 1000.0
 
 func slice_left() -> bool:
-	return Engine.get_process_frames() != slice_frame or slice_spent < BUILD_SLICE_MS
+	return Engine.get_process_frames() != slice_frame or slice_spent < build_budget()
+
+func build_budget() -> float:
+	return BUILD_SLICE_MS * 4.0 if m != null and m.loading else BUILD_SLICE_MS
 
 func _yield_if_late(start: int) -> int:
 	_spend(start)
-	while slice_spent >= BUILD_SLICE_MS:
+	while slice_spent >= build_budget():
 		await get_tree().process_frame
 		if Engine.get_process_frames() != slice_frame:
 			slice_frame = Engine.get_process_frames()
@@ -273,6 +314,7 @@ func _rebuild_water(p: Dictionary) -> void:
 	# lake's ground left you standing at the shore of an empty bed.
 	var partial: bool = p.get("lake", false) and not water_ground_ready(p)
 	var outline := PackedVector2Array()
+	var loaded_columns := {}
 	if partial:
 		var loaded := lake_loaded_cols(p)
 		p["built_cols"] = loaded
@@ -296,6 +338,7 @@ func _rebuild_water(p: Dictionary) -> void:
 	# Start from the middle and spread outward over every connected wet cell.
 	var is_stream: bool = p.get("kind", "") == "stream"
 	var queue: Array[Vector2i] = []
+	var floors := {}
 	var seen := {}
 	var is_marsh: bool = p.get("kind", "") == "marsh"
 	if is_marsh:
@@ -305,8 +348,8 @@ func _rebuild_water(p: Dictionary) -> void:
 			if seen.has(c):
 				continue
 			seen[c] = true
-			if not marsh_channel(c.x, c.y) and is_water_cell(c.x, c.y, body_level_at(p, c.x, c.y), support):
-				queue.append(c)
+			if not marsh_channel(c.x, c.y):
+				add_wet_cell(c, body_level_at(p, c.x, c.y), support, queue, floors)
 	elif partial:
 		# The middle may not be generated yet, so every wet cell inside the shore in generated ground starts the fill.
 		var lo := m.stream.col_of(Vector3(seed_v.x - bound.x, 0, seed_v.y - bound.y))
@@ -316,6 +359,7 @@ func _rebuild_water(p: Dictionary) -> void:
 			for qz in range(lo.y, hi.y + 1):
 				if not m.stream.col_data.has(Vector2i(qx, qz)):
 					continue
+				loaded_columns[Vector2i(qx, qz)] = true
 				for ix in Chunk.SIZE:
 					for iz in Chunk.SIZE:
 						var c := Vector2i(qx * Chunk.SIZE + ix, qz * Chunk.SIZE + iz)
@@ -328,15 +372,13 @@ func _rebuild_water(p: Dictionary) -> void:
 						if not Geometry2D.is_point_in_polygon(Vector2(c), outline):
 							continue
 						seen[c] = true
-						if is_water_cell(c.x, c.y, level, support):
-							queue.append(c)
+						add_wet_cell(c, level, support, queue, floors)
 	else:
 		for dx in range(-1, 2):
 			for dz in range(-1, 2):
 				var c := Vector2i(cx + dx, cz + dz)
 				seen[c] = true
-				if is_water_cell(c.x, c.y, level, support):
-					queue.append(c)
+				add_wet_cell(c, level, support, queue, floors)
 	var steps: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 	var i := 0
 	while i < queue.size():
@@ -358,8 +400,7 @@ func _rebuild_water(p: Dictionary) -> void:
 				continue   # pools and lakes have their own water
 			if is_marsh and marsh_channel(n.x, n.y):
 				continue   # the flowing river ribbon owns the channel
-			if is_water_cell(n.x, n.y, body_level_at(p, n.x, n.y), support):
-				queue.append(n)
+			add_wet_cell(n, body_level_at(p, n.x, n.y), support, queue, floors)
 
 	if not is_instance_valid(body) or p.get("mesh") != body:
 		return   # the water was put away while it was being built
@@ -373,25 +414,6 @@ func _rebuild_water(p: Dictionary) -> void:
 		p["dirty"] = true   # try again next tick, so the water appears as soon as the ground is ready
 		return
 
-	# Find the ground under every wet cell, so the water can be drawn as a solid body.
-	var floors := {}
-	var fi := 0
-	for c in queue:
-		fi += 1
-		if fi % 16 == 0:
-			slice = await _yield_if_late(slice)
-			p["slice"] = slice
-		var fl := floor_y
-		var cell_level := body_level_at(p, c.x, c.y)
-		var y0 := floori(cell_level)
-		for k in range(0, support + 2):
-			var dd := world.get_density(c.x, y0 - k, c.y)
-			if dd > 0.0:
-				var d_up := world.get_density(c.x, y0 - k + 1, c.y)
-				var t := dd / (dd - d_up) if dd != d_up else 0.0
-				fl = float(y0 - k) + clampf(t, 0.0, 1.0)
-				break
-		floors[c] = minf(fl, cell_level - 0.2)
 	p["cells"] = floors
 	p["level_now"] = level
 
@@ -458,7 +480,9 @@ func _rebuild_water(p: Dictionary) -> void:
 		var hi := m.stream.col_of(Vector3(seed_v.x + bound.x, 0, seed_v.y + bound.y))
 		for qx in range(lo.x, hi.x + 1):
 			for qz in range(lo.y, hi.y + 1):
-				if m.stream.col_data.has(Vector2i(qx, qz)):
+				# Columns streamed in after the fill began need the temporary
+				# sheet until the next build has actually sampled them.
+				if loaded_columns.has(Vector2i(qx, qz)):
 					continue
 				slice = await _yield_if_late(slice)
 				p["slice"] = slice
@@ -478,9 +502,17 @@ func _rebuild_water(p: Dictionary) -> void:
 		if tick % 256 == 0:
 			slice = await _yield_if_late(slice)
 			p["slice"] = slice
+		# One quad per uninterrupted row. Keep the original cell grid for
+		# swimming and the sloping marsh, where corner heights differ.
+		if not is_marsh and surface.has(c - Vector2i.RIGHT):
+			continue
+		var last: Vector2i = c
+		if not is_marsh:
+			while surface.has(last + Vector2i.RIGHT):
+				last += Vector2i.RIGHT
 		var b0 := verts.size()
 		for offset: Vector2 in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]:
-			var x: float = c.x + offset.x
+			var x: float = (last.x if offset.x > 0.0 else c.x) + offset.x
 			var z: float = c.y + offset.y
 			verts.append(Vector3(x, body_level_at(p, x, z), z))
 		for k in 4:
@@ -597,7 +629,7 @@ func refresh_water(delta: float) -> void:
 		return
 	# One water body per tick, so several never rebuild in the same frame.
 	for p in built_water:
-		if p["dirty"]:
+		if p["dirty"] and not p.get("rebuilding", false):
 			if p.get("lake", false) and not water_ground_ready(p) \
 					and lake_loaded_cols(p) - int(p.get("built_cols", 0)) < LAKE_REDRAW_COLS \
 					and not ant_needs_water(p):
@@ -707,8 +739,29 @@ func refill(delta: float) -> void:
 			if st / mx - drawn >= REDRAW_STEP or st >= mx:
 				p["dirty"] = true
 
+var wake := Vector4.ZERO
+
+func update_wake(delta: float) -> void:
+	if water_mat == null:
+		return
+	var previous := wake
+	if wake.w > 0.0:
+		wake.w += delta
+		if wake.w >= 1.25:
+			wake = Vector4.ZERO
+	if m.ant.swimming and m.ant.velocity.length_squared() > 0.25 and wake.w == 0.0:
+		var pos := m.ant.global_position
+		var level := water_surface_at(pos - Vector3.UP * 0.4)
+		if is_finite(level) and absf(level - pos.y) < 1.25:
+			wake = Vector4(pos.x, level, pos.z, 0.001)
+	if previous != wake:
+		water_mat.set_shader_parameter("wake", wake)
+		for mat: ShaderMaterial in lake_mats.values():
+			mat.set_shader_parameter("wake", wake)
+
 # Hold F at the water to fill your bar. The water gets lower as you drink.
 func handle_water(delta: float) -> void:
+	update_wake(delta)
 	refill(delta)
 	water_source = find_water_source()
 	if water_source.is_empty():
@@ -738,10 +791,7 @@ func stream(center: Vector3) -> void:
 		return (a["seed"] as Vector2).distance_squared_to(here) < (b["seed"] as Vector2).distance_squared_to(here))
 	var water_built := 0
 	for p in candidates:
-		if not slice_left():
-			break   # water builds already used this frame's share
 		var seed_v: Vector2 = p["seed"]
-		var bound: Vector2 = p["bound"]
 		var is_lake: bool = p.get("lake", false)
 		var reach := 420.0 if is_lake else 300.0
 		if absf(seed_v.x - center.x) > reach or absf(seed_v.y - center.z) > reach:
@@ -751,6 +801,8 @@ func stream(center: Vector3) -> void:
 			water_built += 1
 			if water_built >= 1:
 				break   # one lake per update: building a big lake's water takes a while, so they are spread out
+			continue
+		if not slice_left():
 			continue
 		if p.get("kind", "") == "pocket" and int(m.stream.col_deep_from.get(m.stream.col_of(Vector3(seed_v.x, 0, seed_v.y)), Main.CY_MIN)) > Main.CY_MIN:
 			continue   # the deep ground around an underground pool is not generated yet
@@ -767,6 +819,10 @@ func forget_far(here: Vector2, far: float) -> void:
 	var done := 0
 	for p in built_water.duplicate():
 		var seed_v: Vector2 = p["seed"]
+		# Match the square used by stream() so distant lakes aren't
+		# discarded and rebuilt every tick near corners of the load range.
+		if p.get("lake", false) and maxf(absf(seed_v.x - here.x), absf(seed_v.y - here.y)) <= 440.0:
+			continue
 		if seed_v.distance_to(here) <= far + 40.0:
 			continue
 		(p["mesh"] as MeshInstance3D).queue_free()

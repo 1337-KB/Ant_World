@@ -9,7 +9,7 @@ extends Node
 const VOLUME_DB := -16.0      # how loud at full speed: raise toward 0 for louder
 const CHECK_EVERY := 0.08
 const FULL_SPEED := 9.0       # moving this fast through a bush is the full rustle
-const VOICES := 3             # how many rustles can overlap
+const VOICES := 3
 
 var m: Main
 var ant: Ant
@@ -19,7 +19,8 @@ var next_voice := 0
 var timer := 0.0
 var touching := false
 var want := 0.0               # 0..1, how hard you are pushing through
-var next_rustle := 0.0
+var distance_left := 0.0
+var cooldown := 0.0
 var last_pick := -1
 
 func setup(main: Main, a: Ant) -> void:
@@ -38,22 +39,26 @@ func setup(main: Main, a: Ant) -> void:
 func _process(delta: float) -> void:
 	if ant == null or sounds.is_empty():
 		return
+	cooldown = maxf(0.0, cooldown - delta)
 	timer -= delta
 	if timer <= 0.0:
 		timer = CHECK_EVERY
 		# Brushing against a bush counts, not only being deep inside it.
 		var now := m.hiding != null and m.hiding.is_inside_bush(ant.global_position, 1.05)
 		if now and not touching:
-			next_rustle = 0.0   # pushing in: rustle straight away
+			distance_left = 0.0
 		touching = now
-	var flat := Vector2(ant.velocity.x, ant.velocity.z).length()
-	want = clampf(flat / FULL_SPEED, 0.0, 1.0) if touching else 0.0
+	# Use actual travel along the surface, excluding the inward grip force.
+	var speed := ant.get_real_velocity().slide(ant.basis.y).length()
+	want = clampf(speed / FULL_SPEED, 0.0, 1.0) if touching else 0.0
 	if want < 0.1:
+		distance_left = 0.0
 		return
-	next_rustle -= delta
-	if next_rustle <= 0.0:
+	distance_left -= speed * delta
+	if distance_left <= 0.0 and cooldown <= 0.0:
 		play_one()
-		next_rustle = randf_range(0.8, 1.2) / (1.2 + 2.3 * want)   # about 2 a second walking, 3 running
+		distance_left = randf_range(1.85, 2.55)
+		cooldown = 0.19
 
 func play_one() -> void:
 	var pick := randi() % sounds.size()
@@ -63,6 +68,6 @@ func play_one() -> void:
 	var p := players[next_voice]
 	next_voice = (next_voice + 1) % players.size()
 	p.stream = sounds[pick]
-	p.pitch_scale = randf_range(0.9, 1.1)
-	p.volume_db = VOLUME_DB + linear_to_db(lerpf(0.55, 1.0, want)) + randf_range(-2.0, 1.0)
+	p.pitch_scale = lerpf(0.89, 1.08, want) * randf_range(0.95, 1.05)
+	p.volume_db = VOLUME_DB + linear_to_db(lerpf(0.28, 1.0, want)) + randf_range(-1.5, 0.5)
 	p.play()

@@ -146,8 +146,9 @@ func spawn_fish(pos: Vector3, lake: Dictionary, aggressive: bool, species := -1)
 	f.global_position = pos
 	return f
 
-func spawn_spider(pos: Vector3, vary := true) -> Creature:
+func spawn_spider(pos: Vector3, vary := true, broodmother := false) -> Creature:
 	var sp := Spider.new()
+	sp.is_boss = broodmother # Choose the correct mesh before _ready builds the spider.
 	sp.ant = m.ant
 	sp.queen_getter = func(): return m.queen
 	sp.ground_at = m.terrain.ground_height
@@ -626,8 +627,8 @@ func spawn_boss(kind: String, pos: Vector3) -> void:
 	var c: Creature = null
 	match kind:
 		"spider":
-			c = spawn_spider(pos, false)   # bosses keep their own look
-			c.make_boss("Broodmother Spider", 2.6, 7.0, 1.7, 0.78)
+			c = spawn_spider(pos, false, true)
+			c.make_boss("Broodmother Spider", 2.6, 7.0, 1.7)
 			c.boss_loot = 60
 			(c as Spider).summon_requested.connect(_on_brood_summoned)
 		"beetle":
@@ -705,7 +706,7 @@ func _on_brood_summoned(boss: Spider, count: int) -> void:
 		var a := TAU * float(i) / float(count) + randf() * 0.4
 		var p := boss.global_position + Vector3(cos(a) * 4.5, 0.5, sin(a) * 4.5)
 		p.y = m.terrain.ground_height(p.x, p.z) + 0.5
-		var s := spawn_spider(p, false) as Spider   # her brood look like her
+		var s := spawn_spider(p, false) as Spider   # only the Broodmother has a crown
 		s.is_minion = true
 		s.nocturnal = false
 		s.max_health = 40.0

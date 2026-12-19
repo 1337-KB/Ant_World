@@ -6,3 +6,7 @@ Ant at (8.0, 44.0, 8.0), biome 0, day 57 2026-12-15T20:46:19
 Straight below: terrain ground at (8.0, 44.0, 8.0)
 Near: terrain ground
 
+Ant at (480.0, 46.5, 9120.0), biome 1, day 73 2026-12-17T21:26:34
+Straight below: terrain ground at (480.0, 46.5, 9120.0)
+Near: terrain ground
+

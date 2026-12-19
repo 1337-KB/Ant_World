@@ -159,6 +159,7 @@ var dash_time := 0.0           # time left in the current dash
 var dash_cd := 0.0
 var dash_vec := Vector3.ZERO
 var dash_forward := false
+var dash_side := 0.0 # signed side at takeoff, independent of turns during the dodge
 var dash_hit: Array = []       # creatures already hit by this dash
 var dash_swivel := 1.0         # which way this dash swivels the body: 1 left, -1 right
 var run_on := Vector3.ZERO     # how far the body has run on over its feet, in model space (see OVERSHOOT)
@@ -282,6 +283,7 @@ var poison_tick := 0.0
 
 # Visual model
 var model: AntModel          # the body, legs and their animation: see ant_model.gd
+var self_light: OmniLight3D
 var legs := []               # each entry: {"node": Node3D, "phase": float}
 var walk_phase := 0.0
 var load_bulge: MeshInstance3D
@@ -342,15 +344,15 @@ func build_model() -> void:
 	model.scale = Vector3.ONE * BODY_SCALE
 	add_child(model)   # builds itself in _ready, so its materials exist from here on
 
-	# A small glow of its own, so the ant stays visible in shadow (under a boss, in a tunnel). Neutral and cool, and
-	# fading fast, so it lights the ant without leaving a warm patch on the ground (it showed on snow at night).
-	var self_light := OmniLight3D.new()
+	# A short-range highlight from one shoulder. Atmosphere tunes this same
+	# light at dusk, in the rain and underground.
+	self_light = OmniLight3D.new()
 	self_light.light_color = Color(0.82, 0.87, 1.0)
 	self_light.light_energy = 0.12
 	self_light.omni_range = 2.2
 	self_light.omni_attenuation = 2.0
 	self_light.shadow_enabled = false
-	self_light.position = Vector3(0, 0.9, 0)
+	self_light.position = Vector3(-0.48, 1.02, -0.22)
 	add_child(self_light)
 
 	# The body: a dark brown carpenter-ant worker with jointed legs that step by inverse kinematics.
@@ -469,6 +471,7 @@ func update_model(delta: float) -> void:
 	update_sniff(delta)
 	update_follow_through(delta)
 	update_crouch(delta)
+	ground_pose(delta)
 	sway_body()
 	# The legs step at the speed the ant really moves: forward, backward, or turning on the spot.
 	var forward_speed := velocity.dot(-global_transform.basis.z) / SPEED
@@ -481,6 +484,8 @@ func update_model(delta: float) -> void:
 	var up := global_transform.basis.y
 	var rise: float = velocity.dot(up) / JUMP_SPEED
 	var lift: float = maxf(0.0, (global_position - ground_pos).dot(up)) / model.scale.y
+	model.dodge_side = dash_side if dash_time > 0.0 and attached and not swimming else 0.0
+	model.dodge_phase = dash_phase()
 	model.animate(delta, signed, key_turn, attached, swimming, rise, lift)
 
 	# Show the load, sized by how full the inventory is, tinted by the main resource.
@@ -498,12 +503,19 @@ func update_model(delta: float) -> void:
 		load_bulge.scale = Vector3.ONE * (0.4 + 1.3 * pow(frac, 0.7))
 		load_mat.albedo_color = Pickup.KINDS[best_kind]["color"]
 
-# How far the dash has eased off its full speed: 0 until it starts to brake, 1 once it has stopped (and with no dash).
-# The same ease the movement uses (_physics_process).
+func dash_phase() -> float:
+	return clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0)
+
+# Share the braking curve between movement and the visible skid. On a dodge,
+# leave a short weight transfer before takeoff and flatten the last few frames.
 func dash_eased() -> float:
-	if dash_time <= 0.0:
-		return 1.0
-	return smoothstep(DASH_HOLD, 1.0, clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0))
+	var p := dash_phase()
+	if dash_side != 0.0:
+		# A little more time at speed pays back the planted first step.
+		# The remaining speed falls to zero cubically for a soft handoff.
+		var t := clampf((p - 0.34) / 0.66, 0.0, 1.0)
+		return clampf(t * t * t * t * (15.0 + t * (10.0 * t - 24.0)), 0.0, 1.0)
+	return smoothstep(DASH_HOLD, 1.0, p)
 
 # The dash's follow-through (see OVERSHOOT): each bit of speed the dash loses as it eases off kicks the springs, so
 # they get the same push in total at any frame rate (sway_body shows them).
@@ -557,9 +569,59 @@ func update_crouch(delta: float) -> void:
 
 # Sways the body you see over its planted feet (AntModel.sway) by the dash's follow-through and the jump's crouch, and
 # leaves it alone once both are at rest.
+# ---------- The body over uneven ground ----------
+# Your body turns to the surface under its middle (that is how you walk up walls and across ceilings), so a pebble or a
+# root under you used to tip the whole ant at once, stiffly, about one axis. Now its body is posed by the ground under
+# all its feet: four points round them (front, back, left, right) give the plane, and the body is turned (on its legs,
+# which stay planted) from your up onto that plane and lifted to its height, easing in. Over a step you pitch up as
+# your front feet climb and level out as your back feet follow. Only the look: how you move is unchanged.
+const POSE_LEN := 0.5        # the footprint, front to back from the middle (world units)
+const POSE_WID := 0.32       # and side to side
+const POSE_RATE := 10.0
+const POSE_MAX := 0.45       # never leans further than this off your up (radians)
+var pose_turn := Vector3.ZERO   # pitch (x) and roll (z) of the body over its feet, eased
+var pose_lift := 0.0            # model units
+
+func ground_pose(delta: float) -> void:
+	var want_turn := Vector3.ZERO
+	var want_lift := 0.0
+	if attached and not swimming and riding == null:
+		var up := global_transform.basis.y.normalized()
+		var fwd := -global_transform.basis.z.normalized()
+		var side := global_transform.basis.x.normalized()
+		var p := global_position
+		var pts: Array = []
+		for off: Vector3 in [fwd * POSE_LEN, -fwd * POSE_LEN, -side * POSE_WID, side * POSE_WID]:
+			var hit := cast_ray(p + off + up * 0.45, p + off - up * 0.6)
+			pts.append(null if hit.is_empty() or (hit["normal"] as Vector3).dot(up) < 0.2 else hit["position"])
+		if pts[0] != null and pts[1] != null:
+			# Pitch from front and back; roll from left and right when both found.
+			var along: Vector3 = pts[0] - pts[1]
+			var rise_f := along.dot(up)
+			var pitch := atan2(rise_f, maxf(along.dot(fwd), 0.05))
+			var roll := 0.0
+			var mid: Vector3 = (pts[0] + pts[1]) * 0.5
+			if pts[2] != null and pts[3] != null:
+				var across: Vector3 = pts[3] - pts[2]
+				roll = atan2(across.dot(up), maxf(across.dot(side), 0.05))
+				mid = (pts[0] + pts[1] + pts[2] + pts[3]) * 0.25
+			want_turn = Vector3(clampf(pitch, -POSE_MAX, POSE_MAX), 0.0, clampf(roll, -POSE_MAX, POSE_MAX))
+			want_lift = clampf((mid - p).dot(up), -0.12, 0.3) / maxf(model.scale.y, 0.01)
+	var k := minf(1.0, POSE_RATE * delta)
+	pose_turn = pose_turn.lerp(want_turn, k)
+	pose_lift = lerpf(pose_lift, want_lift, k)
+
 func sway_body() -> void:
-	var offset := run_on + Vector3(0.0, -crouch, 0.0)
-	var turn := Vector3(run_on.z * OVERSHOOT_LEAN + crouch * CROUCH_TIP, swivel, -run_on.x * OVERSHOOT_LEAN)   # it tips the way it runs on
+	var offset := run_on + Vector3(0.0, -crouch + pose_lift, 0.0)
+	var turn := Vector3(run_on.z * OVERSHOOT_LEAN + crouch * CROUCH_TIP, swivel, -run_on.x * OVERSHOOT_LEAN) + pose_turn   # it tips the way it runs on
+	if dash_side != 0.0 and dash_time > 0.0 and attached and not swimming:
+		var p := dash_phase()
+		var load := smoothstep(0.0, 0.09, p) * (1.0 - smoothstep(0.09, 0.26, p))
+		var push := smoothstep(0.08, 0.28, p) * (1.0 - smoothstep(0.29, 0.65, p))
+		var catch := smoothstep(0.54, 0.76, p) * (1.0 - smoothstep(0.76, 1.0, p))
+		offset.x += dash_side * (0.105 * push - 0.032 * load)
+		offset.y += 0.055 * push - 0.085 * load - 0.065 * catch
+		turn.z += dash_side * (0.09 * load - 0.22 * push + 0.12 * catch)
 	if offset == Vector3.ZERO and turn == Vector3.ZERO and not swayed:
 		return
 	model.sway(offset, turn)
@@ -786,8 +848,9 @@ func physics_step(delta: float) -> void:
 	if dash_time > 0.0:
 		dash_time -= delta
 		dir = dash_vec
-		var p := clampf(1.0 - dash_time / DASH_TIME, 0.0, 1.0)
-		dash_burst = smoothstep(0.0, DASH_RAMP, p) * (1.0 - smoothstep(DASH_HOLD, 1.0, p))
+		var p := dash_phase()
+		var launch := smoothstep(0.10, 0.235, p) if dash_side != 0.0 else smoothstep(0.0, DASH_RAMP, p)
+		dash_burst = launch * (1.0 - dash_eased())
 		if dash_forward and input.z < 0.0:
 			momentum = maxf(momentum, DASH_CARRY * smoothstep(DASH_HOLD, 1.0, p))
 			mom_dir = dash_vec
@@ -910,7 +973,39 @@ func move_when_ready(delta: float) -> void:
 	if movement_ready.is_valid() and not movement_ready.call(global_position, global_position + velocity * delta):
 		velocity = Vector3.ZERO
 		return
+	var start := global_position
 	move_and_slide()
+	if attached and not swimming and detach_timer <= 0.0:
+		wrap_surface(global_position - start)
+
+# On a convex bend the feet can travel past the branch before the slow
+# wall-climbing turn catches up. Follow the sphere's contact around the bend.
+func wrap_surface(step: Vector3) -> void:
+	var up := basis.y
+	var travel := step.slide(up)
+	if travel.length_squared() < 0.000001:
+		return
+	# The slide's floor normal may be from the start of this tick.
+	var hit := move_and_collide(-up * (0.4 * BODY_SCALE), true)
+	if hit == null:
+		# Sweep back toward the previous foothold. A centre ray alone misses
+		# thin limbs and the lip of a ledge, especially at sprint speed.
+		hit = move_and_collide(-step - up * (0.4 * BODY_SCALE), true)
+		if hit == null:
+			return
+	var normal := hit.get_normal()
+	# Leave inside corners to the gradual wall climb.
+	if normal.dot(travel) <= 0.0 or normal.dot(up) > 0.9999:
+		return
+	move_and_collide(hit.get_travel())
+	var turn := Basis(Quaternion(up, normal.normalized()))
+	# Pivot about the sphere centre so rotating doesn't push it off the bark.
+	global_position += (up - normal) * (0.4 * BODY_SCALE)
+	basis = (turn * basis).orthonormalized()
+	up_direction = basis.y
+	mom_dir = turn * mom_dir
+	if dash_time > 0.0:
+		dash_vec = turn * dash_vec
 
 # How much of the full speed loss applies now: all of it while you are fast, tapering off as the extra speed
 # runs out (never below a small share, so it still ends), so landing from a fling settles into a run smoothly.
@@ -953,6 +1048,9 @@ func start_dash() -> void:
 	var left := Settings.held(KEY_A)
 	var right := Settings.held(KEY_D)
 	var back := Settings.held(KEY_S)
+	dash_side = float(right) - float(left)
+	if dash_side != 0.0 and model != null:
+		model.plant_dodge_feet(dash_side)
 	dash_forward = true
 	dash_vec = -basis.z
 	# A forward or backward dash swivels the way you are turning, or else the other way from the last one.

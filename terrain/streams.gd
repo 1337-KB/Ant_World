@@ -20,7 +20,7 @@ const BEND_R := Vector2(1100.0, 1900.0)   # how far from the start each river's 
 const LEVEL := Main.RIVER_LEVEL - 0.02    # the edge river's level (a hair under, so the two waters never flicker)
 const KEEP_CLEAR := 450.0      # the rivers stay at least this far from the start
 const HALF_WIDTH := 22.5       # the channel's average half-width (was 14: rivers were too narrow)
-const DEPTH := 2.0             # water depth in the middle of the channel
+const DEPTH := 5.5             # typical centre depth, before local pools and riffles
 const DIP_MIN := 2.0           # the smallest step down
 const MIN_STRETCH := 260.0     # the shortest stretch between two dips
 const BANK := 0.6              # the banks stand only this high above the water
@@ -398,11 +398,16 @@ func carve(x: float, z: float, h0: float) -> float:
 	# The bed: rounded, deepest in the middle and shallower over the riffles; a deeper pool below each dip,
 	# and a lip at the top of each dip, level with the water, so each stretch holds its own water.
 	var rough := rapids_at(r, s)
-	var depth := DEPTH * (1.0 - 0.35 * rough)
+	var across := minf(d / w, 1.0)
+	# Keep the walkable margins and riffles. Scour only the inner channel,
+	# with long pools following the river's arc length.
+	var shoulder := 2.0 * (1.0 - 0.35 * rough)
+	var scour := (DEPTH - 2.0 + 0.55 * sin(s * 0.032)) * (1.0 - rough)
 	if is_tributary(r):
 		var ford := 1.0 - smoothstep(10.0, 24.0, absf(s - roundf(s / 900.0) * 900.0))
-		depth = lerpf(1.0, 0.38, ford)
-	var bed := level - depth * (1.0 - 0.6 * pow(minf(d / w, 1.0), 2.0))
+		shoulder = lerpf(1.0, 0.38, ford)
+		scour = 1.4 * (1.0 - ford)
+	var bed := level - shoulder * (1.0 - 0.6 * across * across) - scour * (1.0 - smoothstep(0.12, 0.94, across))
 	for dp in dips:
 		if int(dp["river"]) != r:
 			continue

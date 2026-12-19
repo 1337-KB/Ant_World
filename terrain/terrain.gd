@@ -705,7 +705,15 @@ func surface_kind(x: float, z: float, w: PackedFloat32Array = PackedFloat32Array
 		Main.DESERT:
 			return Blocks.GRAVEL if patch_noise2.get_noise_2d(x, z) > 0.5 else Blocks.SAND
 		Main.HIGHLANDS:
-			return Blocks.GRAVEL if patch_noise2.get_noise_2d(x, z) > 0.1 else Blocks.STONE
+			# Upland moor: rough turf with patches of tawny tussock grass, in the hollows and on the gentler
+			# ground, broken by bare rock outcrops and aprons of scree (gravel) round them.
+			var moor := patch_noise.get_noise_2d(x * 0.6, z * 0.6)
+			var pn2 := patch_noise2.get_noise_2d(x, z)
+			if moor < -0.12:
+				return Blocks.DRY_GRASS if pn2 > 0.35 else Blocks.GRASS
+			if moor < 0.05 and pn2 < 0.0:
+				return Blocks.GRAVEL
+			return Blocks.GRAVEL if pn2 > 0.1 else Blocks.STONE
 		Main.TUNDRA:
 			if tundra_crack(x, z) > 0.45:
 				return Blocks.GRAVEL   # sorted stones line the polygon cracks

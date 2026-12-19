@@ -1,18 +1,13 @@
 extends Node
-## The ant's footsteps: a feather-light patter of tiny leg ticks.
-## Ants walk in a tripod gait: three legs touch down together, then the other three. So each
-## stride here is a quick ripple of three tiny ticks a few thousandths of a second apart.
-## Each of res://audio/step_1.wav ... step_8.wav (.wav or .ogg) is one stride: three clicks about
-## 20 ms long, a few thousandths of a second apart, cut from "Animal Footsteps" by IENBA (CC0) and
-## pitched up and thinned so they sound the size of an ant. A random one each stride, with a slightly
-## different pitch and loudness each time.
+## Each short tripod step layers three soft contacts with a trace of leaf texture.
+## The audio is baked into the WAVs. Only timing, gain and pitch change at runtime.
 ## Plays whenever the ant walks on something (ground, bark, rock, tunnels); silent standing still,
 ## swimming, gliding, riding, and inside bushes (bush_rustle.gd has those). No files, no sound.
 
 const VOLUME_DB := -24.0       # loudest stride. Closer to 0 is louder
 const STRIDE := 0.8            # distance walked per stride (about 7 strides a second walking)
-const MIN_GAP := 0.07          # never closer than this between strides, however fast you go
-const VOICES := 6
+const MIN_GAP := 0.085         # never closer than this between strides, however fast you go
+const VOICES := 3
 
 var m: Main
 var ant: Ant
@@ -21,6 +16,8 @@ var players: Array[AudioStreamPlayer] = []
 var next_voice := 0
 var walked := 0.0
 var since := 0.0
+var last_pick := -1
+var accent := false
 var last_pos := Vector3.ZERO
 
 func setup(main: Main, a: Ant) -> void:
@@ -37,33 +34,41 @@ func setup(main: Main, a: Ant) -> void:
 		players.append(p)
 	last_pos = a.global_position
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if ant == null or sounds.is_empty():
 		return
 	since += delta
 	var pos := ant.global_position
 	var step := pos.distance_to(last_pos)
 	last_pos = pos
-	if step > 3.0 or not walking():
+	if step > 3.0 or step < 0.001 or not walking():
 		walked = 0.0
 		return   # a teleport or respawn, or not walking on anything
-	walked += step
+	walked = minf(walked + step, STRIDE * 1.5)
 	if walked >= STRIDE and since >= MIN_GAP:
-		walked = 0.0
+		walked -= STRIDE
 		since = 0.0
-		stride()
+		stride(step / delta)
 
 func walking() -> bool:
-	if not ant.attached or ant.swimming or ant.riding != null:
+	if not ant.attached or ant.detach_timer > 0.0 or ant.dash_time > 0.0 or ant.swimming or ant.riding != null:
 		return false
 	if m.hiding != null and m.hiding.is_inside_bush(ant.global_position, 1.05):
 		return false   # the bush swish covers this
 	return true
 
-func stride() -> void:
+func stride(speed: float) -> void:
 	var p := players[next_voice]
 	next_voice = (next_voice + 1) % players.size()
-	p.stream = sounds[randi() % sounds.size()]
-	p.pitch_scale = randf_range(0.9, 1.15)
-	p.volume_db = VOLUME_DB + linear_to_db(randf_range(0.45, 1.0))
+	var pick := randi_range(0, sounds.size() - 1)
+	if pick == last_pick and sounds.size() > 1:
+		pick = (pick + randi_range(1, sounds.size() - 1)) % sounds.size()
+	last_pick = pick
+	p.stream = sounds[pick]
+	var effort := clampf(speed / (Ant.SPEED * Ant.SPRINT_MULT), 0.0, 1.0)
+	accent = not accent
+	p.pitch_scale = lerpf(0.9, 1.08, effort) * randf_range(0.96, 1.04)
+	p.volume_db = VOLUME_DB + lerpf(-6.0, 1.0, effort) + randf_range(-0.8, 0.8)
+	if not accent:
+		p.volume_db -= 1.4
 	p.play()

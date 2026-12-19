@@ -80,9 +80,12 @@ var tube_idx := PackedInt32Array()
 var tube_cols := PackedColorArray()
 var tube_uv := PackedVector2Array()
 
-const TUBE_RINGS := 96        # rings along the body
-const TUBE_SIDES := 14        # points round each ring
-const RING_EVERY := 3          # a fine annulus (a shallow groove, a little darker) every this many rings
+var profile := PackedFloat32Array()
+var circle := PackedVector2Array()
+
+const TUBE_RINGS := 97        # rings along the body
+const TUBE_SIDES := 16        # points round each ring
+const RING_EVERY := 4          # a fine annulus (a shallow groove, a little darker) every this many rings
 
 func _ready() -> void:
 	max_health = 90.0
@@ -395,15 +398,8 @@ func animate(delta: float) -> void:
 	var tail_z := (0.7 + float(SEGMENTS - 1) * SEG_SPACING) * size
 	body_root.position.y += tail_z * sin(rear)
 	body_root.position.z = tail_z * (1.0 - cos(rear))
-	for i in segs.size():
-		var node: Node3D = (segs[i] as Dictionary)["node"]
-		# A wave runs down the body while it crawls.
-		var wave := sin(walk_phase - float(i) * 0.8) * 0.3 if moving else 0.0
-		node.position.x = wave
-		node.position.y = 0.55 + absf(sin(walk_phase * 0.5 - float(i) * 0.4)) * 0.08 if moving else 0.55
 	# The body follows the path the head took.
 	follow_trail(body_root, segs, -0.2, 0.55)
-	update_tube()
 	# The head rears back and lunges forward with each bite.
 	var lunge := 0.0
 	var bite_rear := 0.0
@@ -413,6 +409,7 @@ func animate(delta: float) -> void:
 		lunge = maxf(0.0, sin(phase * PI * 2.0)) * 0.3
 	head.rotation.x = bite_rear
 	head.position.z = -0.2 - lunge
+	update_tube()
 	kit.animate_jaws(clampf(lunge / 0.3 + (0.6 if state == State.EMERGE else 0.0), 0.0, 1.0), time)
 
 # ---------- The body tube ----------
@@ -425,13 +422,23 @@ func setup_tube() -> void:
 	tube.material_override = kit.skin_mat
 	body_root.add_child(tube)
 	var n := TUBE_SIDES + 1
+	# Bake the rest shape once. Only the travelling muscle wave changes in motion.
+	for k in n:
+		circle.append(Vector2.from_angle(TAU * float(k % TUBE_SIDES) / TUBE_SIDES))
 	for r in TUBE_RINGS:
 		var s := float(r) / float(TUBE_RINGS - 1)
-		var swell := smoothstep(0.14, 0.2, s) * (1.0 - smoothstep(0.34, 0.4, s))
+		var saddle := smoothstep(0.155, 0.21, s) * (1.0 - smoothstep(0.335, 0.39, s))
+		var fold := 0.5 + 0.5 * cos(TAU * float(r % RING_EVERY) / RING_EVERY)
+		var crease := fold * fold * (1.0 - saddle * 0.88)
+		var rad := 1.04 - 0.32 * smoothstep(0.37, 0.97, s)
+		rad *= 1.0 + 0.135 * saddle - 0.065 * crease
+		rad *= sqrt(maxf(0.0, 1.0 - pow(maxf(0.0, (s - 0.84) / 0.16), 2.0)))
+		profile.append(rad)
 		for k in n:
-			var a := float(k) / float(TUBE_SIDES) * TAU
-			var groove := 0.2 if r % RING_EVERY == 0 else (0.06 if r % RING_EVERY == 1 else 0.0)
-			tube_cols.append(kit.skin_colour(a, swell * 0.8) * (1.0 - groove))
+			var a := float(k) / TUBE_SIDES * TAU
+			var pigment := 0.97 + 0.03 * sin(s * 52.0 + cos(a) * 3.0)
+			var colour := kit.skin_colour(a, saddle * 0.9).darkened(0.28 * crease)
+			tube_cols.append(colour.darkened(1.0 - pigment))
 			tube_uv.append(Vector2(float(k) / float(TUBE_SIDES), s * 6.0))
 	for r in TUBE_RINGS - 1:
 		for k in TUBE_SIDES:
@@ -440,6 +447,8 @@ func setup_tube() -> void:
 			var i2 := i0 + n
 			var i3 := i2 + 1
 			tube_idx.append_array([i0, i2, i1, i1, i2, i3])
+
+	update_tube()
 
 # Catmull-Rom through the spine points.
 static func spline(pts: Array, t: float) -> Vector3:
@@ -458,7 +467,7 @@ func update_tube() -> void:
 	if tube == null or not body_root.visible:
 		return
 	# The spine: just inside the back of the head, every segment node, then on past the last for the tail.
-	var pts: Array = [head.position + Vector3(0, -0.05, 0.3)]
+	var pts: Array = [head.transform * Vector3(0, -0.05, 0.3)]
 	for sd in segs:
 		pts.append((sd["node"] as Node3D).position)
 	var last: Vector3 = pts[pts.size() - 1]
@@ -472,38 +481,33 @@ func update_tube() -> void:
 	norms.resize(TUBE_RINGS * n)
 	tans.resize(TUBE_RINGS * n * 4)
 	var prev_side := Vector3.RIGHT
-	var arc := 0.0
-	var prev_c: Vector3 = spline(pts, 0.0)
 	for r in TUBE_RINGS:
 		var s := float(r) / float(TUBE_RINGS - 1)
 		var c := spline(pts, s)
-		arc += c.distance_to(prev_c)
-		prev_c = c
 		var ahead := spline(pts, minf(s + 0.01, 1.0))
 		var behind := spline(pts, maxf(s - 0.01, 0.0))
 		var t := (ahead - behind).normalized()
 		if t.length_squared() < 0.5:
 			t = Vector3.BACK
-		var side := t.cross(Vector3.UP)
+		var side := Vector3.UP.cross(t)
 		if side.length_squared() < 0.0001:
 			side = prev_side
 		side = side.normalized()
 		prev_side = side
-		var up := side.cross(t).normalized()
-		# Thickness along the body: full behind the head, the saddle a touch fatter, tapering to a blunt tail.
-		var rad := 1.0 - 0.38 * s
-		rad *= 1.0 + 0.06 * smoothstep(0.14, 0.2, s) * (1.0 - smoothstep(0.34, 0.4, s))
-		if s > 0.88:
-			rad *= sqrt(maxf(1.0 - pow((s - 0.88) / 0.12, 3.0), 0.0))
-		if r % RING_EVERY == 0:
-			rad *= 0.975   # the groove between two rings
-		var rx := 0.55 * rad
-		var ry := 0.45 * rad
+		var up := t.cross(side).normalized()
+		var wave := sin(walk_phase - s * 10.0) if moving else 0.0
+		# As the tail narrows, let its centre settle towards the ground.
+		var settle := 0.075 + 0.15 * smoothstep(0.4, 0.96, s)
+		c += up * (0.042 * wave * sin(PI * s) - settle * smoothstep(0.0, 0.15, s))
+		var rad := profile[r] * (1.0 + 0.048 * wave)
+		# Tilt the normals into each fold and round off the tail tip.
+		var slope := (profile[mini(r + 1, TUBE_RINGS - 1)] - profile[maxi(r - 1, 0)]) * 3.85
 		for k in n:
-			var a := float(k) / float(TUBE_SIDES) * TAU
+			var offset := side * circle[k].x
+			var vertical := up * circle[k].y
 			var i := r * n + k
-			verts[i] = c + side * cos(a) * rx + up * sin(a) * ry
-			norms[i] = (side * cos(a) / maxf(rx, 0.001) + up * sin(a) / maxf(ry, 0.001)).normalized()
+			verts[i] = c + (offset * 0.55 + vertical * 0.45) * rad
+			norms[i] = t if r == TUBE_RINGS - 1 else (offset * 0.91 + vertical * 1.11 - t * slope).normalized()
 			tans[i * 4] = t.x
 			tans[i * 4 + 1] = t.y
 			tans[i * 4 + 2] = t.z

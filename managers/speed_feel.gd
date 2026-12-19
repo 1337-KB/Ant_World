@@ -77,10 +77,6 @@ func _process(delta: float) -> void:
 	var open: float = m.atmos.openness
 	var biome: int = m.atmos.current_biome
 
-	# The view widens with speed (eased, so it never snaps).
-	var want_fov := base_fov + FOV_KICK * fast + (DASH_KICK if dashing else 0.0)
-	cam.fov = lerpf(cam.fov, want_fov, minf(1.0, FOV_RATE * delta))
-
 	# Footstep bob, tied to distance walked so it keeps time with the legs. A hard landing dips the view.
 	var bob_amp := 0.0
 	if BOB and grounded and not dashing and now > 0.5:
@@ -96,8 +92,7 @@ func _process(delta: float) -> void:
 		fall_speed = 0.0
 	was_attached = ant.attached
 	dip = lerpf(dip, 0.0, minf(1.0, 7.0 * delta))
-	cam.v_offset = lerpf(cam.v_offset, absf(sin(phase)) * bob_amp * 2.0 - bob_amp + dip, minf(1.0, 14.0 * delta))
-	cam.h_offset = lerpf(cam.h_offset, sin(phase * 0.5) * bob_amp * 0.6, minf(1.0, 14.0 * delta))
+	update_view(delta, dashing, bob_amp)
 
 	# Dust behind your feet when you sprint or dash on the ground.
 	var dusty := grounded and (ant.sprinting or dashing) and now > 3.0
@@ -122,6 +117,25 @@ func _process(delta: float) -> void:
 	streaks.color = sc
 
 	update_wind(delta, open, grounded)
+
+func update_view(delta: float, dashing: bool, bob_amp: float) -> void:
+	# The view widens with speed (eased, so it never snaps).
+	var kick := DASH_KICK if dashing else 0.0
+	var lag := 0.0
+	var compression := 0.0
+	if dashing and ant.dash_side != 0.0:
+		# Frame the push from slightly behind, then catch the ant as it brakes.
+		# Project onto camera right so a locked-on view can orbit independently.
+		var progress := ant.dash_phase()
+		var rush := smoothstep(0.06, 0.29, progress) * (1.0 - ant.dash_eased())
+		lag = -0.24 * ant.dash_vec.dot(cam.global_basis.x) * rush
+		compression = -0.065 * sin(progress * PI) * sin(progress * TAU)
+		kick = 9.0 * rush
+	var want_fov := base_fov + FOV_KICK * fast + kick
+	cam.fov = lerpf(cam.fov, want_fov, minf(1.0, FOV_RATE * delta))
+
+	cam.v_offset = lerpf(cam.v_offset, absf(sin(phase)) * bob_amp * 2.0 - bob_amp + dip + compression, minf(1.0, 14.0 * delta))
+	cam.h_offset = lerpf(cam.h_offset, sin(phase * 0.5) * bob_amp * 0.6 + lag, minf(1.0, 14.0 * delta))
 
 func dust_colour(biome: int, open: float) -> Color:
 	var c: Color = DUST[clampi(biome, 0, 6)]

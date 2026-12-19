@@ -151,6 +151,20 @@ static func update_larder(col: Dictionary) -> void:
 			if k == "fiber":
 				mi.rotation = Vector3(PI * 0.5 + rng.randf_range(-0.3, 0.3), rng.randf() * TAU, 0.0)   # strands lie down
 
+static func batch(parent: Node3D, mesh: Mesh, kind: String, poses: Array[Transform3D]) -> void:
+	var group := MultiMesh.new()
+	group.transform_format = MultiMesh.TRANSFORM_3D
+	group.mesh = mesh
+	group.instance_count = poses.size()
+	for i in poses.size():
+		group.set_instance_transform(i, poses[i])
+	var node := MultiMeshInstance3D.new()
+	node.multimesh = group
+	node.material_override = mat(kind)
+	if kind == "egg":
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(node)
+
 static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGenerator) -> Node3D:
 	var root := Node3D.new()
 	parent.add_child(root)
@@ -160,20 +174,18 @@ static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGener
 	egg.height = 0.26
 	egg.radial_segments = 10
 	egg.rings = 6
+	var egg_poses: Array[Transform3D] = []
+	var larva_poses: Array[Transform3D] = []
 	for clutch in rng.randi_range(2, 3):
 		var ca := rng.randf() * TAU
 		var cd := rng.randf_range(0.0, minf(r.x, r.z) * 0.45)
 		var cc := Vector3(cos(ca) * cd, 0.0, sin(ca) * cd)
 		for e in rng.randi_range(14, 26):
-			var mi := MeshInstance3D.new()
-			mi.mesh = egg
-			mi.material_override = mat("egg")
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			root.add_child(mi)
 			var a := rng.randf() * TAU
 			var d := sqrt(rng.randf()) * 0.55
-			mi.position = cc + Vector3(cos(a) * d, 0.08 + (0.55 - d) * 0.18 * rng.randf(), sin(a) * d)
-			mi.rotation = Vector3(PI * 0.5 + rng.randf_range(-0.5, 0.5), rng.randf() * TAU, 0.0)
+			var pos := cc + Vector3(cos(a) * d, 0.08 + (0.55 - d) * 0.18 * rng.randf(), sin(a) * d)
+			var rot := Vector3(PI * 0.5 + rng.randf_range(-0.5, 0.5), rng.randf() * TAU, 0.0)
+			egg_poses.append(Transform3D(Basis.from_euler(rot), pos))
 		for l in rng.randi_range(2, 4):   # larvae: pale, soft, curled into a C, in a few segments
 			var a2 := rng.randf() * TAU
 			var lc := cc + Vector3(cos(a2) * 0.75, 0.0, sin(a2) * 0.75)
@@ -181,16 +193,16 @@ static func eggs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGener
 			for k in 5:
 				var t := float(k) / 4.0
 				var ang := turn + lerpf(-1.2, 1.2, t)
-				var seg := MeshInstance3D.new()
-				var sm := SphereMesh.new()
-				sm.radius = lerpf(0.07, 0.045, absf(t - 0.35))
-				sm.height = sm.radius * 2.0
-				sm.radial_segments = 8
-				sm.rings = 4
-				seg.mesh = sm
-				seg.material_override = mat("larva")
-				root.add_child(seg)
-				seg.position = lc + Vector3(cos(ang), 0.0, sin(ang)) * 0.12 + Vector3(0, sm.radius * 0.9, 0)
+				var radius := lerpf(0.07, 0.045, absf(t - 0.35))
+				var pos := lc + Vector3(cos(ang), 0.0, sin(ang)) * 0.12 + Vector3(0, radius * 0.9, 0)
+				larva_poses.append(Transform3D(Basis.from_scale(Vector3.ONE * radius), pos))
+	var segment := SphereMesh.new()
+	segment.radius = 1.0
+	segment.height = 2.0
+	segment.radial_segments = 8
+	segment.rings = 4
+	batch(root, egg, "egg", egg_poses)
+	batch(root, segment, "larva", larva_poses)
 	return root
 
 static func combs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGenerator) -> void:
@@ -203,18 +215,16 @@ static func combs(parent: Node3D, at: Vector3, r: Vector3, rng: RandomNumberGene
 	lump.height = 1.0
 	lump.radial_segments = 12
 	lump.rings = 6
+	var poses: Array[Transform3D] = []
 	for i in rng.randi_range(3, 5):
 		var a := rng.randf() * TAU
 		var d := rng.randf_range(0.0, minf(r.x, r.z) * 0.6)
 		var base := Vector3(cos(a) * d, 0.0, sin(a) * d)
 		var size := rng.randf_range(0.45, 0.8)
 		for k in rng.randi_range(5, 9):
-			var mi := MeshInstance3D.new()
-			mi.mesh = lump
-			mi.material_override = mat("fungus")
-			root.add_child(mi)
 			var o := Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1)) * size * 0.5
 			var s2 := size * rng.randf_range(0.35, 0.65)
-			mi.position = base + o + Vector3(0, s2 * 0.35 + rng.randf() * size * 0.3, 0)
-			mi.scale = Vector3(s2, s2 * rng.randf_range(0.6, 0.9), s2 * rng.randf_range(0.8, 1.2))
-			mi.rotation.y = rng.randf() * TAU
+			var pos := base + o + Vector3(0, s2 * 0.35 + rng.randf() * size * 0.3, 0)
+			var size3 := Vector3(s2, s2 * rng.randf_range(0.6, 0.9), s2 * rng.randf_range(0.8, 1.2))
+			poses.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU) * Basis.from_scale(size3), pos))
+	batch(root, lump, "fungus", poses)

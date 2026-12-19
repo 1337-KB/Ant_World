@@ -42,7 +42,7 @@ func check(condition: bool, message: String) -> void:
 	if not condition and not failures.has(message):
 		failures.append(message)
 
-func check_legs(model: BeetleModel) -> void:
+func check_legs(model: BeetleModel, folded := false) -> void:
 	for leg: Dictionary in model.legs:
 		var femur: Node3D = leg["femur"]
 		var tibia: Node3D = leg["tibia"]
@@ -54,7 +54,10 @@ func check_legs(model: BeetleModel) -> void:
 		check(knee.is_finite() and ankle.is_finite() and toe.is_finite(), "A beetle leg has an invalid pose.")
 		check(knee.distance_to(tibia.position) < 0.001 and ankle.distance_to(tarsus.position) < 0.001,
 			"Beetle leg joints separate while stepping or folding.")
-		check(toe.distance_to(leg["foot"]) < 0.001, "A beetle foot cannot reach its target.")
+		# Walking targets stay planted in the parent frame while the thorax rocks.
+		# DeathAnim instead folds each leg directly in the rig's local space.
+		var placed := toe if folded else model.transform * toe
+		check(placed.distance_to(leg["foot"]) < 0.001, "A beetle foot cannot reach its target.")
 
 func run() -> void:
 	Registry.clear_all()
@@ -152,7 +155,7 @@ func run() -> void:
 		var before: Vector3 = animal.model.legs[0]["foot"]
 		DeathAnim.pose_legs(animal, 1.0, 0.0, 2.0, 0.0)
 		check(animal.model.legs[0]["foot"].distance_to(before) > 0.1, "The beetle's legs no longer fold on death.")
-		check_legs(animal.model)
+		check_legs(animal.model, true)
 	scene.free()
 	Registry.clear_all()
 	if failures.is_empty():

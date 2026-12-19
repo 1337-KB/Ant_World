@@ -104,7 +104,7 @@ void vertex() {
 	if (seed >= s) {
 		VERTEX = vec3(0.0);
 	}
-	// The blades stand still (no wind), but you push them aside as you walk through them. Tufts rooted under or
+	// A low breeze moves the tips in waves. Tufts rooted under or
 	// right beside your body are pressed over at the root, out from under you, so no blade pokes through you.
 	// Neither happens when you are well above them (up a tree) or below them (in a tunnel).
 	float level = (1.0 - smoothstep(1.2, 3.5, ant_pos.y - o.y)) * (1.0 - smoothstep(0.8, 2.0, o.y - ant_pos.y));
@@ -113,6 +113,14 @@ void vertex() {
 	vec2 off = rel - fwd * clamp(dot(rel, fwd), -BODY_BACK, BODY_FRONT);   // from the nearest point of your body
 	float d_body = length(off);
 	float press = (1.0 - smoothstep(PRESS_NEAR, PRESS_FAR, d_body)) * level;
+	if (d < 24.0 && hv > 0.0) {
+		float breeze = sin(dot(o.xz, vec2(0.78, 0.34)) - TIME * 1.72);
+		float bend = (0.042 * breeze + 0.015 * sin(TIME * 3.1 + seed * 6.28)) * hv * hv;
+		// Tufts are rotated independently. Transform a common wind direction
+		// back into their local space so whole patches move together.
+		vec2 wind = vec2(dot(MODEL_MATRIX[0].xz,vec2(0.91,0.41)),dot(MODEL_MATRIX[2].xz,vec2(0.91,0.41)));
+		VERTEX.xz += wind * bend * (1.0 - press) * (1.0 - smoothstep(12.0,24.0,d));
+	}
 	vec2 away = o.xz - ant_pos.xz;
 	float len = length(away);
 	float touch = (1.0 - smoothstep(0.4, 1.8, len)) * level * (1.0 - press);
@@ -137,8 +145,8 @@ void vertex() {
 	vec3 tip_c = vec3(0.36, 0.55, 0.16);
 	if (style > 2.5) {
 		float warmth = fract(seed * 5.37 + blade_tone * 1.21);
-		root_c = vec3(0.034, 0.098, 0.032);
-		tip_c = mix(vec3(0.12, 0.39, 0.14), vec3(0.40, 0.49, 0.115), warmth * warmth);
+		root_c = vec3(0.032, 0.091, 0.043);
+		tip_c = mix(vec3(0.105, 0.335, 0.103), vec3(0.41, 0.465, 0.098), warmth * warmth);
 	} else if (style > 1.5) {
 		root_c = vec3(0.04, 0.13, 0.04);      // swamp: dark and damp
 		tip_c = vec3(0.24, 0.40, 0.11);
@@ -155,7 +163,8 @@ void fragment() {
 	vec3 col = blade_color;
 	if (style > 2.5) {
 		float rib = 1.0 - smoothstep(0.01, 0.105, abs(UV.x - 0.5));
-		col *= 0.90 + 0.18 * UV.x + 0.17 * rib;
+		col *= 0.81 + 0.26 * UV.x + 0.22 * rib;
+		col *= mix(vec3(0.86,0.99,0.89), vec3(1.14,1.04,0.83), smoothstep(0.26,1.0,UV.y));
 	}
 	col *= 0.9 + 0.2 * (1.0 - abs(UV.x - 0.5) * 1.2);              // slightly darker along the blade's edges
 	ALBEDO = col;

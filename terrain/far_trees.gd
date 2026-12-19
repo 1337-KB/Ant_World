@@ -20,6 +20,7 @@ const STANDS := {
 	"Autumn maple wood": [1.0, [["maple", 0.23], ["maple_scarlet", 0.22], ["maple_gold", 0.23], ["birch", 0.18], ["oak", 0.14]]],
 	"Spruce taiga": [1.0, [["spruce", 0.78], ["birch", 0.16], ["maple", 0.06]]],
 	"Ancient grove": [0.8, [["redwood", 0.42], ["spruce", 0.42], ["maple", 0.08], ["oak", 0.08]]],
+	"Autumn valley": [0.6, [["spruce", 0.6], ["larch", 0.22], ["maple_scarlet", 0.06], ["maple", 0.06], ["maple_gold", 0.06]]],
 	"Cypress swamp": [1.2, [["cypress", 0.82], ["willow", 0.18]]],
 	"Cypress bayou": [1.2, [["cypress", 0.85], ["willow", 0.15]]],
 	"Mangrove tangle": [1.2, [["mangrove", 0.82], ["willow", 0.18]]],

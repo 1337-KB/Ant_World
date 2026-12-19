@@ -118,7 +118,7 @@ const CREATURES := [
 
 # The bosses: one big, fierce creature each, with its own moves. Each is studied by beating it once.
 const BOSSES := [
-	{"id": "boss_broodmother", "title": "Broodmother Spider", "name": "Broodmother Spider", "where": "The forest. A giant wolf spider.",
+	{"id": "boss_broodmother", "title": "Broodmother Spider", "name": "Broodmother Spider", "where": "The forest. Look for a crown of pale spines and a crimson back.",
 		"notes": "Pounces from afar, throws curtains of web across the ground and spits web. At half health and a quarter she calls up a brood.",
 		"health": "560", "attack": "Pounce, web curtains, web spit", "drops": "Silk, 60",
 		"fight": "Leave the red ring before she lands, then strike while she is stunned. Jump the web curtains or go through the gap.", "study": 1},
@@ -1073,17 +1073,7 @@ func build_sketch(e: Dictionary) -> void:
 		"centipede":
 			build_centipede(body)
 		"worm":
-			var wk := WormModel.new()
-			var wh := Node3D.new()
-			wh.position = Vector3(0, 0.6, -0.2)
-			body.add_child(wh)
-			wk.build_head(wh)
-			for i in TunnelWorm.SEGMENTS:
-				var node := Node3D.new()
-				node.position = Vector3(0, 0.55, 0.7 + float(i) * TunnelWorm.SEG_SPACING)
-				body.add_child(node)
-				wk.build_segment(node, i, TunnelWorm.SEGMENTS)
-			BugParts.end()
+			borrow_body(TunnelWorm.new(), body)
 		"grasshopper", "pill_bug", "woolly_bear", "dung_beetle", "mantis", "pseudoscorpion", "boss_sand_scorpion", "boss_orchid_empress":
 			var maker: Crawler
 			match id:
@@ -1139,7 +1129,9 @@ func build_sketch(e: Dictionary) -> void:
 			wi.set_meta("flat", true)   # no outline pass: on a flat sheet it would cover the whole wing (ink_all)
 			body.add_child(wi)
 		"boss_broodmother":
-			body.add_child(SpiderModel.new())
+			var mother := SpiderModel.new()
+			mother.broodmother = true
+			body.add_child(mother)
 		"boss_ironback", "boss_keeper":
 			body.add_child(BeetleModel.new())
 		"boss_elder_centipede":

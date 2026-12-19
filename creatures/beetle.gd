@@ -482,6 +482,8 @@ func start_burrow() -> void:
 	sink = 0.0
 	burrow_cd = BURROW_CD * (0.6 if desperate() else 1.0)
 	Effects.dust(get_parent(), global_position, 1.4 * size, Color(0.36, 0.3, 0.24))
+	var lip := global_position + forward * (body_radius * size * 0.5) + up * 0.25
+	Effects.debris(get_parent(), lip, Color(0.46, 0.37, 0.28), 12, 0.55 * size, true)
 	# The hole it leaves: real, in the ground, where it went down.
 	if dig_at.is_valid():
 		dig_at.call(global_position - up * (0.4 * size) + forward * (body_radius * size * 0.5), body_radius * size * BURROW_HOLE)   # under its head, where it noses in
@@ -546,7 +548,7 @@ func burrow_think(delta: float, to_ant: Vector3, _dist: float) -> void:
 					ant.knock_up(9.0)
 				Effects.impact(get_parent(), burrow_aim + Vector3(0, 0.3, 0), 1.8 * size, Color(0.4, 0.33, 0.26))
 				model.impact(1.4)   # it heaves up out of the ground and lands heavy
-				Effects.debris(get_parent(), burrow_aim + Vector3(0, 0.4, 0), Color(0.36, 0.3, 0.24), 26, 1.6 * size * 0.5)
+				Effects.debris(get_parent(), burrow_aim + Vector3(0, 0.4, 0), Color(0.51, 0.43, 0.34), 26, 0.8 * size, true)
 				frustration = 0.0
 				state = State.EMERGED
 				timer = BURROW_OPEN * (0.7 if desperate() else 1.0)
@@ -656,6 +658,7 @@ func animate(delta: float) -> void:
 		turn = last_fwd.signed_angle_to(flat_fwd, Vector3.UP) / delta
 	last_fwd = flat_fwd
 	model.loose = not (state == State.CURL or state == State.ROLL)
+	model.threatening = state in [State.WINDUP, State.SLAM_WIND, State.ERUPT_WIND, State.THROW]
 	model.animate(delta, spd, clampf(accel, -30.0, 30.0), clampf(turn, -6.0, 6.0))
 	# Rears up while winding up, lowers its head to charge, and opens the shell to rest.
 	var head_pitch := 0.0
@@ -678,7 +681,7 @@ func animate(delta: float) -> void:
 			head_pitch = -0.8 * (1.0 - clampf(timer / THROW_WINDUP, 0.0, 1.0)) - 0.15   # the head rears back with the rock
 	# Curled into a ball: the shell swells round, the head and legs tuck away, and it spins.
 	var ball := state == State.CURL or state == State.ROLL
-	var ball_scale := Vector3(1.0, 1.45, 0.75) if ball else Vector3.ONE
+	var ball_scale := Vector3(1.0, 1.45, 0.75) if ball else model.shell_shape
 	shell.scale = shell.scale.lerp(ball_scale, minf(1.0, 9.0 * delta))
 	head.visible = not (state == State.ROLL or (state == State.CURL and timer < CURL_TIME * 0.4))
 	model.set_legs_visible(not ball)

@@ -142,6 +142,7 @@ render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
 uniform vec3 lit_color : source_color = vec3(1.0, 1.0, 1.0);
 uniform vec3 shade_color : source_color = vec3(0.6, 0.65, 0.75);
 uniform float coverage = 0.5;
+uniform vec2 light_offset = vec2(0.05, 0.04);
 uniform float opacity = 0.9;
 uniform vec2 wind = vec2(0.0);
 varying vec3 wpos;
@@ -179,7 +180,7 @@ void fragment() {
 	float n = fbm(p, 5);
 	float dens = smoothstep(1.0 - coverage - 0.05, 1.0 - coverage + 0.4, n);
 	// Cloud bellies are darker: compare with the noise a little toward the sun.
-	float shade = clamp((n - fbm(p + vec2(0.05, 0.04), 4)) * 5.0 + 0.4, 0.0, 1.0);
+	float shade = clamp((n - fbm(p - light_offset, 4)) * 5.0 + 0.4, 0.0, 1.0);
 	vec3 col = mix(lit_color, shade_color, shade);
 	float dist = length(wpos.xz - CAMERA_POSITION_WORLD.xz);
 	float edge = 1.0 - smoothstep(1800.0, 3200.0, dist);
@@ -221,6 +222,8 @@ var cloud_mat: ShaderMaterial
 var cloud_cover := 0.5
 var wind_offset := Vector2.ZERO
 var moon_dir := Vector3.UP     # set every frame by the main script
+var sun_dir := Vector3.UP
+var overcast := 0.0
 
 func _ready() -> void:
 	rng.seed = 5150
@@ -261,7 +264,7 @@ func build_sky_extras() -> void:
 	add_child(cloud_node)
 
 func update_sky_extras(delta: float, cam: Vector3, haze: Color, day: float, warm: float, biome: int, openness: float) -> void:
-	var night := 1.0 - smoothstep(0.05, 0.45, day)
+	var night := (1.0 - smoothstep(0.05, 0.45, day)) * (1.0 - overcast)
 	var outside := openness > 0.05
 	star_node.visible = outside and night > 0.01
 	star_node.global_position = cam
@@ -272,11 +275,16 @@ func update_sky_extras(delta: float, cam: Vector3, haze: Color, day: float, warm
 	wind_offset += CLOUD_DRIFT * delta
 	cloud_node.visible = outside
 	cloud_node.global_position = Vector3(cam.x, CLOUD_HEIGHT, cam.z)
-	var lit := Vector3(0.1, 0.12, 0.2).lerp(Vector3(1.0, 1.0, 1.0), day).lerp(Vector3(1.0, 0.62, 0.42), warm * 0.8)
-	var shade := Vector3(0.04, 0.05, 0.09).lerp(Vector3(0.55, 0.6, 0.7), day).lerp(Vector3(0.6, 0.4, 0.45), warm * 0.6)
+	var veil := Vector3(haze.r, haze.g, haze.b)
+	var lit := Vector3(0.15, 0.21, 0.33).lerp(Vector3(1.0, 0.98, 0.91), day)
+	var shade := Vector3(0.055, 0.085, 0.16).lerp(Vector3(0.49, 0.61, 0.72), day)
+	lit = lit.lerp(veil * 1.13, warm * 0.7).lerp(veil, overcast * 0.85)
+	shade = shade.lerp(Vector3(0.55, 0.39, 0.5), warm * 0.6).lerp(veil * 0.64, overcast)
+	var direction := moon_dir.lerp(sun_dir, day)
+	cloud_mat.set_shader_parameter("light_offset", Vector2(direction.x, direction.z) * 0.08)
 	cloud_mat.set_shader_parameter("lit_color", lit)
 	cloud_mat.set_shader_parameter("shade_color", shade)
-	cloud_mat.set_shader_parameter("coverage", cloud_cover)
+	cloud_mat.set_shader_parameter("coverage", lerpf(cloud_cover, 0.94, overcast))
 	cloud_mat.set_shader_parameter("opacity", lerpf(0.7, 0.92, day))
 	cloud_mat.set_shader_parameter("wind", wind_offset)
 

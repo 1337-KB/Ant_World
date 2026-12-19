@@ -46,6 +46,9 @@ func run() -> void:
 	RenderingServer.frame_post_draw.connect(func() -> void: post_draw_us = Time.get_ticks_usec())
 	node_added.connect(func(_n: Node) -> void: nodes_added += 1)
 	node_removed.connect(func(_n: Node) -> void: nodes_removed += 1)
+	if OS.get_environment("ANT_MOUND_PROFILE") == "1":
+		await mound_profile()
+		return
 	var settle := await settle_world()
 	if OS.get_environment("ANT_STREAM_SPRINT") == "1" and game.loading:
 		fail("World still loading at sprint start.")
@@ -71,6 +74,39 @@ func run() -> void:
 	print("[move-bench] ", JSON.stringify(result))
 	quit(0)
 
+
+func mound_profile() -> void:
+	var colony := game.terrain.mound_at_cell(Vector2i(-1, -1))
+	if colony.is_empty():
+		fail("Expected the starting forest mound.")
+		return
+	game.ant.global_position = colony["hall"]
+	game.ant.process_mode = Node.PROCESS_MODE_DISABLED
+	var settle := await settle_world()
+	if game.loading:
+		fail("Mound still loading.")
+		return
+	game.ant.invuln = 1000.0
+	# Fixed lens and angle for comparable measurements across player FOVs.
+	# Mirror the live camera's enclosure range after the cover check.
+	var camera := Camera3D.new()
+	game.add_child(camera)
+	camera.global_position = colony["hall"]
+	camera.look_at(colony["royal"])
+	camera.current = true
+	game.ant.camera.global_position = camera.global_position
+	var result := {"settle": settle}
+	for mode in ["hall", "hall_repeat"]:
+		for i in 15:
+			await process_frame
+			camera.far = game.ant.camera.far
+		var stats := await sample(6.0, false)
+		print("[mound] ", mode, " fps=", stats.fps, " gpu=", stats.gpu_avg, " physics=", stats.physics_avg,
+			" calls=", stats.draw_calls, " triangles_k=", stats.triangles_k, " termites=", colony.soldiers + colony.workers,
+			" far=", camera.far, " openness=", game.atmos.openness, " enclosed=", game.atmos.enclosed_mound)
+		result[mode] = stats
+	print("[move-bench] ", JSON.stringify(result))
+	quit()
 
 func on_physics_frame() -> void:
 	if physics_steps == 0:

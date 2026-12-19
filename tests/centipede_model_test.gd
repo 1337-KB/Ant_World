@@ -44,6 +44,15 @@ func fang_gap(kit: CentipedeModel) -> float:
 		tips.append(jaw.global_transform * tip)
 	return tips[0].x - tips[1].x
 
+func check_spine(animal: Centipede) -> void:
+	var end := Centipede.NECK
+	var half := Vector3.BACK * Centipede.SEG_SPACING * 0.5
+	for section in animal.segs:
+		var node: Node3D = section["node"]
+		check((node.transform * -half).distance_to(end) < 0.0001, "A body joint opened up.")
+		check(is_equal_approx(node.basis.determinant(), 1.0), "A section stretched or flipped.")
+		end = node.transform * half
+
 func run() -> void:
 	Registry.clear_all()
 	var scene := Node3D.new()
@@ -107,15 +116,45 @@ func run() -> void:
 			creature.dive = 1.0 if state in [Centipede.State.TUNNEL, Centipede.State.RUMBLE] else 0.0
 			for frame in 40:
 				creature.animate(1.0 / 60.0)
+				check_spine(creature)
 			check_joints(creature.kit)
 			check(creature.body_root.visible == (creature.dive < 0.95), "Remodelling broke burrow hiding or resurfacing.")
 			for segment: Dictionary in creature.segs:
 				check(segment["node"].transform.is_finite(), "A trail, coil or burrow pose is invalid.")
 		check(creature.segs[-1]["node"].position.x > 0.5, "The sculpted body no longer follows the curved trail.")
+		var args := OS.get_cmdline_user_args()
+		if creature == animal and not args.is_empty() and DisplayServer.get_name() != "headless":
+			elder.hide()
+			await preview(scene, args[0])
+			elder.show()
 		var before: Vector3 = creature.kit.legs[0]["foot"]
 		DeathAnim.pose_legs(creature, 1.0, 0.0, 2.0, 0.0)
 		check(creature.kit.legs[0]["foot"].distance_to(before) > 0.1, "The new rig does not fold its legs on death.")
 		check_joints(creature.kit)
+	for scale_factor in [1.0, 2.4]:
+		var runner := TestCentipede.new()
+		runner.is_boss = scale_factor > 1.0
+		scene.add_child(runner)
+		runner.resize(scale_factor)
+		runner.state = Centipede.State.CHASE
+		runner.moving = true
+		var peak := 0.0
+		var previous := Vector3.ZERO
+		for frame in 360:
+			var yaw := sin(frame / 38.0) * 1.15
+			runner.rotation.y = yaw
+			runner.forward = -runner.basis.z
+			runner.position += runner.forward * (0.078 * scale_factor)
+			runner.update_trail()
+			runner.animate(1.0 / 60.0)
+			check_spine(runner)
+			var tail: Vector3 = runner.segs[-1]["node"].global_position
+			if frame > 0:
+				peak = maxf(peak, previous.distance_to(tail) / scale_factor)
+			previous = tail
+		print("[centipede] scale=", scale_factor, " peak tail step=", peak)
+		check(peak < 0.2, "Tail jumped during a moving turn.")
+		runner.free()
 	scene.free()
 	Registry.clear_all()
 	if failures.is_empty():
@@ -124,3 +163,29 @@ func run() -> void:
 		for failure in failures:
 			printerr("[centipede-model-test] FAIL: ", failure)
 	quit(0 if failures.is_empty() else 1)
+
+func preview(scene: Node3D, path: String) -> void:
+	var floor_mesh := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(80,80)
+	floor_mesh.mesh = plane
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("797467")
+	floor_mesh.material_override = mat
+	scene.add_child(floor_mesh)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-54, 35, 0)
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 24
+	sun.light_energy = 1.6
+	scene.add_child(sun)
+	var camera := Camera3D.new()
+	scene.add_child(camera)
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.size = 6.8
+	camera.position = Vector3(10, 14, -6)
+	camera.look_at(Vector3(1.2, 0.4, 2.7))
+	root.msaa_3d = Viewport.MSAA_4X
+	for frame in 4:
+		await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png(path)

@@ -24,10 +24,11 @@ func specs() -> Array:
 		{"name": "abdomen", "pivot": Vector3.ZERO, "parent": "", "field": abdomen_field, "look": abdomen_look,
 			"box": AABB(Vector3(-0.88, 0.32, -0.82), Vector3(1.76, 0.61, 2.21)), "h": 0.019},
 		{"name": "pronotum", "pivot": Vector3.ZERO, "parent": "", "field": pronotum_field, "look": pronotum_look,
-			"box": AABB(Vector3(-1.2, 0.4, -2.2), Vector3(2.4, 1.3, 1.75)), "h": 0.011},
+			"box": AABB(Vector3(-1.2, 0.4, -2.47), Vector3(2.4, 1.46, 2.02)), "h": 0.011},
 		{"name": "head", "pivot": HEAD_PIVOT, "parent": "", "field": head_field, "look": head_look,
 			"box": AABB(Vector3(-0.56, 0.4, -2.08), Vector3(1.12, 0.58, 0.85)), "h": 0.0095, "extras": head_extras},
 	]
+	list.append({"name": "jaw", "pivot": Vector3(0.24, 0.62, -1.86), "parent": "head", "pair": true, "extras": jaw_part})
 	list.append({"name": "antenna", "pivot": Vector3(0.36, 0.66, -1.84), "parent": "head", "pair": true, "extras": antenna_part})
 	for part in ["front", "middle", "hind"]:
 		var i := ["front", "middle", "hind"].find(part)
@@ -121,7 +122,7 @@ const HORN_ROOT := Vector3(0.34, 1.02, -1.2)
 
 func horn_path(side: float) -> PackedVector3Array:
 	return PackedVector3Array([Vector3(side * 0.3, 1.02, -1.08), Vector3(side * 0.42, 1.26, -1.42),
-		Vector3(side * 0.38, 1.38, -1.8), Vector3(side * 0.16, 1.3, -2.18)])
+		Vector3(side * 0.49, 1.56, -1.88), Vector3(side * 0.23, 1.48, -2.38)])
 
 func pronotum_field(p: Vector3) -> float:
 	var q := p - Vector3(0, 0.86, -1.0)
@@ -139,10 +140,13 @@ func pronotum_field(p: Vector3) -> float:
 		var h := 1e6
 		for k in path.size() - 1:
 			var t := float(k) / float(path.size() - 1)
-			var r1 := lerpf(0.21, 0.012, pow(t, 0.7))
-			var r2 := lerpf(0.21, 0.012, pow(float(k + 1) / float(path.size() - 1), 0.7))
+			var r1 := lerpf(0.245, 0.028, pow(t, 0.7))
+			var r2 := lerpf(0.245, 0.028, pow(float(k + 1) / float(path.size() - 1), 0.7))
 			h = minf(h, Sculpt.round_cone(p, path[k], path[k + 1], r1, r2))
 		h -= 0.012 * absf(sin(atan2(p.y - 1.05, p.x - side * 0.33) * 5.0))
+		# Uneven chips in the outer ridges leave a worn edge.
+		var chip := Vector3(0.53 * side, 1.57, -1.89 + 0.08 * side)
+		h = maxf(h, 0.074 - p.distance_to(chip))
 		d = Sculpt.smin(d, h, 0.09)
 	if absf(d) < 0.08:
 		var uv := dome_uv(q, 0.2)
@@ -177,6 +181,26 @@ func head_look(p: Vector3, _n: Vector3) -> Array:
 	var c := COAL.lerp(SLATE, 0.25 * smoothstep(0.78, 0.9, p.y))
 	return [shade(c.darkened(0.3 * smoothstep(0.66, 0.5, p.y)), p, 0.12), CUTICLE]
 
+func jaw_part(part: Sculpt.Part) -> void:
+	const side := 1.0
+	var jaw := PackedVector3Array([Vector3(side * 0.24, 0.62, -1.86), Vector3(side * 0.33, 0.6, -2.05),
+		Vector3(side * 0.26, 0.58, -2.26), Vector3(side * 0.06, 0.58, -2.36)])
+	var path := Sculpt.spline(jaw, 0.02)
+	var lengths := along(path)
+	var total := lengths[lengths.size() - 1]
+	var radii := PackedFloat32Array()
+	var colors := PackedColorArray()
+	for i in path.size():
+		var t := lengths[i] / total
+		radii.append(lerpf(0.085, 0.012, pow(t, 0.8)))
+		colors.append(COAL.lerp(SLATE, smoothstep(0.6, 1.0, t) * 0.6))
+	Sculpt.tube(part, GLOSS, path, radii, colors, 10, occluder, REACH)
+	for k in 4:
+		var t := 0.3 + 0.15 * float(k)
+		var at := path[int(t * float(path.size() - 1))]
+		var inward := Vector3(-side, 0, -0.2).normalized()
+		Sculpt.spine(part, GLOSS, at, at + inward * (0.07 - 0.01 * float(k)), 0.022, COAL, SLATE, occluder, REACH, 6)
+
 func head_extras(part: Sculpt.Part) -> void:
 	for side: float in [1.0, -1.0]:
 		# The eyes, deep in their sockets under the brow: painted on the eye surface, which glows red in play.
@@ -184,24 +208,6 @@ func head_extras(part: Sculpt.Part) -> void:
 		var eye_field := func(p: Vector3) -> float: return Sculpt.ellipsoid(p - eye, Vector3(0.085, 0.075, 0.095))
 		Sculpt.sculpt(part, eye_field, AABB(eye - Vector3.ONE * 0.11, Vector3.ONE * 0.22), 0.008,
 			func(_p: Vector3, _n: Vector3) -> Array: return [EMBER, EYE], occluder, REACH)
-		# Sickle jaws, thick at the root, curving in, with a row of teeth along the inner edge.
-		var jaw := PackedVector3Array([Vector3(side * 0.24, 0.62, -1.86), Vector3(side * 0.33, 0.6, -2.05),
-			Vector3(side * 0.26, 0.58, -2.26), Vector3(side * 0.06, 0.58, -2.36)])
-		var path := Sculpt.spline(jaw, 0.02)
-		var lengths := along(path)
-		var total := lengths[lengths.size() - 1]
-		var radii := PackedFloat32Array()
-		var colors := PackedColorArray()
-		for i in path.size():
-			var t := lengths[i] / total
-			radii.append(lerpf(0.085, 0.012, pow(t, 0.8)))
-			colors.append(COAL.lerp(SLATE, smoothstep(0.6, 1.0, t) * 0.6))
-		Sculpt.tube(part, GLOSS, path, radii, colors, 10, occluder, REACH)
-		for k in 4:
-			var t := 0.3 + 0.15 * float(k)
-			var at := path[int(t * float(path.size() - 1))]
-			var inward := Vector3(-side, 0, -0.2).normalized()
-			Sculpt.spine(part, GLOSS, at, at + inward * (0.07 - 0.01 * float(k)), 0.022, COAL, SLATE, occluder, REACH, 6)
 		var palp := PackedVector3Array([Vector3(side * 0.14, 0.56, -1.86), Vector3(side * 0.24, 0.48, -1.98),
 			Vector3(side * 0.28, 0.46, -2.06)])
 		beaded(part, palp, 0.026, 4, COAL.lerp(SLATE, 0.3), DEEP, 0.45)

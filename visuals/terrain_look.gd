@@ -28,6 +28,8 @@ uniform float fade_start = 200.0;   // the detailed ground starts to thin out he
 uniform float fade_end = 262.0;     // ...and is gone here, where the distant land takes over
 uniform float bump_height = 0.16;   // how tall the surface detail is, in world units
 uniform float underground_soil = 0.0;
+uniform vec3 contact_origin = vec3(0.0,-10000.0,0.0);
+uniform vec3 contact_axis = vec3(0.0,0.0,-1.0);
 // Woodlands (woodlands.gd): a map of the whole world giving each patch of woodland its own floor colour and a
 // carpet of fallen leaves, needles, moss or petals. Off until the map is made.
 uniform sampler2D wl_tint : hint_default_black, filter_linear, repeat_disable;   // rgb: floor colour / 2, a: how much carpet
@@ -92,8 +94,8 @@ void surf(float view_distance, int id, vec3 base, vec3 wp, vec3 w, float g1, flo
 		float patch = smoothstep(0.3, 0.75, g1 * 0.55 + g4 * 0.45);
 		float fine = tri_grain(wp * 6.0, w);
 		float turf = smoothstep(0.22, 0.53, patch * 0.6 + g2 * 0.4);
-		vec3 soil = mix(vec3(0.155, 0.088, 0.043), vec3(0.15, 0.295, 0.095), turf);
-		vec3 moss = mix(vec3(0.085, 0.18, 0.062), vec3(0.26, 0.40, 0.105), mound * (0.35 + 0.65 * g2));
+		vec3 soil = mix(vec3(0.136, 0.063, 0.029), vec3(0.098, 0.191, 0.063), turf);
+		vec3 moss = mix(vec3(0.048, 0.114, 0.049), vec3(0.224, 0.334, 0.078), mound * (0.35 + 0.65 * g2));
 		float leaf_m = smoothstep(0.54, 0.64, g2 * 0.6 + g3 * 0.4) * 0.6;   // leaf litter in patches, not everywhere
 		vec3 leaf_c = mix(vec3(0.34, 0.20, 0.09), vec3(0.46, 0.33, 0.19), g3);
 		float twig_m = (1.0 - smoothstep(0.0, 0.035, c1)) * step(0.72, g2) * step(0.5, g3);   // rare, thin
@@ -171,12 +173,45 @@ void surf(float view_distance, int id, vec3 base, vec3 wp, vec3 w, float g1, flo
 		rough = 0.95;
 		strength = 0.7;
 	} else if (id == 2) {
-		// Stone: cracked strata, dark and recessed in the cracks.
-		float crack = 1.0 - smoothstep(0.02, 0.16, c1);
-		k = 0.8 + 0.4 * g2 - 0.5 * crack;
-		h = g2 * 0.5 - crack * 1.4;
-		ao = 1.0 - crack * 0.6;
-		rough = 0.85;
+		// Stone, the bare rock of the highlands: weathered grey rock in slabs, its colour wandering between
+		// blue-grey and warm brown-grey from one outcrop to the next. On steep faces it is layered in beds (strata)
+		// that run level round the hill; on the tops the joints split it into blocks. Rust stains run down from the
+		// cracks, pale weathering rinds dull the exposed tops, and lichen (grey-green rosettes, the odd orange one)
+		// and moss in the shaded cracks grow on whatever faces the sky.
+		float up = smoothstep(0.55, 0.9, w.y);                        // how much this faces the sky
+		float tone_patch = tri_grain(wp * 0.045 + vec3(3.0, 0.0, 11.0), w);
+		vec3 cool_rock = vec3(0.86, 0.92, 1.0);
+		vec3 warm_rock = vec3(1.06, 0.98, 0.88);
+		base *= mix(cool_rock, warm_rock, smoothstep(0.3, 0.7, tone_patch));
+		// Bedding planes on the steep faces: level bands of slightly different rock, wobbling a little.
+		float bed_y = wp.y * 2.2 + (tri_grain(wp * 0.15, w) - 0.5) * 3.0;
+		float bed = 0.5 + 0.5 * sin(bed_y);
+		float bed_line = 1.0 - smoothstep(0.0, 0.12, abs(fract(bed_y / 6.2832) - 0.5) - 0.38);
+		float steep = 1.0 - up;
+		// Joints: the cell edges, big blocks with smaller fractures inside them.
+		float joint = 1.0 - smoothstep(0.02, 0.13, c1);
+		float fracture = (1.0 - smoothstep(0.02, 0.07, c2)) * 0.6;
+		float crack = max(joint, fracture * (0.4 + 0.6 * g1));
+		crack = max(crack, bed_line * steep * 0.8);
+		// Rust running down from the cracks on the faces, and in patches.
+		float rust = smoothstep(0.62, 0.9, tri_grain(vec3(wp.x * 0.6, wp.y * 0.12, wp.z * 0.6), w)) * (0.35 + 0.65 * steep);
+		base = mix(base, base * vec3(1.25, 0.88, 0.62), rust * 0.45);
+		// The pale weathered rind on exposed tops, rougher and lighter.
+		float rind = smoothstep(0.45, 0.8, g1) * up;
+		base = mix(base, base * vec3(1.12, 1.1, 1.06), rind * 0.5);
+		// Lichen rosettes and moss.
+		float lichen_n = tri_cells(wp * 3.4 + vec3(1.0, 2.0, 3.0), w);
+		float lichen = smoothstep(0.55, 0.75, lichen_n) * smoothstep(0.35, 0.65, g1) * up * (1.0 - crack);
+		float orange = step(0.82, tri_grain(wp * 0.7 + vec3(9.0, 0.0, 4.0), w));
+		vec3 lichen_c = mix(vec3(0.62, 0.66, 0.46), vec3(0.85, 0.5, 0.16), orange);
+		base = mix(base, lichen_c * (0.8 + 0.3 * g3), lichen * 0.75);
+		float moss = crack * smoothstep(0.5, 0.75, g2) * up;
+		base = mix(base, vec3(0.2, 0.27, 0.1), moss * 0.6);
+		k = 0.72 + 0.22 * g2 + 0.1 * bed * steep - 0.45 * crack + 0.06 * g3;
+		h = g2 * 0.45 + bed * steep * 0.3 + rind * 0.1 - crack * 1.3 + lichen * 0.08;
+		ao = 1.0 - crack * 0.65;
+		rough = mix(0.82, 0.95, rind);
+		spec = 0.32;
 		strength = 1.4;
 	} else if (id == 7) {
 		// Gravel: crushed stone, a mix of round pebbles and short rod-shaped chips, with pale dust between them.
@@ -192,10 +227,13 @@ void surf(float view_distance, int id, vec3 base, vec3 wp, vec3 w, float g1, flo
 		float tone = tri_grain(wp * 3.0, w);
 		float lum = dot(base, vec3(0.3, 0.59, 0.11));
 		base = mix(base, vec3(lum) * vec3(0.98, 1.0, 1.02), 0.4);   // greyer, like the photo
-		vec3 dust = base * vec3(1.15, 1.1, 0.95) * 0.85;           // pale sandy dust in the gaps
-		vec3 stone_c = base * (0.7 + 0.6 * tone);
-		base = mix(dust * 0.8, stone_c, stones);
-		k = 0.78 + 0.3 * stones * (0.5 + 0.6 * g3);
+		vec3 dust = base * vec3(1.02, 0.95, 0.82) * 0.72;          // brown grit in the gaps (paler read as snow from afar)
+		vec3 stone_c = base * (0.55 + 0.75 * tone) * mix(vec3(0.92, 0.96, 1.04), vec3(1.06, 0.98, 0.9), step(0.5, tone));
+		base = mix(dust * 0.75, stone_c, stones);
+		// Scree in patches: some stretches are packed with stones, others mostly grit with a few lying on it.
+		float scree = smoothstep(0.3, 0.7, g1);
+		base = mix(base * 0.9, base, scree);
+		k = 0.66 + 0.3 * stones * (0.5 + 0.6 * g3);
 		h = stones * 1.1 + g3 * 0.15;
 		ao = 0.55 + 0.45 * stones;                                  // dark in the gaps between stones
 		rough = 0.88;
@@ -267,13 +305,20 @@ void surf(float view_distance, int id, vec3 base, vec3 wp, vec3 w, float g1, flo
 		float wind_n = tri_grain(vec3(wp.x * 0.07 + wp.z * 0.02, wp.y * 0.1, wp.z * 0.34 - wp.x * 0.1), w);
 		float ridge_zone = smoothstep(0.5, 0.75, tri_grain(wp * 0.02 + vec3(7.0, 0.0, 3.0), w));   // ridges only in some places, not everywhere
 		float ridge = smoothstep(0.7, 0.97, 1.0 - abs(wind_n * 2.0 - 1.0)) * ridge_zone;   // broad, soft ridges across the wind
-		float fine = tri_grain(wp * 7.0, w);
-		float glint = step(0.955, tri_grain(wp * 15.0, w));
+		// The fine grain and the sparkles are smaller than a pixel a few steps away: fade them out by the size of the
+		// pixel on the ground, or they turn into a coarse, blocky speckle (the snow's "grainy patches").
+		float footprint = max(length(dFdx(wp)), length(dFdy(wp)));
+		float fine_detail = 1.0 - smoothstep(0.03, 0.1, footprint);
+		float glint_detail = 1.0 - smoothstep(0.012, 0.035, footprint);
+		float fine = mix(0.5, tri_grain(wp * 7.0, w), fine_detail);
+		float glint = step(0.955, tri_grain(wp * 15.0, w)) * glint_detail;
 		float lit = smoothstep(0.25, 0.75, drift * 0.35 + mid * 0.4 + g1 * 0.2 + ridge * 0.25);
 		vec3 cool = mix(vec3(0.84, 0.9, 1.0), vec3(1.0, 0.99, 0.96), lit);   // shaded hollows are blue, crests are warm white
 		base *= cool;
 		k = 0.78 + 0.13 * lit + 0.04 * g2 + 0.03 * fine - 0.02 * ridge + 0.18 * glint;   // hollows are visibly darker than crests     // a little under pure white, so it never glows
-		h = drift * 1.6 + mid * 1.4 + ridge * 0.12 + fine * 0.04;
+		// The drifts are shaded by colour (lit) more than by bumps: bump-mapped at full strength, the 8-bit noise
+		// they come from shows its steps as a blocky, cross-hatched grain all over the snow.
+		h = drift * 0.35 + mid * 0.3 + ridge * 0.12 + fine * 0.04;
 		spec = mix(0.22, 1.0, glint);
 		rough = mix(0.65, 0.1, glint);
 		strength = 0.85;
@@ -525,6 +570,14 @@ void fragment() {
 		albedo = mix(albedo, tint, amt * 0.92);
 		rough = mix(rough, 0.9, amt);
 	}
+	// Soft contact under the thorax even in canopy shade or on Low.
+	// Measure in 3D so the mark follows walls and falls away during jumps.
+	vec3 rel = wpos - contact_origin;
+	if (dot(rel,rel) < 1.44) {
+		vec3 closest = rel - contact_axis * clamp(dot(rel,contact_axis), -0.42, 0.36);
+		float contact = 1.0 - smoothstep(0.0,0.27,dot(closest,closest));
+		albedo *= 1.0 - 0.48 * contact * contact;
+	}
 	ALBEDO = albedo;
 	ROUGHNESS = rough;
 	SPECULAR = spec;
@@ -539,7 +592,9 @@ void fragment() {
 	vec3 r2 = cross(n, sx);
 	float det = dot(sx, r1);
 	float hs = h * bump_height * strength;
-	vec3 grad = sign(det) * (dFdx(hs) * r1 + dFdy(hs) * r2);
+	// (Fine derivatives: the default ones may be taken once per 2x2 block of pixels, which turned fine detail into a
+	// blocky, grainy pattern, worst on the smooth white snow.)
+	vec3 grad = sign(det) * (dFdxFine(hs) * r1 + dFdyFine(hs) * r2);
 	NORMAL = normalize(abs(det) * n - grad);
 }
 """

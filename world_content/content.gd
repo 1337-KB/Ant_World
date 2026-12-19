@@ -95,6 +95,8 @@ func spawn_cave_contents(col: Vector2i) -> void:
 		if not hit["ok"]:
 			continue
 		var pos: Vector3 = hit["pos"]
+		if not roofed(pos):
+			continue   # open to the sky (a cave mouth, a ravine): crystals and glow mushrooms are for the dark only
 		var nrm := cave_surface_normal(pos)
 		var surf_basis := basis_from_up(nrm)
 		var depth_t := clampf(float(top - spot) / 60.0, 0.0, 1.0)
@@ -111,6 +113,20 @@ func spawn_cave_contents(col: Vector2i) -> void:
 		elif roll < 0.85:
 			add_glow_shrooms(pos, nrm, surf_basis, rng)
 			placed += 1
+
+# Rock or earth overhead (within ROOF_REACH, straight up from just off the surface): somewhere underground, not out
+# under the sky where a cave opens up.
+const ROOF_REACH := 40
+func roofed(pos: Vector3) -> bool:
+	if pos.y > terrain.ground_height(pos.x, pos.z) - 3.0:
+		return false
+	var x := floori(pos.x)
+	var z := floori(pos.z)
+	var y0 := floori(pos.y) + 2
+	for dy in ROOF_REACH:
+		if world.get_density(x, y0 + dy, z) > 0.0:
+			return true
+	return false
 
 # Walks from open air in a direction until it meets solid ground, then pins down the exact surface.
 func cave_surface_hit(origin: Vector3, dir: Vector3) -> Dictionary:
@@ -1798,10 +1814,8 @@ func build_grass(job: Dictionary) -> void:
 	MeadowGrass.build(job["meadow"], m)
 	var buckets: Dictionary = job["grass"]
 	if grass_mat_shared == null:
-		var shader := Shader.new()
-		shader.code = Main.GRASS_SHADER
 		grass_mat_shared = ShaderMaterial.new()
-		grass_mat_shared.shader = shader
+		grass_mat_shared.shader = preload("res://visuals/grass_blades.gdshader")
 		grass_mat_shared.set_shader_parameter("fade_start", Main.GRASS_FADE_START)
 		grass_mat_shared.set_shader_parameter("fade_end", Main.GRASS_FADE_END)
 		blade_mesh_shared = make_blade_mesh()

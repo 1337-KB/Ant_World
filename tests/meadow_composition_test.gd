@@ -32,7 +32,7 @@ class MeadowContent extends Content:
 	var keep_all := false
 	func meadow_flora_keep(x: float, z: float) -> bool:
 		return true if keep_all else super.meadow_flora_keep(x, z)
-	func inland(_x: float, _z: float) -> bool:
+	func inland(_x: float, _z: float, _wet_ok := false) -> bool:
 		return true
 	func near_obstacle(_x: float, _z: float, _margin: float = 1.5) -> bool:
 		return false

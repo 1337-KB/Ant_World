@@ -31,6 +31,7 @@ var openness_target := 1.0
 var rain_open := 1.0           # 1 = nothing over you that keeps rain off (ground, a roof, a log), 0 = under cover
 var rain_open_target := 1.0
 var cover_timer := 0.0
+var enclosed_mound := false
 var headlamp: OmniLight3D
 
 func setup_headlamp() -> void:
@@ -67,6 +68,7 @@ func update_cover(delta: float) -> void:
 			if m.world.raycast(o, d, 45.0, 1.0) == null:
 				open += 1
 		openness_target = float(open) / float(dirs.size())
+		enclosed_mound = open == 0 and in_closed_chamber(o)
 		# For the rain, a roof counts too. Checked from the ant (not the camera, which sits behind and above),
 		# straight up and nearly straight up.
 		var a := m.ant.global_position + Vector3.UP * 0.5
@@ -77,6 +79,20 @@ func update_cover(delta: float) -> void:
 		rain_open_target = 1.0 - float(roofed) / 5.0
 	openness = move_toward(openness, openness_target, delta * 2.0)
 	rain_open = move_toward(rain_open, rain_open_target, delta * 3.0)
+
+# A roof alone is insufficient: looking out of a doorway must retain
+# the outdoor view. Recheck the surrounding earth on the cover timer.
+func in_closed_chamber(origin: Vector3) -> bool:
+	if m.mound_raid == null or m.mound_raid.col.is_empty():
+		return false
+	var colony := m.mound_raid.col
+	if origin.distance_to(colony["entrance_out"]) < 16.0 or not MoundNav.inside(colony, origin):
+		return false
+	for i in 8:
+		var angle := TAU * i / 8.0
+		if m.world.raycast(origin, Vector3(cos(angle), 0.0, sin(angle)), 24.0, 1.0) == null:
+			return false
+	return true
 
 
 # Moves the sun, recolors the sky, and sends fireflies out at dusk.
@@ -99,7 +115,7 @@ var high_view := 0.0       # 0 on the ground, 1 well above it: the haze is pushe
 
 func update_mist(delta: float, h: float, phase: float) -> void:
 	var low_sun := 1.0 - smoothstep(0.0, 0.4, absf(h))
-	var morning := 1.0 if cos(phase) > 0.0 else 0.3
+	var morning := lerpf(0.3, 1.0, smoothstep(-0.5, 0.5, cos(phase)))
 	var target := low_sun * morning * float(MIST_BY_BIOME[clampi(current_biome, 0, 6)]) * openness
 	target = maxf(target, Woodlands.light_here.a * 0.6 * openness)   # some woods are misty all day (woodlands.gd)
 	target = maxf(target, thick_mist * openness)   # a swamp mist (weather.gd) hangs all day
@@ -112,16 +128,20 @@ func update_mist(delta: float, h: float, phase: float) -> void:
 	var full_at: float = m.content.FOG_FULL_AT * (1.0 + 0.5 * high_view)
 	if "fog_depth_end" in env:
 		env.set("fog_depth_end", lerpf(full_at, full_at * lerpf(0.4, 0.15, thick_mist), mist_now))
-		env.set("fog_depth_begin", m.content.FOG_CLEAR_UNTIL)   # (the swamp pulls this in, apply_gloom)
-		env.set("fog_depth_curve", 1.0)
+		# Keep the combat space clear, then separate successive rows of trees.
+		# The far limit still follows terrain streaming and altitude.
+		var air := openness * (1.0 - 0.7 * high_view)
+		env.set("fog_depth_begin", lerpf(m.content.FOG_CLEAR_UNTIL, 11.0, air))
+		env.set("fog_depth_curve", lerpf(1.0, 0.62 + 0.13 * mist_now, air))
 	var daylight := smoothstep(-0.12, 0.2, h)
-	env.fog_light_color = env.fog_light_color.lerp(Color(0.85, 0.85, 0.82) * lerpf(0.12, 1.0, daylight), mist_now * 0.5)
+	var pearl := Color("b6d4db").lerp(Color("edc4a1"), 1.0 - morning)
+	env.fog_light_color = env.fog_light_color.lerp(pearl * lerpf(0.12, 1.0, daylight), mist_now * 0.5)
 	if not volumetric_ok() and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", false)
 	elif VOLUMETRIC_MIST and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", mist_now > 0.05)
 		env.set("volumetric_fog_density", 0.012 * mist_now * (1.0 + 2.5 * thick_mist))
-		env.set("volumetric_fog_albedo", Color(0.9, 0.88, 0.8))
+		env.set("volumetric_fog_albedo", pearl)
 		env.set("volumetric_fog_length", 90.0)
 		env.set("volumetric_fog_anisotropy", 0.6)
 
@@ -135,18 +155,23 @@ func update_daynight(delta: float) -> void:
 	var day := smoothstep(-0.12, 0.2, h)                 # 0 = full night, 1 = full day
 	var warm := (1.0 - smoothstep(0.0, 0.4, absf(h))) * 0.9   # orange glow near sunrise and sunset
 
-	var top := Color(0.02, 0.03, 0.09).lerp(Color(0.30, 0.50, 0.85), day).lerp(Color(0.25, 0.3, 0.55), warm * 0.5)
-	var horizon := Color(0.06, 0.08, 0.16).lerp(Color(0.65, 0.78, 0.92), day).lerp(Color(0.95, 0.5, 0.25), warm)
+	# The two horizons share a blue hour, but morning opens into cool mist
+	# while the setting sun lights the lower sky copper and rose.
+	var dusk := smoothstep(-0.5, 0.5, -cos(phase))
+	var twilight := warm * smoothstep(-0.32, 0.06, h)
+	var top := Color("0c1731").lerp(Color("438ac1"), day)
+	top = top.lerp(Color("647da8").lerp(Color("584e88"), dusk), warm * 0.76)
+	var horizon := Color("22395c").lerp(Color("c2deda"), day)
+	horizon = horizon.lerp(Color("ffcf9c").lerp(Color("ff8659"), dusk), twilight)
 	sky_mat.sky_top_color = top
 	sky_mat.sky_horizon_color = horizon
 	sky_mat.ground_horizon_color = horizon
 	sky_mat.ground_bottom_color = Color(0.02, 0.03, 0.03).lerp(Color(0.3, 0.35, 0.3), day)
 	biome_tint = biome_tint.lerp(biome_tint_target, minf(1.0, delta * 0.8))
-	env.fog_light_color = horizon * biome_tint
-	m.sky_life.moon_dir = moon.global_transform.basis.z
-	m.sky_life.update(delta, m.ant.camera.global_position, horizon * biome_tint, day, warm, current_biome, openness)
+	env.fog_light_color = horizon.lerp(Color("8cb9bd"), day * (1.0 - warm) * 0.42) * biome_tint
 	env.ambient_light_energy = lerpf(0.16, 0.42, day)
-	env.ambient_light_color = Color(0.48, 0.52, 0.62).lerp(Color(0.74, 0.79, 0.84), day)
+	var shade := Color("a1c3d9").lerp(Color("d1a2bd"), dusk)
+	env.ambient_light_color = Color("7995c6").lerp(Color("adcbd6"), day).lerp(shade, twilight * 0.82)
 	# Over snow the shade is blue, as the white ground bounces the sky's light back. It eases in and out as you cross the biome edge.
 	snow_blue = move_toward(snow_blue, 1.0 if current_biome == 3 else 0.0, delta * 0.4)
 	env.ambient_light_color = env.ambient_light_color.lerp(Color(0.55, 0.7, 1.0), 0.5 * snow_blue * day)
@@ -158,22 +183,29 @@ func update_daynight(delta: float) -> void:
 
 	# The sun rises in the east (+X), passes a little to the south of overhead and sets in the west (-X), so shadows
 	# swing from the west in the morning to the east in the evening. The moon is always opposite the sun.
-	var sun_pos := Vector3(cos(phase), sin(phase), 0.3 * sin(phase)).normalized()
+	var sun_pos := Vector3(cos(phase), h, 0.48 * h).normalized()
 	sun.basis = Basis.looking_at(-sun_pos, Vector3.UP)
 	sun.light_energy = 1.5 * smoothstep(-0.04, 0.15, h)   # the sun is already strong a little after sunrise
 	update_mist(delta, h, phase)
-	sun.light_color = Color(1.0, 0.95, 0.85).lerp(Color(1.0, 0.6, 0.3), warm) * biome_tint
-	sun.shadow_enabled = h > 0.02
+	sun.light_color = Color("ffedcb").lerp(Color("ffb966").lerp(Color("ff8551"), dusk), warm) * biome_tint
+	sun.shadow_enabled = h > 0.02 and openness > 0.0
 	# The moon is opposite the sun, but rides lower, across the southern sky (about 50 degrees up at midnight), so
 	# its light comes in at a slant and things cast shadows you can see, not just a dot under themselves.
 	var moon_pos := Vector3(-cos(phase), -sin(phase) * 0.7, 0.6).normalized()
 	moon.basis = Basis.looking_at(-moon_pos, Vector3.UP)
 	moon.light_energy = MOON_ENERGY * smoothstep(0.0, 0.3, -h)
-	moon.shadow_enabled = h < -0.05   # moonlight casts shadows too, so the night has shape
+	moon.shadow_enabled = h < -0.05 and openness > 0.0
 	if wet > 0.001:
 		apply_wet(day)
 	apply_weather(day)
 	apply_gloom(delta, day)
+	# Sky props use the final weather palette and this frame's celestial directions.
+	m.sky_life.moon_dir = moon_pos
+	m.sky_life.sun_dir = sun_pos
+	m.sky_life.overcast = maxf(maxf(wet, storm), maxf(dust, snow_fall))
+	m.sky_life.update(delta, m.ant.camera.global_position, env.fog_light_color, day, twilight, current_biome, openness)
+	env.adjustment_saturation = lerpf(0.87, 1.01, day) - 0.09 * wet + 0.045 * twilight
+	env.adjustment_contrast = lerpf(1.015, 1.065, day * openness) - 0.025 * wet
 	env.glow_intensity = lerpf(1.0, 0.6, day)                 # emissive things (glow mushrooms, fireflies) bloom more at night
 	env.glow_hdr_threshold = lerpf(0.7, 1.5, day)
 
@@ -185,6 +217,12 @@ func update_daynight(delta: float) -> void:
 	moon.light_energy *= openness
 	headlamp.light_energy = HEADLAMP_ENERGY * (1.0 - openness)
 	headlamp.visible = openness < 0.97
+	if m.ant.self_light != null:
+		var edge := Color("90c8ff").lerp(Color("d2e7ff"), day)
+		edge = edge.lerp(Color("ffb965"), twilight * (1.0 - wet))
+		m.ant.self_light.light_color = Color("ffd19b").lerp(edge, openness)
+		m.ant.self_light.light_energy = lerpf(0.15, 0.39, 1.0 - day) + 0.13 * twilight + 0.06 * wet
+		m.ant.self_light.light_energy = lerpf(0.14, m.ant.self_light.light_energy, openness)
 
 	# Fireflies come out as the light fades, and go to sleep at dawn.
 	var night := day < 0.45
@@ -258,7 +296,7 @@ func apply_gloom(delta: float, day: float) -> void:
 	if "fog_depth_end" in env:
 		env.set("fog_depth_begin", lerpf(float(env.get("fog_depth_begin")), 4.0, gloom))
 		env.set("fog_depth_end", lerpf(float(env.get("fog_depth_end")), SWAMP_FOG_END, gloom))
-		env.set("fog_depth_curve", lerpf(1.0, 0.6, gloom))   # thickens quickly near you, so the trees fade out in layers
+		env.set("fog_depth_curve", lerpf(float(env.get("fog_depth_curve")), 0.6, gloom))
 	if volumetric_ok() and "volumetric_fog_enabled" in env:
 		env.set("volumetric_fog_enabled", true)
 		env.set("volumetric_fog_density", maxf(float(env.get("volumetric_fog_density")), SWAMP_MIST * gloom))
@@ -304,10 +342,10 @@ func apply_weather(day: float) -> void:
 		sun.light_color = sun.light_color.lerp(Color(1.0, 0.75, 0.5), dust * 0.6)
 		env.ambient_light_color = env.ambient_light_color.lerp(Color(0.9, 0.75, 0.55), dust * 0.5)
 		if "fog_depth_end" in env:
-			env.set("fog_depth_begin", lerpf(m.content.FOG_CLEAR_UNTIL, 2.0, dust * openness))
+			env.set("fog_depth_begin", lerpf(float(env.get("fog_depth_begin")), 2.0, dust * openness))
 			env.set("fog_depth_end", float(env.get("fog_depth_end")) * lerpf(1.0, 0.09, dust * openness))
 	elif "fog_depth_begin" in env:
-		env.set("fog_depth_begin", m.content.FOG_CLEAR_UNTIL * lerpf(1.0, 0.3, snow_fall * openness))
+		env.set("fog_depth_begin", float(env.get("fog_depth_begin")) * lerpf(1.0, 0.3, snow_fall * openness))
 	if snow_fall > 0.001:
 		var white := Color(0.85, 0.88, 0.92) * lerpf(0.2, 1.0, day)
 		sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(white * 0.8, snow_fall * 0.7)
@@ -348,6 +386,8 @@ func limit_view() -> void:
 	if normal_far <= 0.0:
 		normal_far = cam.far
 	var far := normal_far
+	if enclosed_mound and openness == 0.0:
+		far = minf(far, 48.0)
 	var thick := maxf(dust, blizzard) * openness
 	if thick > 0.5 and "fog_depth_end" in env:
 		var see := float(env.get("fog_depth_end")) * 1.1 + 10.0
@@ -360,6 +400,9 @@ func limit_view() -> void:
 
 func setup_environment() -> void:
 	sky_mat = ProceduralSkyMaterial.new()
+	sky_mat.sky_curve = 0.28
+	sky_mat.sun_angle_max = 14.0
+	sky_mat.sun_curve = 0.09
 	sky_mat.sky_top_color = Color(0.30, 0.50, 0.85)
 	sky_mat.sky_horizon_color = Color(0.65, 0.78, 0.92)
 	sky_mat.ground_horizon_color = Color(0.65, 0.78, 0.92)

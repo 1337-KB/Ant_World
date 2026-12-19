@@ -103,6 +103,12 @@ func build_spots() -> void:
 		spots.insert(0, {"name": "Nearest highlands relic (stone circle)", "xz": Vector2(circle.x + circle.z + 6.0, circle.y)})
 	else:
 		print("[relic] no highlands stone circle found near the start")
+	var valley := nearest_autumn_valley()
+	if valley != Vector2.INF:
+		# Out in one of its meadows, with the woods round it: first in the list, so the first press goes there.
+		spots.insert(0, {"name": "Nearest Autumn valley (meadow)", "xz": valley})
+	else:
+		print("[woods] no Autumn valley found")
 	for kind in [["hollow_log", "hollow log (forest)"], ["antler", "shed antler (tundra)"]]:
 		var site := RareFinds.find_nearest(m.content, kind[0], Main.STORAGE_XZ)
 		if not site.is_empty():
@@ -298,6 +304,38 @@ func force_boss() -> void:
 
 # The nearest relic shrine of a biome to the start, searched region by region in widening rings, as
 # Vector3(x, z, radius), or Vector3.INF if there is none within reach.
+# The nearest open meadow inside an "Autumn valley" wood (woodlands.gd valley_tree), with the wood's edge close by:
+# ring by ring outward from the start, coarse, then the meadow spot nearest a wood edge within that patch.
+func nearest_autumn_valley() -> Vector2:
+	var t := m.terrain
+	var valley := Woodlands.TYPES[Main.FOREST].map(func(e: Array) -> String: return e[0]).find("Autumn valley")
+	if valley < 0:
+		return Vector2.INF
+	var start := Main.STORAGE_XZ
+	for ring in range(1, 140):
+		var r := float(ring) * 90.0
+		var n := maxi(8, int(TAU * r / 90.0))
+		for k in n:
+			var a := TAU * float(k) / float(n)
+			var p := start + Vector2(cos(a), sin(a)) * r
+			if absf(p.x) > Main.HALF - 300 or absf(p.y) > Main.HALF - 300:
+				continue
+			if t.biome_at(p.x, p.y) != Main.FOREST or Woodlands.index_at(t, p.x, p.y, Main.FOREST) != valley:
+				continue
+			# In this valley wood: look round for a meadow spot that has woods within 50 units.
+			for tries in 200:
+				var q := p + Vector2(fmod(float(tries) * 37.0, 400.0) - 200.0, fmod(float(tries) * 53.0, 400.0) - 200.0)
+				if t.char_a.get_noise_2d(q.x * 4.0 + 300.0, q.y * 4.0 - 900.0) < Woodlands.VALLEY_MEADOW + 0.15:
+					continue
+				if Woodlands.index_at(t, q.x, q.y, Main.FOREST) != valley or t.biome_at(q.x, q.y) != Main.FOREST:
+					continue
+				for d in [Vector2(50, 0), Vector2(-50, 0), Vector2(0, 50), Vector2(0, -50)]:
+					var e: Vector2 = q + d
+					if t.char_a.get_noise_2d(e.x * 4.0 + 300.0, e.y * 4.0 - 900.0) < Woodlands.VALLEY_MEADOW:
+						print("[woods] Autumn valley meadow at (%.0f, %.0f), %.0f from the start" % [q.x, q.y, q.distance_to(start)])
+						return q
+	return Vector2.INF
+
 func nearest_shrine(biome: int) -> Vector3:
 	var here := m.stream.region_key(Main.STORAGE_XZ.x, Main.STORAGE_XZ.y)
 	for r in 120:

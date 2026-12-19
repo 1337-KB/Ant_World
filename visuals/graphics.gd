@@ -185,8 +185,7 @@ func apply() -> void:
 	env.glow_hdr_scale = 2.0
 	env.glow_hdr_luminance_cap = 4.0   # a very bright pixel can no longer swamp the glow blur
 	env.tonemap_white = 6.0
-	env.adjustment_saturation = 0.92 if q == 0 else 0.95
-	env.adjustment_contrast = 1.05 if q == 0 else 1.08
+	# Atmosphere keeps the same colour grade across all three quality levels.
 
 	# Depth of field: the far distance goes soft. Nothing near you is blurred, so the ant stays crisp.
 	attributes.dof_blur_far_enabled = q >= 2
@@ -249,22 +248,39 @@ func make_motes() -> void:
 
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.07, 0.07)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_color = Color(1.0, 0.96, 0.8, 0.75)
-	mat.no_depth_test = false
+	var mat := ShaderMaterial.new()
+	mat.shader = Shader.new()
+	mat.shader.code = """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+uniform float light = 0.0;
+void vertex() {
+	float size = length(MODEL_MATRIX[0].xyz);
+	MODELVIEW_MATRIX = mat4(vec4(size,0.,0.,0.),vec4(0.,size,0.,0.),vec4(0.,0.,size,0.),VIEW_MATRIX * MODEL_MATRIX[3]);
+}
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float r = dot(p,p);
+	float core = 1.0 - smoothstep(0.0,0.24,r);
+	ALBEDO = vec3(1.0,0.73,0.31) * (1.0 + core);
+	ALPHA = COLOR.a * light * smoothstep(0.8,3.0,-VERTEX.z) * (1.0 - smoothstep(0.0,1.0,r)) * (0.36 + 0.64 * core);
+}
+"""
 	quad.material = mat
 	motes.draw_pass_1 = quad
 	m.ant.camera.add_child(motes)
 
 # Each frame: motes only drift by day and out in the open, never underground or at night.
 func update(_delta: float) -> void:
+	var visible := m.ant.is_visible_in_tree() and m.ant.riding == null and not m.ant.swimming
+	m.material.set_shader_parameter("contact_origin", m.ant.global_position if visible else Vector3(0,-10000,0))
+	m.material.set_shader_parameter("contact_axis", -m.ant.global_basis.z.normalized())
 	RenderingServer.global_shader_parameter_set("ant_pos", m.ant.global_position)
 	RenderingServer.global_shader_parameter_set("ant_fwd", -m.ant.global_transform.basis.z)   # grass is pressed flat along your body
 	if motes == null:
 		return
 	var h := sin(m.atmos.day_time * TAU)
-	motes.emitting = m.atmos.openness > 0.6 and h > 0.0
+	var strength := smoothstep(0.55, 0.95, m.atmos.openness) * smoothstep(0.0, 0.24, h)
+	strength *= 1.0 - maxf(m.atmos.wet, maxf(m.atmos.dust, m.atmos.snow_fall))
+	motes.emitting = strength > 0.01
+	(motes.draw_pass_1.material as ShaderMaterial).set_shader_parameter("light", strength)

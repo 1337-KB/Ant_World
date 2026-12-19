@@ -53,7 +53,7 @@ func specs() -> Array:
 		list.append({"name": "antenna_%d" % k, "pivot": antenna_point(float(k) / 3.0),
 			"parent": "head" if k == 0 else "antenna_%d" % (k - 1), "pair": true, "extras": antenna.bind(k)})
 	list.append({"name": "segment", "pivot": Vector3.ZERO, "parent": "", "field": segment_field, "look": segment_look,
-		"box": AABB(Vector3(-0.58, -0.22, -0.49), Vector3(1.16, 0.45, 0.98)), "h": 0.012, "extras": segment_extras,
+		"box": AABB(Vector3(-0.58, -0.22, -0.51), Vector3(1.16, 0.47, 1.02)), "h": 0.014, "extras": segment_extras,
 		"group": "segment"})
 	for half in 2:
 		var leg: Dictionary = walking[half]
@@ -184,35 +184,38 @@ func antenna(part: Sculpt.Part, section: int) -> void:
 		Sculpt.spine(part, CUTICLE, at, at + Vector3(0.015, 0.03, -0.01) * (1.0 - t * 0.6), 0.0025,
 			GOLD, GOLD.lightened(0.15), occluder, REACH, 4)
 
+# A flexible belly joins the two shields even when neighbouring sections turn.
+# Sweep each shield back along the spine and roll its edges down over the hips.
 func segment_field(p: Vector3) -> float:
-	var d := Sculpt.ellipsoid(p - Vector3(0, -0.06, 0), Vector3(0.46, 0.13, 0.44))
+	var core := Vector3(p.x, p.y + 0.038, maxf(absf(p.z) - 0.30, 0.0))
+	var d := Sculpt.ellipsoid(core, Vector3(0.43, 0.145, 0.165))
+	var x := absf(p.x)
+	var u := x / 0.54
 	for half in 2:
-		var z := -0.205 + 0.39 * float(half)
-		var q := p - Vector3(0, 0.025, z)
-		var edge := Vector2(absf(q.x), absf(q.z)) - Vector2(0.48, 0.17)
-		var outline := edge.max(Vector2.ZERO).length() + minf(maxf(edge.x, edge.y), 0.0) - 0.055
-		var height := 0.15 - 0.07 * pow(clampf(absf(p.x) / 0.54, 0.0, 1.0), 2.0)
-		height -= 0.035 * pow(clampf(absf(q.z) / 0.23, 0.0, 1.0), 2.0)
-		var plate := Sculpt.smax(outline, p.y - height, 0.035)
-		plate = Sculpt.smax(plate, -0.065 - p.y, 0.025)
-		var top := smoothstep(0.015, 0.11, p.y)
-		var sulcus := absf(p.x) - (0.26 + 0.035 * cos((p.z - z) * 9.0))
-		plate += 0.007 * exp(-pow(sulcus / 0.015, 2.0)) * top
-		plate -= 0.005 * exp(-pow((p.z - z - 0.17) / 0.02, 2.0)) * top
+		var z := p.z + 0.205 - 0.39 * half + 0.09 * u * u
+		var q := Vector3(x, p.y - 0.038 + 0.074 * u * u + 0.076 * z, z)
+		var plate := Sculpt.ellipsoid(q, Vector3(0.54, 0.174, 0.264))
+		var top := smoothstep(0.02, 0.13, p.y)
+		var groove := x - (0.236 - 0.36 * z)
+		plate += 0.014 * exp(-pow(groove / 0.023, 2.0)) * top
+		plate -= 0.012 * exp(-pow((z - 0.156) / 0.028, 2.0)) * top
 		d = minf(d, plate)
 	return d
 
 func segment_look(p: Vector3, _n: Vector3) -> Array:
-	var z := -0.205 if p.z < -0.01 else 0.185
-	var q := p - Vector3(0, 0.025, z)
-	var c := PLATE.lightened(0.035 * smoothstep(0.4, 0.05, absf(p.x)))
-	var edge := smoothstep(0.16, 0.215, q.z) * (1.0 - smoothstep(0.215, 0.25, q.z))
-	c = c.lerp(EDGE, edge * 0.65)
-	var sulcus := absf(p.x) - (0.26 + 0.035 * cos(q.z * 9.0))
-	c = c.darkened(0.45 * exp(-pow(sulcus / 0.016, 2.0)))
-	c = MEMBRANE.lerp(c, smoothstep(-0.07, 0.035, p.y))
-	var sternite := smoothstep(-0.08, -0.15, p.y)
-	c = c.lerp(GOLD.darkened(0.35), sternite)
+	var x := absf(p.x)
+	var u := x / 0.54
+	var z := p.z + 0.205 + 0.09 * u * u
+	if z > 0.183:
+		z -= 0.39
+	var c := PLATE.lerp(Color(0.16, 0.26, 0.29), smoothstep(0.055, 0.22, p.y))
+	var groove := x - (0.236 - 0.36 * z)
+	c = c.darkened(0.52 * exp(-pow(groove / 0.024, 2.0)))
+	var rim := smoothstep(0.108, 0.172, z) * (1.0 - smoothstep(0.17, 0.21, z))
+	c = c.lerp(EDGE, rim * 0.8)
+	c = c.lerp(RUST.lerp(GOLD, 0.48), smoothstep(0.76, 0.97, u))
+	c = MEMBRANE.darkened(0.5).lerp(c, smoothstep(-0.095, -0.01, p.y))
+	c = c.lerp(GOLD.darkened(0.48), smoothstep(-0.12, -0.175, p.y))
 	return [shade(c, p, 0.055), CUTICLE]
 
 func segment_extras(part: Sculpt.Part) -> void:

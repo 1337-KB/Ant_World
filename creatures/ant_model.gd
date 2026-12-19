@@ -107,6 +107,8 @@ var body_root: Node3D
 var mandibles: Array = []            # the jaws, each on its hinge: closed at rest
 var antennae: Array = []             # {side, root, scape, segs: Array[MeshInstance3D], lens: Array[float]}
 var legs: Array = []                 # see build_leg()
+var dodge_side := 0.0
+var dodge_phase := 1.0
 var socket := Vector3.ZERO           # where the right antenna comes out of the head, from head_pivot (set by the bake)
 var walk_phase := 0.0
 var dt_avg := 1.0 / 60.0      # the frame time, smoothed (for the stepping cap)
@@ -690,6 +692,40 @@ func solve_leg(leg: Dictionary, foot: Vector3) -> void:
 	place(leg["tibia"], knee, ankle)
 	place(leg["tarsus"], ankle, ankle + tdir * ltar)
 
+# Capture the push-off in world space so the outside feet initially stay
+# behind as the hips accelerate. Release them before the joints overextend.
+func plant_dodge_feet(side: float) -> void:
+	for leg: Dictionary in legs:
+		if float(leg["side"]) * side < 0.0:
+			var contact: Vector3 = leg["foot"]
+			contact.y = minf(contact.y, leg["rest"].y)
+			leg["plant"] = to_global(contact)
+
+func dodge_foot(leg: Dictionary, gait: Vector3) -> Vector3:
+	var rest: Vector3 = leg["rest"]
+	var span := float(leg["lf"]) + float(leg["lt"])
+	var p := dodge_phase
+	var target := rest
+	var lift := 0.0
+	# The front pair catches first, then the middle and rear pairs.
+	var delay := clampf((rest.z + 0.8) * 0.065, 0.0, 0.1)
+	if float(leg["side"]) * dodge_side < 0.0:
+		var release := smoothstep(0.13, 0.32, p)
+		var stretch := smoothstep(0.08, 0.25, p) * (1.0 - smoothstep(0.32, 0.64, p))
+		target.x -= dodge_side * span * 0.17 * stretch
+		if release < 1.0 and leg.has("plant"):
+			var anchor := to_local(leg["plant"])
+			target = (rest + (anchor - rest).limit_length(span * 0.21)).lerp(target, release)
+		lift = smoothstep(0.18, 0.42, p) * (1.0 - smoothstep(0.46 + delay, 0.81 + delay, p))
+		target.x += dodge_side * span * 0.22 * lift
+	else:
+		lift = smoothstep(0.0, 0.24, p) * (1.0 - smoothstep(0.29 + delay, 0.6 + delay, p))
+		var reach := smoothstep(0.16, 0.5, p) * (1.0 - smoothstep(0.59 + delay, 0.94, p))
+		target.x += dodge_side * span * (0.28 * reach - 0.13 * lift)
+	target = FootGround.onto(self, target, rest.y, span * 0.6, span * 0.5)
+	target.y += span * 0.23 * lift
+	return target.lerp(gait, smoothstep(0.8, 1.0, p))
+
 # ---------- Animation ----------
 
 # Sways the body over the legs, whose feet stay where they stand: turned by `turn` (pitch, yaw, roll) around the middle
@@ -837,10 +873,12 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 			# Turning on the spot, the legs shuffle round: front and back feet sweep opposite ways.
 			var side_sweep := clampf(turn, -1.5, 1.5) * 0.09 * float(leg["side"]) * signf(rest.z) if absf(speed) < 0.3 else 0.0
 			foot = rest + Vector3(side_sweep * dz, lift * STEP_HEIGHT * clampf(drive, 0.4, 1.0), dz * stride)
-			if not swimming:
+			if not swimming and (dodge_side == 0.0 or dodge_phase > 0.8):
 				foot = FootGround.onto(self, foot, rest.y, (float(leg["lf"]) + float(leg["lt"])) * 0.6, (float(leg["lf"]) + float(leg["lt"])) * 0.5)
 			if swimming:
 				foot.y = rest.y + 0.18 + sin(walk_phase + float(leg["phase"]) * TAU) * 0.06
+		if dodge_side != 0.0 and grounded and not swimming:
+			foot = dodge_foot(leg, foot)
 		if lunge > 0.0 and rest.z < -0.15:
 			# The front legs rake the soil: reach forward and down, then pull back as the bite ends.
 			foot += Vector3(0.0, 0.05 * lunge, -0.14 * sin(dig_k * TAU) - 0.05 * lunge)
@@ -864,6 +902,8 @@ func animate(delta: float, speed: float, turn: float, grounded: bool, swimming: 
 	head_pivot.position.y = bob * 0.7
 	gaster_pivot.rotation.x = sin(walk_phase * 2.0 + 0.6) * 0.025 * drive + sin(time * 0.9) * 0.01
 	gaster_pivot.rotation.y = sin(walk_phase + 0.4) * 0.02 * drive
+	if dodge_side != 0.0:
+		gaster_pivot.rotation.y -= dodge_side * 0.16 * sin(dodge_phase * TAU) * sin(dodge_phase * PI)
 	head_pivot.rotation.y = sin(time * 0.7) * 0.06 + turn * 0.05
 	head_pivot.rotation.x = sin(time * 0.53) * 0.03
 	if caste == QUEEN:

@@ -9,6 +9,7 @@ extends RefCounted
 var m: Main
 
 var hud: Label
+var hud_back: Control   # soft dark strips behind the HUD's lines, so they read on snow and sand
 var res_panel: PanelContainer
 var res_rows := {}   # kind -> {"carry": Label, "stored": Label, "parts": [the row's 4 controls]}
 var res_all := false        # false: the panel shows only the resource you used last. [R] or its button shows them all
@@ -117,6 +118,7 @@ func update_hud(delta: float) -> void:
 	update_resources(delta)
 	update_bars()
 	hud.visible = not (m.crafting.is_open or m.storage_ui.is_open)
+	hud_back.visible = hud.visible
 	res_panel.visible = hud.visible
 	update_excavation_progress(delta)
 	text_timer -= delta
@@ -262,6 +264,35 @@ func update_text() -> void:
 	var relabeled: String = m.settings.relabel(text) if m.settings != null else text
 	if hud.text != relabeled:
 		hud.text = relabeled
+		hud_back.queue_redraw()
+
+# A translucent dark strip behind each line of the HUD text, as long as the line (white text with an outline alone
+# was hard to read on bright snow and sand).
+const HUD_BACK := Color(0.0, 0.0, 0.0, 0.34)
+func draw_hud_back() -> void:
+	if not hud.visible or hud.text == "":
+		return
+	var font := hud.get_theme_font("font")
+	var fs := hud.get_theme_font_size("font_size")
+	var line_h := font.get_height(fs) + float(hud.get_theme_constant("line_spacing"))
+	var avail := maxf(hud.size.x, 50.0)
+	var y := hud.position.y
+	for line in hud.text.split("\n"):
+		var w := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var rows := maxi(1, ceili(w / avail)) if line != "" else 1
+		if line.strip_edges() != "":
+			var bw := minf(w, avail) + 16.0
+			hud_back.draw_style_box(hud_box(), Rect2(hud.position.x - 8.0, y - 1.0, bw, line_h * rows + 2.0))
+		y += line_h * rows
+
+var hud_box_cache: StyleBoxFlat
+func hud_box() -> StyleBoxFlat:
+	if hud_box_cache == null:
+		hud_box_cache = StyleBoxFlat.new()
+		hud_box_cache.bg_color = HUD_BACK
+		hud_box_cache.set_corner_radius_all(6)
+		hud_box_cache.anti_aliasing = true
+	return hud_box_cache
 
 func update_bars() -> void:
 	soil_bar.max_value = m.ant.soil_cap()
@@ -452,6 +483,11 @@ func setup_hud() -> void:
 	hud.add_theme_font_size_override("font_size", 20)
 	hud.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	hud.add_theme_constant_override("outline_size", 6)   # dark outline so it reads on bright ground
+	hud_back = Control.new()
+	hud_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud_back.draw.connect(draw_hud_back)
+	layer.add_child(hud_back)   # (behind the text)
 	layer.add_child(hud)
 
 	# Resource panel, top right: what you carry and what the colony has stored.
@@ -460,6 +496,7 @@ func setup_hud() -> void:
 	res_panel.anchor_right = 1.0
 	res_panel.offset_left = -270.0
 	res_panel.offset_right = -12.0
+	res_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN   # wider content grows it leftward, never off the screen
 	res_panel.offset_top = 12.0
 	res_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# It looks like a raised, glossy button, the same finish as the bars round the crosshair (vital_arcs.gd): a soft

@@ -521,38 +521,118 @@ func erupt() -> void:
 	solid = true
 	ghost = false
 
-# Each segment finds the ground under itself, so the body drapes over bumps and slopes instead of
-# staying stiff and leaving half of it floating. It rises and falls with the ground and tilts to match it.
-func ground_segments(delta: float) -> void:
-	if ghost or dive > 0.3:
-		return
-	var inv := body_root.global_transform.basis.orthonormalized().inverse()
-	var blend := minf(1.0, 14.0 * delta)
-	for s in segs:
-		var node: Node3D = s["node"]
-		var p := body_root.to_global(node.position)
-		var hit := cast(p + up * 1.6, p - up * 2.4)
-		if hit.is_empty():
-			continue
-		var n: Vector3 = hit["normal"]
-		if n.y <= 0.05:
-			continue   # inside rock; leave it where the trail put it
-		var n_local := (inv * n).normalized()
-		node.position = body_root.to_local(hit["position"]) + n_local * 0.55
-		# Tilt to the ground: pitch along the body, roll across it, measured in the segment's own heading.
-		var in_heading := Basis(Vector3.UP, node.rotation.y).inverse() * n_local
-		var roll := asin(clampf(-in_heading.x, -0.9, 0.9))
-		var pitch := atan2(in_heading.z, in_heading.y)
-		node.rotation.x = lerp_angle(node.rotation.x, pitch, blend)
-		node.rotation.z = lerp_angle(node.rotation.z, roll, blend)
+# Sample all joints from the same travelled path. No section chases the
+# previous frame's neighbour. The first joint is tucked inside the neck.
+const NECK := Vector3(0, 0.55, 0.25 - SEG_SPACING * 0.5)
+const MAX_BEND := 0.55
+var sway := 0.0
+var spine := PackedVector3Array()
+var ground_up := PackedVector3Array()
+var bend := PackedVector2Array()
+
+func sample_spine() -> void:
+	spine.resize(SEGMENTS + 2)
+	ground_up.resize(SEGMENTS + 1)
+	spine[0] = NECK
+	ground_up[0] = Vector3.UP
+	var frame := global_transform.basis.orthonormalized()
+	var inv := frame.inverse()
+	var from := global_position
+	var along := 0.0
+	var k := 0
+	var tangent := frame.z
+	# One extra sample beyond the tail gives the last joint a centred tangent.
+	for i in range(1, SEGMENTS + 2):
+		var want := (NECK.z + SEG_SPACING * i) * size
+		while k < trail.size():
+			var edge: Vector3 = trail[k] - from
+			var length := edge.length()
+			if length > 0.0001:
+				tangent = edge / length
+				if along + length >= want:
+					break
+				along += length
+			from = trail[k]
+			k += 1
+		# Extend a short trail at spawn or after burrowing instead of
+		# stacking the remaining sections on its last point.
+		var point := inv * (from - global_position + tangent * (want - along)) / size
+		var lateral := Vector3.UP.cross(inv * tangent).normalized()
+		point += lateral * (sway * sin(walk_phase - i * 0.77) * minf(1.0, i * 0.42))
+		spine[i] = point + Vector3.UP * 0.55
+
+func pose_spine(delta: float) -> void:
+	sample_spine()
+	var smoothing := 1.0 - exp(-22.0 * delta)
+	var first_pose := bend.is_empty()
+	bend.resize(SEGMENTS)
+	var frame := global_transform.basis.orthonormalized()
+	var inv := frame.inverse()
+	var previous := spine[0]
+	for i in range(1, SEGMENTS + 1):
+		var raw := spine[i]
+		# Round the corners before projecting onto the ground.
+		var target := (previous + 2.0 * raw + spine[i + 1]) * 0.25
+		previous = raw
+		var normal := Vector3.UP
+		if not ghost and dive < 0.3 and curl < 0.99:
+			var p := global_position + frame * (target * size)
+			var hit := cast(p + up * 1.6 * size, p - up * 2.4 * size)
+			if not hit.is_empty() and hit["normal"].y > 0.05:
+				normal = inv * hit["normal"]
+				target.y = (inv * (hit["position"] - global_position)).y / size + 0.55
+		var old := ground_up[i]
+		ground_up[i] = old.lerp(normal, 1.0 - exp(-14.0 * delta)).normalized() if not old.is_zero_approx() else normal
+		spine[i] = target
+
+	# Fit rigid plates along one continuous spine. Each plate spans two
+	# shared joints, preserving length even when an abrupt turn cuts a corner.
+	var joint := NECK
+	var trail_joint := NECK
+	var yaw := 0.0
+	var pitch := 0.0
+	var trail_yaw := 0.0
+	var trail_pitch := 0.0
+	# The head pitches with the attack. Counter that tilt along the spine
+	# so the rear feet stay grounded while the head and neck rise.
+	var level := Basis(Vector3.RIGHT, -body_root.rotation.x)
+	for i in SEGMENTS:
+		var node: Node3D = segs[i]["node"]
+		var to_target := spine[i + 1] - trail_joint
+		var heading := atan2(to_target.x, to_target.z)
+		var turn := clampf(angle_difference(trail_yaw, heading), -MAX_BEND, MAX_BEND)
+		var slope := atan2(to_target.y, Vector2(to_target.x, to_target.z).length())
+		var rise := move_toward(trail_pitch, clampf(slope, -0.75, 0.75), 0.36) - trail_pitch
+		trail_yaw += turn
+		trail_pitch += rise
+		trail_joint += spine_axis(trail_yaw, trail_pitch) * SEG_SPACING
+		# Filter all bends together, before posing any feet. The uncoiled
+		# path stays independent of the sweep so it cannot pull the tail back.
+		var angles := Vector2(turn, rise)
+		bend[i] = angles if first_pose else bend[i].lerp(angles, smoothing)
+		# Wind the Elder into an arc of the sweep's radius without
+		# shortening the links or snapping to a separate layout.
+		yaw += lerpf(bend[i].x, 0.48 if i > 0 else 0.1, curl)
+		pitch += bend[i].y * (1.0 - curl)
+		var axis := level * spine_axis(yaw, pitch)
+		var normal := level * (ground_up[i] + ground_up[i + 1]).normalized().lerp(Vector3.UP, curl)
+		var right := normal.cross(axis).normalized()
+		if right.is_zero_approx():
+			right = Vector3(cos(yaw), 0.0, -sin(yaw))
+		var end := joint + axis * SEG_SPACING
+		node.transform = Transform3D(Basis(right, axis.cross(right), axis), (joint + end) * 0.5)
+		joint = end
+
+static func spine_axis(yaw: float, pitch: float) -> Vector3:
+	return Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 
 func animate(delta: float) -> void:
-	if moving:
-		walk_phase += delta * (20.0 if state != State.WANDER else 10.0)
-	var speed := (global_position - last_pos).length() / maxf(delta, 0.0001) if moving else 0.0
+	var travelled := global_position.distance_to(last_pos) / size if moving else 0.0
+	var speed := minf(travelled / maxf(delta, 0.0001), 14.0)
 	last_pos = global_position
+	walk_phase = fposmod(walk_phase + speed * delta * 1.5, TAU)
+	sway = lerpf(sway, 0.13 * smoothstep(0.0, 3.0, speed), 1.0 - exp(-9.0 * delta))
 	var bite_ready := 0.35 + 0.65 * (1.0 - bite_windup / BITE_WINDUP_TIME) if state == State.BITE_WINDUP else 0.0
-	kit.animate(delta, minf(speed, 14.0) / size, bite_ready)
 	var curl_to := 1.0 if (state == State.COIL or state == State.SWEEP) else 0.0
 	curl = lerpf(curl, curl_to, minf(1.0, 7.0 * delta))
 	var burrowed := state == State.BURROW or state == State.TUNNEL or state == State.RUMBLE
@@ -560,21 +640,6 @@ func animate(delta: float) -> void:
 		dive = 1.0
 	body_root.position.y = -3.5 * size * dive
 	body_root.visible = dive < 0.95
-	for i in segs.size():
-		var s: Dictionary = segs[i]
-		var node: Node3D = s["node"]
-		node.position.z = lerpf(float(s["z"]), float(s["z"]) * 0.5, curl)
-		# The body ripples from head to tail while moving.
-		var wave := sin(walk_phase - float(i) * 0.7) * 0.3 if moving else 0.0
-		node.position.x = wave
-	# The body follows the path the head took. While coiled for the sweep it uses the tight layout.
-	if curl < 0.05 and state != State.COIL and state != State.SWEEP:
-		follow_trail(body_root, segs, -0.4, 0.55)
-		ground_segments(delta)
-	else:
-		for s in segs:
-			(s["node"] as Node3D).rotation.y = 0.0
-			(s["node"] as Node3D).position.y = 0.55
 	# The front rears back a little when biting.
 	var rear := 0.0
 	if state == State.BITE_WINDUP:
@@ -588,3 +653,7 @@ func animate(delta: float) -> void:
 		rear = -0.35   # rears back as it coils
 	body_root.rotation.x = lerpf(body_root.rotation.x, -rear, minf(1.0, 10.0 * delta))
 	body_root.rotation.y = spin
+	if body_root.visible:
+		pose_spine(delta)
+	# Solve foot contacts in the current pose, including turns and slopes.
+	kit.animate(delta, speed, bite_ready)

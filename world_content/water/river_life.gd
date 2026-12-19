@@ -128,7 +128,8 @@ static func add_river_rock(c: Content, node: Node3D, rng: RandomNumberGenerator,
 	body.collision_mask = 0
 	node.add_child(body)
 	var bed := c.terrain.ground_height(at.x, at.y)
-	var y := maxf(bed + r * 0.45, level - r * (0.75 if pebble else 0.55))
+	# A deep channel can submerge the whole rock. Keep its base in the bed.
+	var y := clampf(level - r * (0.75 if pebble else 0.55), bed + r * 0.45, bed + r * 0.6)
 	body.global_position = Vector3(at.x, y, at.y)
 	body.rotation = Vector3(rng.randf_range(-0.15, 0.15), rng.randf_range(0.0, TAU), rng.randf_range(-0.15, 0.15))
 	body.set_meta("r", r * 0.85)
@@ -142,6 +143,8 @@ static func add_river_rock(c: Content, node: Node3D, rng: RandomNumberGenerator,
 	col.shape = rock["shape"]
 	body.add_child(col)
 	Registry.add(body, "river_rocks")
+	if y + r * 0.8 < level:
+		return
 	# White water breaking round the stone, trailing off downstream.
 	var foam := MeshInstance3D.new()
 	foam.mesh = foam_mesh()

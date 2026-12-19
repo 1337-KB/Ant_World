@@ -32,6 +32,7 @@ static func make(kind: String, rng: RandomNumberGenerator) -> Dictionary:
 	match kind:
 		"birch": return birch(rng)
 		"maple": return maple(rng)
+		"maple_red": return maple(rng, 0)   # always scarlet: the lone tree in a meadow (woodlands.gd)
 		"redwood": return redwood(rng)
 		"cypress": return cypress(rng)
 		"mangrove": return mangrove(rng)
@@ -186,7 +187,7 @@ static func birch(rng: RandomNumberGenerator) -> Dictionary:
 		top_y = maxf(top_y, h)
 	return Trees.pack(wb, lb, H * 0.4, top_y + 2.0, 0.5, r * (1.6 if stems > 1 else 1.0), H * 0.6, shapes)
 
-static func maple(rng: RandomNumberGenerator) -> Dictionary:
+static func maple(rng: RandomNumberGenerator, force := -1) -> Dictionary:
 	var wb := Flora.Builder.new()
 	var lb := Flora.Builder.new()
 	var shapes: Array = []
@@ -200,8 +201,8 @@ static func maple(rng: RandomNumberGenerator) -> Dictionary:
 		[Color(0.35, 0.03, 0.02), Color(0.78, 0.1, 0.04), Color(1.0, 0.3, 0.1)],
 		[Color(0.4, 0.1, 0.02), Color(0.95, 0.38, 0.04), Color(1.0, 0.6, 0.12)],
 		[Color(0.4, 0.22, 0.02), Color(0.92, 0.62, 0.06), Color(1.0, 0.85, 0.25)]]
-	var pal: Array = palettes[rng.randi() % palettes.size()]
-	var other: Array = palettes[rng.randi() % palettes.size()]
+	var pal: Array = palettes[rng.randi() % palettes.size()] if force < 0 else palettes[force]
+	var other: Array = palettes[rng.randi() % palettes.size()] if force < 0 else palettes[force]
 	rod(wb, Vector3.ZERO, Vector3(0, trunk_h, 0), r * 1.35, r, bark, 12)
 	var tips: Array = []
 	var mains := rng.randi_range(3, 4)
